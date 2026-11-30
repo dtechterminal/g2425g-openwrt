@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# Host tests for slotwrite / bootflag using file-backed fake partitions.
+#
+#   FLASHTEST_DIR=/path/to/scratch ./test.sh
+#
+# Backup partitions are COPIED into $FLASHTEST_DIR/dev/; backups/ is only read.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+TOP=$(cd "$HERE/../.." && pwd)
+BK=${BACKUP_DIR:-$TOP/backups/mtd-2026-12-01}
+T=${FLASHTEST_DIR:-${TMPDIR:-/tmp}/g2425g-flashtest}
+SW=$HERE/build/host/slotwrite
+BF=$HERE/build/host/bootflag
+MK="python3 -I $HERE/mkhdr2.py"
+export ASAN_OPTIONS=detect_leaks=0
+
+make -C "$HERE" host >/dev/null || { echo "build failed"; exit 1; }
+
+case "$T" in "$TOP"/backups*) echo "refusing to use backups/ as test dir"; exit 1;; esac
+if [ -e "$T" ]; then
+	[ -f "$T/.flashtest" ] || { echo "$T exists and is not a flashtest dir"; exit 1; }
+	rm -rf "$T"
+fi
+mkdir -p "$T/dev" "$T/img" "$T/log"
+touch "$T/.flashtest"
+D=$T/dev
+PM=$T/proc_mtd
+
+sum_of() { awk -v f="$1" '$2==f || $2=="*"f {print $1}' "$BK/SHA256SUMS"; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+SHA_FLAG=$(sum_of mtd10_flag.bin)
+SHA_FLAGBACK=$(sum_of mtd11_flagback.bin)
+SHA_IMAGE1=$(sum_of mtd4_image1.bin)
+[ -n "$SHA_FLAG" ] && [ -n "$SHA_FLAGBACK" ] && [ -n "$SHA_IMAGE1" ] || { echo "no SHA256SUMS"; exit 1; }
+
+PASS=0; FAIL=0; N=0
+ok()   { PASS=$((PASS+1)); printf 'PASS %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+# run DESC EXPECTED_RC cmd... ; output in $T/log/NN.log, kept in $OUT
+run() {
+	local desc=$1 want=$2; shift 2
+	N=$((N+1)); local log; log=$(printf '%s/log/%02d.log' "$T" "$N")
+	"$@" >"$log" 2>&1; local rc=$?
+	OUT=$log
+	if [ "$rc" = "$want" ]; then ok "[$N] $desc (rc=$rc)"; else bad "[$N] $desc (rc=$rc want $want) see $log"; fi
+}
+# word N (0-based) of the flag record
+word() { od -An -tu4 -j $(( $2 * 4 )) -N4 "$1" | tr -d ' '; }
+
+reset_flags() {
+	install -m 644 "$BK/mtd10_flag.bin" "$D/mtd10"
+	install -m 644 "$BK/mtd11_flagback.bin" "$D/mtd11"
+}
+reset_flags
+install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
+install -m 444 "$BK/mtd2_linux.bin" "$D/mtd2"
+install -m 444 "$BK/mtd3_rootfs.bin" "$D/mtd3"
+cp "$BK/proc_mtd.txt" "$PM"
+check "copies match backup" '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd4)" = "$SHA_IMAGE1" ]'
+
+# fake /proc/mtd variants
+sed 's/"image1"/"imageX"/' "$PM" > "$T/pm_renamed"
+printf 'mtd15: 02200000 00020000 "image1"\n' | cat "$PM" - > "$T/pm_dupimage1"
+sed 's/^mtd10: 00040000/mtd10: 00080000/' "$PM" > "$T/pm_flagsize"
+sed '/"flagback"/d' "$PM" > "$T/pm_noflagback"
+sed 's/^mtd11: \(.*\)"flagback"/mtd11: \1"flag"/' "$PM" > "$T/pm_dupflag"
+sed '/"rootfs"/d' "$PM" > "$T/pm_norootfs"
+# "booted from slot B" layouts: rootfs (mtd3) nested in image1 instead of linux
+RS=$((0x$(awk '$4=="\"rootfs\"" {print $2}' "$PM")))
+mkdir -p "$T/devB" "$T/devC"
+install -m 644 "$BK/mtd4_image1.bin" "$T/devB/mtd4"
+install -m 444 "$BK/mtd2_linux.bin" "$T/devB/mtd2"
+tail -c "$RS" "$BK/mtd4_image1.bin" > "$T/devB/mtd3"
+install -m 644 "$BK/mtd4_image1.bin" "$T/devC/mtd4"
+install -m 444 "$BK/mtd4_image1.bin" "$T/devC/mtd2"   # both slots identical
+cp "$T/devB/mtd3" "$T/devC/mtd3"
+
+echo "=== slotwrite: images"
+I=$T/img
+$MK $I/good.trx 0x2c0000 0x9a0000 0x14000 --version OPENWRT-G2425G-T1
+$MK $I/badcrc.trx 0x2c0000 0x9a0000 0x14000 --bad-crc
+$MK $I/badmagic.trx 0x1000 0x1000 0x100 --bad-magic
+$MK $I/hdr256.trx 0x1000 0x1000 0x100 --hdr-len 0x100
+$MK $I/loadaddr.trx 0x1000 0x1000 0x100 --load-addr 0x80020000
+$MK $I/totaldelta.trx 0x1000 0x1000 0x100 --total-delta 16
+$MK $I/junkhdr.trx 0x1000 0x1000 0x100 --junk-hdr
+$MK $I/nokernel.trx 0 0x2000 0x100
+$MK $I/notrailer.trx 0x2c0000 0x9a0000 0
+$MK $I/badtrailer.trx 0x2c0000 0x9a0000 0x14000 --trailer-byte 0x00
+$MK $I/oversize.trx 0x100000 0x2200000 0x100
+$MK $I/full.trx 0x300000 $((0x2200000 - 0x118 - 0x300000 - 0x1000)) 0x1000
+cp $I/good.trx $I/padded.trx; head -c 4096 /dev/zero | tr '\0' '\377' >> $I/padded.trx
+python3 -I -c "import sys; sys.path.insert(0,'$TOP/tools'); import hdr2; h=hdr2.parse(open('$I/good.trx','rb').read()); print('good.trx', h)"
+
+echo "=== slotwrite: refusals"
+run "name linux refused"           1 $SW $D/mtd2 linux $I/good.trx --proc-mtd $PM --write
+run "name bootloader refused"      1 $SW $D/mtd0 bootloader $I/good.trx --proc-mtd $PM --write
+run "name flag refused"            1 $SW $D/mtd10 flag $I/good.trx --proc-mtd $PM --write
+run "mtd2 claimed as image1"       1 $SW $D/mtd2 image1 $I/good.trx --proc-mtd $PM --write
+run "mtd4 not named image1"        1 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $T/pm_renamed --write
+run "duplicate image1 entries"     1 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $T/pm_dupimage1 --write
+run "path mtd4ro refused"          1 $SW $D/mtd4ro image1 $I/good.trx --proc-mtd $PM --write
+run "path mtdblock4 refused"       1 $SW $D/mtdblock4 image1 $I/good.trx --proc-mtd $PM --write
+run "bad CRC"                      1 $SW $D/mtd4 image1 $I/badcrc.trx --proc-mtd $PM --write
+grep -q "CRC mismatch" $OUT && ok "  message: CRC mismatch" || bad "  message: CRC mismatch"
+run "bad magic"                    1 $SW $D/mtd4 image1 $I/badmagic.trx --proc-mtd $PM --write
+run "256-byte header"              1 $SW $D/mtd4 image1 $I/hdr256.trx --proc-mtd $PM --write
+run "wrong load_addr"              1 $SW $D/mtd4 image1 $I/loadaddr.trx --proc-mtd $PM --write
+run "total_len != file size"       1 $SW $D/mtd4 image1 $I/totaldelta.trx --proc-mtd $PM --write
+run "trailing padding refused"     1 $SW $D/mtd4 image1 $I/padded.trx --proc-mtd $PM --write
+run "nonzero reserved hdr byte"    1 $SW $D/mtd4 image1 $I/junkhdr.trx --proc-mtd $PM --write
+run "kernel_len 0"                 1 $SW $D/mtd4 image1 $I/nokernel.trx --proc-mtd $PM --write
+run "no bootram trailer refused"    1 $SW $D/mtd4 image1 $I/notrailer.trx --proc-mtd $PM --write
+grep -q "need the stock bootram" $OUT && ok "  message: trailer_len" || bad "  message: trailer_len"
+run "non-LZMA trailer refused"      1 $SW $D/mtd4 image1 $I/badtrailer.trx --proc-mtd $PM --write
+grep -q "LZMA props 0x5d" $OUT && ok "  message: trailer props" || bad "  message: trailer props"
+run "oversize image"               1 $SW $D/mtd4 image1 $I/oversize.trx --proc-mtd $PM --write
+grep -q "> partition" $OUT && ok "  message: oversize" || bad "  message: oversize"
+run "bad block inside range"       1 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --fake-bad-block 0x600000 --write
+run "bad block in stale-clear blk" 1 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --fake-bad-block 0xc80000 --write
+run "test hook w/o file mode"      2 $SW $D/mtd4 image1 $I/good.trx --fake-bad-block 0
+ln -sf /dev/null $T/mtd4
+run "char dev + --proc-mtd"        1 $SW $T/mtd4 image1 $I/good.trx --proc-mtd $PM
+run "missing args"                 2 $SW $D/mtd4 image1
+run "no rootfs entry in /proc/mtd"  1 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $T/pm_norootfs --write
+run "rootfs lives in image1 (booted B)" 1 $SW $T/devB/mtd4 image1 $I/good.trx --proc-mtd $PM --write
+grep -q "cannot prove the system runs from slot A" $OUT && ok "  message: not in linux" || bad "  message: not in linux"
+run "rootfs in both slots (ambiguous)" 1 $SW $T/devC/mtd4 image1 $I/good.trx --proc-mtd $PM --write
+grep -q "target slot may be the running one" $OUT && ok "  message: may be running" || bad "  message: may be running"
+check "devB/devC image1 untouched" '[ "$(sha $T/devB/mtd4)" = "$SHA_IMAGE1" ] && [ "$(sha $T/devC/mtd4)" = "$SHA_IMAGE1" ]'
+check "mtd4 untouched after refusals" '[ "$(sha $D/mtd4)" = "$SHA_IMAGE1" ]'
+
+echo "=== slotwrite: success"
+run "dry run, bad block beyond range ok" 0 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --fake-bad-block 0x1000000
+grep -q "DRY RUN" $OUT && ok "  says DRY RUN" || bad "  says DRY RUN"
+check "dry run left mtd4 untouched" '[ "$(sha $D/mtd4)" = "$SHA_IMAGE1" ]'
+run "write good image" 0 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write
+TOTAL=$(stat -c %s $I/good.trx); ES=$((0x20000))
+RANGE=$(( ( (TOTAL + ES - 1) / ES + 1) * ES ))
+check "  readback sha256 printed = image sha256" "grep -q \"readback.*sha256 $(sha $I/good.trx)\" $OUT"
+check "  slot [0,total) == image" "cmp -n $TOTAL $I/good.trx $D/mtd4"
+check "  [total,range) all 0xFF" "[ \$(tail -c +$((TOTAL+1)) $D/mtd4 | head -c $((RANGE-TOTAL)) | tr -d '\377' | wc -c) = 0 ]"
+check "  beyond range unchanged" "cmp -s -i $RANGE:$RANGE $D/mtd4 $BK/mtd4_image1.bin"
+check "  tools/hdr2.py parses slot" "python3 -I -c \"import sys; sys.path.insert(0,'$TOP/tools'); import hdr2; b=open('$D/mtd4','rb').read(); h=hdr2.parse(b); assert hdr2.crc_calc(b[0x118:h['total_len']])==h['crc']\""
+run "write over stale old image (clears stale block)" 0 $SW $D/mtd4 image1 $I/full.trx --proc-mtd $PM --write
+check "  full-size image == partition" "cmp $I/full.trx $D/mtd4"
+install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
+run "injected flash corruption detected" 3 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write --test-inject-corrupt
+grep -q "VERIFY FAILED" $OUT && ok "  message: VERIFY FAILED" || bad "  message: VERIFY FAILED"
+
+echo "=== bootflag: slot B must hold a valid image"
+run "oneshot refuses corrupt slot B (CRC)" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
+grep -q "slot B is incomplete or corrupt" $OUT && ok "  message: CRC" || bad "  message: CRC"
+check "  no save dir, flags untouched" '[ ! -e $T/save_y ] && [ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+head -c 4096 /dev/zero | tr '\0' '\377' | dd of=$D/mtd4 bs=4096 count=1 conv=notrunc status=none
+run "oneshot refuses erased slot B header" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
+grep -q "no valid HDR2 header" $OUT && ok "  message: no HDR2" || bad "  message: no HDR2"
+dd if=$I/notrailer.trx of=$D/mtd4 conv=notrunc status=none
+run "oneshot refuses slot B without bootram trailer" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
+grep -q "no LZMA bootram trailer" $OUT && ok "  message: no trailer" || bad "  message: no trailer"
+check "  no save dir, flags untouched" '[ ! -e $T/save_y ] && [ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
+run "rewrite good image into slot B" 0 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write
+
+echo "=== bootflag: refusals"
+FL="--proc-mtd $PM --dev-dir $D"
+run "show" 0 $BF show $FL
+grep -q "records (0x00-0x7b): MATCH" $OUT && ok "  records MATCH" || bad "  records MATCH"
+run "flag size wrong"        1 $BF show --proc-mtd $T/pm_flagsize --dev-dir $D
+run "flagback missing"       1 $BF show --proc-mtd $T/pm_noflagback --dev-dir $D
+run "two 'flag' entries"     1 $BF show --proc-mtd $T/pm_dupflag --dev-dir $D
+run "--proc-mtd w/o --dev-dir" 2 $BF show --proc-mtd $PM
+run "oneshot --write w/o --save-dir" 2 $BF oneshot-slot1 $FL --write
+run "oneshot dry run" 0 $BF oneshot-slot1 $FL
+check "  dry run left flags untouched" '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+
+# mismatched copies
+printf '\001' | dd of=$D/mtd11 bs=1 seek=16 conv=notrunc status=none
+run "show reports mismatch" 0 $BF show $FL
+grep -q "DIFFER" $OUT && ok "  says DIFFER" || bad "  says DIFFER"
+run "oneshot refuses mismatched copies" 1 $BF oneshot-slot1 $FL --write --save-dir $T/save_x
+check "  no save dir created on refusal" '[ ! -e $T/save_x ]'
+reset_flags
+for spec in "0:1:w0 commit" "4:1:w1 next_active" "8:0:w2 image0_is_valid"; do
+	off=${spec%%:*}; rest=${spec#*:}; val=${rest%%:*}; what=${rest#*:}
+	for f in $D/mtd10 $D/mtd11; do printf "\\$(printf %03o $val)" | dd of=$f bs=1 seek=$off conv=notrunc status=none; done
+	run "oneshot refuses $what=$val" 1 $BF oneshot-slot1 $FL --write --save-dir $T/save_x
+	grep -q "precondition: .*$what" $OUT && ok "  explains $what" || bad "  explains $what"
+	reset_flags
+done
+
+echo "=== bootflag: oneshot-slot1 success"
+mkdir -p $T/save1
+run "oneshot-slot1 --write" 0 $BF oneshot-slot1 $FL --write --save-dir $T/save1
+BLK=$((0x20000))
+check "  saved flag block == backup block 0"     "cmp -n $BLK $T/save1/flag.blk0.bin $BK/mtd10_flag.bin && [ \$(stat -c %s $T/save1/flag.blk0.bin) = $BLK ]"
+check "  saved flagback block == backup block 0" "cmp -n $BLK $T/save1/flagback.blk0.bin $BK/mtd11_flagback.bin"
+check "  sha256 of saves printed" "grep -q \"saved .*flag.blk0.bin sha256 \$(sha $T/save1/flag.blk0.bin)\" $OUT"
+run "show after oneshot" 0 $BF show $FL
+sed -n '1,40p' $OUT | sed 's/^/    | /' | grep -E 'w[0-5] |records'
+check "  w0=0 w1=1 w2=1 w3=1 w4=0 (flag)" '[ "$(word $D/mtd10 0)$(word $D/mtd10 1)$(word $D/mtd10 2)$(word $D/mtd10 3)$(word $D/mtd10 4)" = 01110 ]'
+check "  w0=0 w1=1 w2=1 w3=1 w4=0 (flagback)" '[ "$(word $D/mtd11 0)$(word $D/mtd11 1)$(word $D/mtd11 2)$(word $D/mtd11 3)$(word $D/mtd11 4)" = 01110 ]'
+DIFF=$(cmp -l $D/mtd10 $BK/mtd10_flag.bin | awk '{print $1-1}' | tr '\n' ' ')
+check "  only byte 0x4 differs from backup (got: $DIFF)" '[ "$DIFF" = "4 " ]'
+check "  flagback differs only at byte 0x4" '[ "$(cmp -l $D/mtd11 $BK/mtd11_flagback.bin | awk "{print \$1-1}" | tr "\n" " ")" = "4 " ]'
+grep -q "records (0x00-0x7b): MATCH" $OUT && ok "  copies still MATCH" || bad "  copies still MATCH"
+run "second oneshot refused (already next_active=1)" 1 $BF oneshot-slot1 $FL --write --save-dir $T/save2
+
+echo "=== bootflag: restore"
+head -c 1000 $T/save1/flag.blk0.bin > $T/short.bin
+head -c $BLK /dev/zero | tr '\0' '\377' > $T/allff.bin
+run "restore wrong size refused" 1 $BF restore $T/short.bin $FL --write
+run "restore all-FF block refused" 1 $BF restore $T/allff.bin $FL --write
+cp $D/mtd10 $T/slot1rec.bin; truncate -s $BLK $T/slot1rec.bin   # current record: next_active=1
+cp $D/mtd4 $T/mtd4.keep
+head -c 4096 /dev/zero | dd of=$D/mtd4 bs=4096 count=1 conv=notrunc status=none
+run "restore of slot-1 record refused when slot B invalid" 1 $BF restore $T/slot1rec.bin $FL --write
+check "  flags unchanged by refused restore" '[ "$(word $D/mtd10 1)" = 1 ] && cmp -s $D/mtd10 $D/mtd11'
+cp $T/mtd4.keep $D/mtd4; rm -f $T/mtd4.keep
+run "restore dry run" 0 $BF restore $T/save1/flag.blk0.bin $FL
+check "  dry run left flags modified-state" '[ "$(word $D/mtd10 1)" = 1 ]'
+run "restore --write" 0 $BF restore $T/save1/flag.blk0.bin $FL --write
+check "  flag sha256 == backup"     '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ]'
+check "  flagback sha256 == backup" '[ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+run "restore again is a no-op" 0 $BF restore $T/save1/flag.blk0.bin $FL --write
+grep -q "already holds" $OUT && ok "  says already holds" || bad "  says already holds"
+run "oneshot refuses to overwrite existing saves" 1 $BF oneshot-slot1 $FL --write --save-dir $T/save1
+check "  flags untouched" '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+
+echo "=== bootflag: verify failure handling"
+mkdir -p $T/save3
+run "flag verify fails -> flagback untouched" 3 $BF oneshot-slot1 $FL --write --save-dir $T/save3 --test-inject-corrupt flag
+check "  flagback sha256 == backup" '[ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+check "  flag was modified (corrupt)" '[ "$(sha $D/mtd10)" != "$SHA_FLAG" ]'
+run "restore after failure" 0 $BF restore $T/save3/flag.blk0.bin $FL --write
+check "  both back to backup" '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+mkdir -p $T/save4
+run "flagback verify fails -> rc 3" 3 $BF oneshot-slot1 $FL --write --save-dir $T/save4 --test-inject-corrupt flagback
+run "restore after flagback failure" 0 $BF restore $T/save4/flagback.blk0.bin $FL --write
+check "  both back to backup" '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+check "backups/ unchanged (SHA256SUMS)" "(cd $BK && sha256sum --quiet -c SHA256SUMS)"
+
+echo
+echo "RESULT: $PASS passed, $FAIL failed  (logs: $T/log)"
+[ "$FAIL" = 0 ]

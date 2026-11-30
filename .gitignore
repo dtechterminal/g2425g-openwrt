@@ -1,0 +1,7 @@
+handoff/transcript-*.jsonl
+backups/
+openwrt/
+images/
+tools/flash/build/
+*.log
+__pycache__/

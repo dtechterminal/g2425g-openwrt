@@ -1,0 +1,31 @@
+# G-2425G test images: SSH as early as possible in boot.
+#
+# Runs as a preinit_main hook right after preinit_ip (10_indicate_preinit)
+# has put the preinit address (192.168.1.254) on the first LAN port, i.e.
+# before the failsafe wait, before init, netifd and every service. The
+# daemon is not managed by procd, so it keeps running for the whole boot;
+# it listens on all addresses and stays reachable once netifd moves .254
+# onto br-lan (there is a gap of a few seconds while netifd takes the ports).
+#
+# Key-only: root's key comes from /etc/dropbear/authorized_keys; password
+# logins are disabled (-s). The procd-managed dropbear runs on port 2222.
+
+early_ssh() {
+	local key=/tmp/early_ssh_ed25519_host_key
+
+	# dead-man switch: reboots (-> stock) unless /tmp/keepalive is touched
+	# every 10 minutes; see /sbin/g2425g-deadman
+	start-stop-daemon -S -b -x /sbin/g2425g-deadman
+
+	[ -s "$key" ] || dropbearkey -t ed25519 -f "$key" </dev/null >/dev/null 2>&1
+	[ -s "$key" ] || dropbearkey -t rsa -s 2048 -f "$key" </dev/null >/dev/null 2>&1
+	[ -s "$key" ] || { echo "early_ssh: no host key" >/dev/kmsg; return 0; }
+	chmod 0400 "$key"
+
+	dropbear -s -p 22 -r "$key" -P /tmp/early_ssh.pid </dev/null >/dev/null 2>&1 &&
+		echo "early_ssh: dropbear listening on :22 (preinit)" >/dev/kmsg ||
+		echo "early_ssh: dropbear failed to start" >/dev/kmsg
+	return 0
+}
+
+boot_hook_add preinit_main early_ssh

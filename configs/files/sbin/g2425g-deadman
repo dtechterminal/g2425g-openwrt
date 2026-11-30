@@ -1,0 +1,48 @@
+#!/bin/sh
+# G-2425G test images: dead-man switch.
+#
+# Started from preinit (/lib/preinit/15_early_ssh). Unless someone proves
+# they can still reach the box by creating /tmp/keepalive (e.g. over SSH:
+# "touch /tmp/keepalive") at least every LIMIT seconds, the box reboots.
+# The bootloader's one-shot slot record then brings up stock firmware, so
+# a test image that boots but is unreachable recovers on its own.
+#
+# Escalation if a step does not take the box down: procd reboot ->
+# sysrq 'b' (immediate restart) -> sysrq 'c' (panic; panic=5 restarts,
+# and if even that hangs the hardware watchdog is no longer fed).
+#
+# touch /tmp/deadman.off disables it (only do that from a live session).
+
+LIMIT=${LIMIT:-600}
+STEP=15
+KA=/tmp/keepalive
+idle=0
+
+log() { echo "deadman: $*" >/dev/kmsg; logger -t deadman "$*" 2>/dev/null; }
+
+log "armed: reboot unless $KA is touched every ${LIMIT}s"
+while sleep $STEP; do
+	if [ -e /tmp/deadman.off ]; then
+		idle=0
+		continue
+	fi
+	if [ -e "$KA" ]; then
+		rm -f "$KA"
+		idle=0
+		continue
+	fi
+	idle=$((idle + STEP))
+	[ "$idle" -lt "$LIMIT" ] && continue
+
+	log "no keepalive for ${idle}s, rebooting (back to stock)"
+	sync
+	reboot
+	sleep 60
+	log "reboot did not happen, sysrq b"
+	echo 1 > /proc/sys/kernel/sysrq 2>/dev/null
+	echo b > /proc/sysrq-trigger
+	sleep 15
+	log "still alive, sysrq c"
+	echo c > /proc/sysrq-trigger
+	sleep 60
+done

@@ -1,0 +1,42 @@
+#!/bin/sh
+# G-2425G slot-B test image defaults (test image only, not for upstream).
+# The box sits on the owner's home LAN (192.168.1.0/24, router .1) in place
+# of the stock firmware, so: static .254, no DHCP/RA server, Wi-Fi off,
+# SSH by key only: early preinit dropbear on :22 (lib/preinit/15_early_ssh),
+# procd-managed dropbear on :2222.
+
+uci -q batch <<UCI
+set network.lan.proto='static'
+set network.lan.ipaddr='192.168.1.254'
+set network.lan.netmask='255.255.255.0'
+delete network.lan.gateway
+delete network.lan.dns
+delete network.lan.ip6assign
+set dhcp.lan.ignore='1'
+set dhcp.lan.dhcpv6='disabled'
+set dhcp.lan.ra='disabled'
+set dhcp.lan.ndp='disabled'
+set dropbear.@dropbear[0].PasswordAuth='off'
+set dropbear.@dropbear[0].RootPasswordAuth='off'
+set dropbear.@dropbear[0].RootLogin='on'
+set dropbear.@dropbear[0].Port='2222'
+commit network
+commit dhcp
+commit dropbear
+UCI
+
+# odhcpd would answer DHCPv6/RA on the home LAN
+[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd disable
+
+# Radios stay configured but disabled: no SSID is broadcast.
+[ -f /etc/board.json ] && /sbin/wifi config >/dev/null 2>&1
+for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-\(device\|iface\)$/\1/p"); do
+	uci -q set wireless."$s".disabled='1'
+done
+uci -q commit wireless
+
+grep -q 'slot-B test boot' /etc/banner 2>/dev/null || \
+	echo ' G-2425G slot-B test boot — reboot returns to stock' >> /etc/banner
+cp /etc/banner /etc/motd 2>/dev/null
+
+exit 0

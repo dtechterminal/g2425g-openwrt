@@ -1,0 +1,106 @@
+/*
+ * Shared helpers for slotwrite / bootflag (Nokia G-2425G, EcoNet EN7528).
+ *
+ * A "part" is either a real MTD char device (/dev/mtdN, major 90, minor 2N)
+ * or, in file mode (unit tests on a PC), a regular file standing in for the
+ * partition.  File mode is enabled only when the caller passes an explicit
+ * /proc/mtd override, and is refused for char devices, so the test hooks can
+ * never be used against real flash.
+ */
+#ifndef FLASH_COMMON_H
+#define FLASH_COMMON_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* exit codes */
+#define EX_OK      0
+#define EX_REFUSE  1   /* validation / precondition failed, flash untouched */
+#define EX_USAGE   2
+#define EX_FLASH   3   /* I/O error or read-back mismatch: flash MAY be modified */
+
+#define MTD_CHAR_MAJOR 90
+#define PROCMTD_MAX    64
+#define FILE_MODE_WRITESIZE 2048u
+#define MAX_FAKE_BAD   16
+
+struct procmtd_ent {
+	int idx;
+	uint32_t size;
+	uint32_t erasesize;
+	char name[64];
+};
+
+struct procmtd {
+	int n;
+	struct procmtd_ent e[PROCMTD_MAX];
+};
+
+int procmtd_load(const char *path, struct procmtd *pm);
+const struct procmtd_ent *procmtd_by_idx(const struct procmtd *pm, int idx);
+/* returns entry if exactly one has this name; *count = number of matches */
+const struct procmtd_ent *procmtd_by_name(const struct procmtd *pm,
+					  const char *name, int *count);
+
+/* parse "mtdN" basename of path; returns N or -1 */
+int mtd_index_from_path(const char *path);
+
+struct part {
+	char path[256];
+	char name[64];
+	int fd;
+	int idx;
+	int file_mode;
+	int writable;
+	uint64_t size;
+	uint32_t erasesize;
+	uint32_t writesize;
+	uint32_t mtd_type;
+	/* file-mode-only test hooks */
+	uint64_t fake_bad[MAX_FAKE_BAD];
+	int nfake_bad;
+	int inject_corrupt;   /* flip a byte after each part_write() */
+};
+
+int  part_open(struct part *p, const char *path, const struct procmtd_ent *e,
+	       int file_mode, int writable);
+void part_close(struct part *p);
+int  part_is_bad(struct part *p, uint64_t off);        /* 1 bad, 0 good, -1 err */
+int  part_erase(struct part *p, uint64_t off);         /* one erase block */
+int  part_write(struct part *p, uint64_t off, const uint8_t *buf, size_t len);
+int  part_read(struct part *p, uint64_t off, uint8_t *buf, size_t len);
+
+int  read_full_fd(int fd, uint64_t off, uint8_t *buf, size_t len);
+int  write_full_fd(int fd, uint64_t off, const uint8_t *buf, size_t len);
+
+/* SHA-256 */
+struct sha256 {
+	uint32_t h[8];
+	uint64_t len;
+	uint8_t buf[64];
+	size_t blen;
+};
+void sha256_init(struct sha256 *s);
+void sha256_update(struct sha256 *s, const void *data, size_t len);
+void sha256_final(struct sha256 *s, uint8_t out[32]);
+void sha256_hex(const uint8_t d[32], char out[65]);
+void sha256_buf_hex(const void *data, size_t len, char out[65]);
+
+/* CRC-32 (zlib polynomial); crc32_update(0, ...) == zlib.crc32() */
+uint32_t crc32_update(uint32_t crc, const uint8_t *buf, size_t len);
+
+static inline uint32_t le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+	       (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static inline void put_le32(uint8_t *p, uint32_t v)
+{
+	p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+}
+
+int all_ff(const uint8_t *b, size_t n);
+void print_cstr(const uint8_t *b, size_t max);   /* quoted, escaped */
+int parse_u64(const char *s, uint64_t *out);
+
+#endif

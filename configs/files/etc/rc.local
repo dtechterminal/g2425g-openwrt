@@ -1,0 +1,10 @@
+# G-2425G test image: make sure the early SSH listener on :22 is still alive
+# (it is started in preinit by /lib/preinit/15_early_ssh); restart it if not.
+pid=$(cat /tmp/early_ssh.pid 2>/dev/null)
+if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+	key=/tmp/early_ssh_ed25519_host_key
+	[ -s "$key" ] || dropbearkey -t ed25519 -f "$key" >/dev/null 2>&1
+	dropbear -s -p 22 -r "$key" -P /tmp/early_ssh.pid &&
+		logger -t early_ssh "restarted dropbear on :22 from rc.local"
+fi
+exit 0

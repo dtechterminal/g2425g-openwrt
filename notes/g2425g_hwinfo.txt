@@ -1,0 +1,56 @@
+== cpuinfo
+ASEs implemented	: mips16 dsp mt
+BogoMIPS		: 449.74
+BogoMIPS		: 589.00
+BogoMIPS		: 591.87
+BogoMIPS		: 597.60
+VCED exceptions		: not available
+VCEI exceptions		: not available
+VPE			: 0
+VPE			: 1
+core			: 0
+core			: 1
+cpu model		: MIPS 1004Kc V2.15
+extra interrupt vector	: yes
+hardware watchpoint	: yes, count: 4, address/irw mask: [0x0ffc, 0x0ffc, 0x0ffb, 0x0ffb]
+isa			: mips1 mips2 mips32r1 mips32r2
+kscratch registers	: 0
+machine			: econet,en751221
+microsecond timers	: yes
+package			: 0
+processor		: 0
+processor		: 1
+processor		: 2
+processor		: 3
+shadow register sets	: 1
+system type		: EcoNet EN7528 SOC
+== mem
+MemTotal:         231960 kB
+MemFree:           27488 kB
+MemAvailable:      86816 kB
+== mtd
+dev:    size   erasesize  name
+mtd0: 00040000 00020000 "bootloader"
+mtd1: 00040000 00020000 "romfile"
+mtd2: 02200000 00020000 "linux"
+mtd3: 01e69def 00020000 "rootfs"
+mtd4: 02200000 00020000 "image1"
+mtd5: 00f00000 00020000 "image_oflt"
+mtd6: 00800000 00020000 "config"
+mtd7: 00c00000 00020000 "log"
+mtd8: 00600000 00020000 "extfs"
+mtd9: 00040000 00020000 "bosa"
+mtd10: 00040000 00020000 "flag"
+mtd11: 00040000 00020000 "flagback"
+mtd12: 00040000 00020000 "ri"
+mtd13: 00040000 00020000 "riback"
+mtd14: 06e00000 00020000 "data"
+== cmdline
+== mounts
+rootfs / rootfs rw,size=115860k,nr_inodes=28965 0 0
+/dev/root / squashfs ro,relatime 0 0
+/dev/ubi1_0 /logs ubifs rw,relatime 0 0
+/dev/ubi0_0 /configs ubifs rw,relatime 0 0
+/dev/ubi2_0 /flash ubifs rw,relatime 0 0
+== modules
+koffload xt_statistic xt_hashlimit nf_nat_pptp nf_nat_proto_gre nf_conntrack_pptp nf_conntrack_proto_gre nf_nat_rtsp nf_conntrack_rtsp nf_nat_sip nf_conntrack_sip nf_nat_h323 nf_conntrack_h323 nf_nat_tftp nf_conntrack_tftp nf_nat_ftp nf_conntrack_ftp nf_conntrack_netlink ip6t_REJECT ipt_REJECT ebtable_nat ebtable_broute nf_log_ipv6 ip6table_filter xt_connlimit nf_log_ipv4 nf_log_common xt_state xt_limit xt_LOG ebt_ip usb_storage ip6table_mangle iptable_mangle ebtable_filter ebtables iptable_nat iptable_filter nf_nat_masquerade_ipv4 nf_nat_ipv4 ip_tables kmsg_collect klpd drv_dxs drv_tapi drv_ifxos pcmDump ovdsp foip acodec_x ortp ksocket fxs3 spi lec pcm1 DSPCore sys_mod dhcpdrv kigmp fwddrv phyadpt vlanctl usblp sd_mod scsi_mod bosa_ux3320 soc button_driver led_drv dying_gasp gpio_mgr sw_rps_for_wifi mt7603eap netlinkmsg flowstats bandwidth hw_nat soft_rate_limit l2tp_offload gre_hw_offload ipip ip_gre gre xpon qdma_wan phy mtk_xpon_multicast eth_ephy eth qdma_lan ifc fe_core crypto_k sif tccicmd tcledctrl module_sel hcfg scfg extfs nand_drv 

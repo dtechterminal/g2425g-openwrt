@@ -1,0 +1,512 @@
+/*
+ * bootflag - inspect / change the G-2425G boot-slot flag record.
+ *
+ *   bootflag show
+ *   bootflag oneshot-slot1 [--write --save-dir DIR]
+ *   bootflag restore <saved-block-file> [--write]
+ *
+ *   test/file mode: --proc-mtd FILE --dev-dir DIR [--test-inject-corrupt NAME]
+ *
+ * Operates only on the partitions named exactly "flag" and "flagback".
+ * Default is a dry run; flash is only modified with --write.
+ *
+ * Record (first 0x7c bytes of each partition, little-endian):
+ *   0x00 w0 commit        0x04 w1 next_active   0x08 w2 image0_is_valid
+ *   0x0c w3 image1_is_valid 0x10 w4 boot_fail_num 0x14 w5 active
+ *   0x18 ver0[16]  0x28 ver1[16]  0x38 word  0x3c bootbase stamp .. 0x7b
+ */
+#define _GNU_SOURCE
+#include "common.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define PART_SIZE  0x40000u
+#define BLK        0x20000u
+#define REC        0x7cu
+
+static const char *wname[6] = {
+	"commit", "next_active", "image0_is_valid", "image1_is_valid",
+	"boot_fail_num", "active",
+};
+
+static void usage(void)
+{
+	fprintf(stderr,
+		"usage: bootflag show\n"
+		"       bootflag oneshot-slot1 [--write --save-dir DIR]\n"
+		"       bootflag restore <saved-block-file> [--write]\n"
+		"  test/file mode: --proc-mtd FILE --dev-dir DIR "
+		"[--test-inject-corrupt flag|flagback]\n");
+}
+
+static void print_record(const char *label, const struct part *p,
+			 const uint8_t *r)
+{
+	char hx[65];
+
+	if (p)
+		printf("%s (mtd%d %s):\n", label, p->idx, p->path);
+	else
+		printf("%s:\n", label);
+	for (int i = 0; i < 6; i++)
+		printf("  w%d %-16s = %u (0x%08x)\n", i, wname[i], le32(r + 4 * i),
+		       le32(r + 4 * i));
+	printf("  ver0  @0x18          = "); print_cstr(r + 0x18, 16); putchar('\n');
+	printf("  ver1  @0x28          = "); print_cstr(r + 0x28, 16); putchar('\n');
+	printf("  word  @0x38          = 0x%08x\n", le32(r + 0x38));
+	printf("  stamp @0x3c          = "); print_cstr(r + 0x3c, REC - 0x3c);
+	putchar('\n');
+	sha256_buf_hex(r, REC, hx);
+	printf("  record sha256        = %s\n", hx);
+}
+
+static int lookup(const struct procmtd *pm, const char *name,
+		  const struct procmtd_ent **out)
+{
+	int cnt;
+	const struct procmtd_ent *e = procmtd_by_name(pm, name, &cnt);
+
+	if (!e) {
+		fprintf(stderr, "refuse: %d partitions named \"%s\" (need exactly 1)\n",
+			cnt, name);
+		return -1;
+	}
+	if (e->size != PART_SIZE || e->erasesize != BLK) {
+		fprintf(stderr, "refuse: \"%s\" (mtd%d) size/erasesize 0x%x/0x%x, "
+			"expected 0x%x/0x%x\n", name, e->idx, e->size, e->erasesize,
+			PART_SIZE, BLK);
+		return -1;
+	}
+	*out = e;
+	return 0;
+}
+
+/*
+ * Before pointing the loader at slot 1, prove "image1" holds a complete HDR2
+ * image: magic, 0x118 header, sane lengths, load address and JAMCRC over
+ * [0x118, total_len).  Read-only.
+ */
+#define HDR2_LEN 0x118u
+#define SLOT_SIZE 0x2200000u
+static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
+			     int file_mode)
+{
+	const struct procmtd_ent *e;
+	struct part p;
+	char path[300];
+	uint8_t h[HDR2_LEN], *buf = NULL;
+	uint32_t total, klen, rlen, tlen, crc = 0;
+	int cnt, rc = -1;
+
+	e = procmtd_by_name(pm, "image1", &cnt);
+	if (!e || e->size != SLOT_SIZE) {
+		fprintf(stderr, "refuse: need exactly one \"image1\" of size 0x%x "
+			"(found %d)\n", SLOT_SIZE, cnt);
+		return -1;
+	}
+	snprintf(path, sizeof(path), "%s/mtd%d", dev_dir ? dev_dir : "/dev", e->idx);
+	if (part_open(&p, path, e, file_mode, 0) < 0)
+		return -1;
+	if (part_read(&p, 0, h, HDR2_LEN) < 0)
+		goto out;
+	total = le32(h + 8); klen = le32(h + 0x50);
+	rlen = le32(h + 0x54); tlen = le32(h + 0x9c);
+	if (memcmp(h, "HDR2", 4) || le32(h + 4) != HDR2_LEN ||
+	    le32(h + 0x7c) != 0x80002000u || klen == 0 ||
+	    total > p.size || total <= HDR2_LEN ||
+	    (uint64_t)HDR2_LEN + klen + rlen + tlen != total) {
+		fprintf(stderr, "refuse: image1 (mtd%d) has no valid HDR2 header; "
+			"write slot B with slotwrite first\n", e->idx);
+		goto out;
+	}
+	buf = malloc(1u << 16);
+	if (!buf)
+		goto out;
+	for (uint32_t off = HDR2_LEN; off < total; ) {
+		uint32_t n = total - off < (1u << 16) ? total - off : (1u << 16);
+		if (part_read(&p, off, buf, n) < 0)
+			goto out;
+		crc = crc32_update(crc, buf, n);
+		off += n;
+	}
+	crc = ~crc;   /* JAMCRC */
+	if (crc != le32(h + 0xc)) {
+		fprintf(stderr, "refuse: image1 (mtd%d) CRC 0x%08x != header 0x%08x; "
+			"slot B is incomplete or corrupt\n", e->idx, crc, le32(h + 0xc));
+		goto out;
+	}
+	if (tlen < 0x1000 || tlen > 0x100000 ||
+	    part_read(&p, HDR2_LEN + klen + rlen, buf, 1) < 0 || buf[0] != 0x5d) {
+		fprintf(stderr, "refuse: image1 (mtd%d) has no LZMA bootram trailer "
+			"(trailer_len 0x%x); the bootbase would jump into garbage\n",
+			e->idx, tlen);
+		goto out;
+	}
+	printf("slot B check: image1 mtd%d HDR2 version ", e->idx);
+	print_cstr(h + 0x10, 32);
+	printf(" total 0x%x crc 0x%08x OK\n", total, crc);
+	rc = 0;
+out:
+	free(buf);
+	part_close(&p);
+	return rc;
+}
+
+/* Save one block to DIR/NAME.blk0.bin with O_EXCL; fsync file and dir. */
+static int save_block(const char *dir, const char *name, const uint8_t *b)
+{
+	char path[512], hx[65];
+	uint8_t *chk;
+	int fd, dfd;
+
+	snprintf(path, sizeof(path), "%s/%s.blk0.bin", dir, name);
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
+	if (fd < 0) {
+		fprintf(stderr, "refuse: cannot create %s: %s (existing saves are "
+			"never overwritten)\n", path, strerror(errno));
+		return -1;
+	}
+	if (write_full_fd(fd, 0, b, BLK) < 0 || fsync(fd) < 0) {
+		fprintf(stderr, "error: writing %s: %s\n", path, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dfd >= 0) {
+		fsync(dfd);
+		close(dfd);
+	}
+	/* read it back */
+	chk = malloc(BLK);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (!chk || fd < 0 || read_full_fd(fd, 0, chk, BLK) < 0 ||
+	    memcmp(chk, b, BLK)) {
+		fprintf(stderr, "error: saved copy %s does not read back\n", path);
+		if (fd >= 0)
+			close(fd);
+		free(chk);
+		return -1;
+	}
+	close(fd);
+	free(chk);
+	sha256_buf_hex(b, BLK, hx);
+	printf("saved %s sha256 %s\n", path, hx);
+	return 0;
+}
+
+/*
+ * Erase block 0 of p and program `want` into it, then read back and compare.
+ * `orig` is what block 0 held when we started; it is re-read first to make
+ * sure nothing changed underneath us.
+ */
+static int rewrite_block0(struct part *p, const uint8_t *orig,
+			  const uint8_t *want)
+{
+	uint8_t *rb = malloc(BLK);
+	char hx[65];
+	int rc = -1;
+
+	if (!rb)
+		return -1;
+	if (part_read(p, 0, rb, BLK) < 0)
+		goto out;
+	if (memcmp(rb, orig, BLK)) {
+		fprintf(stderr, "refuse: %s block 0 changed since it was read\n",
+			p->name);
+		goto out;
+	}
+	if (!memcmp(orig, want, BLK)) {
+		printf("%s: already holds the intended block, not rewriting\n",
+		       p->name);
+		rc = 0;
+		goto out;
+	}
+	if (part_erase(p, 0) < 0 || part_write(p, 0, want, BLK) < 0)
+		goto out;
+	if (part_read(p, 0, rb, BLK) < 0)
+		goto out;
+	if (memcmp(rb, want, BLK)) {
+		size_t i = 0;
+		while (rb[i] == want[i])
+			i++;
+		fprintf(stderr, "VERIFY FAILED on %s: first mismatch at 0x%zx\n",
+			p->name, i);
+		goto out;
+	}
+	sha256_buf_hex(rb, BLK, hx);
+	printf("%s: block 0 written and verified, sha256 %s\n", p->name, hx);
+	rc = 0;
+out:
+	free(rb);
+	return rc;
+}
+
+int main(int argc, char **argv)
+{
+	const char *pos[2] = { 0 }, *proc_mtd = NULL, *dev_dir = NULL;
+	const char *save_dir = NULL, *inject = NULL;
+	int npos = 0, do_write = 0, file_mode, rc = EX_FLASH;
+	struct procmtd pm;
+	const struct procmtd_ent *ef, *eb;
+	struct part pf, pb;
+	char path[300];
+	uint8_t *bf = NULL, *bb = NULL, *nf = NULL, *nb = NULL;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "--write"))
+			do_write = 1;
+		else if (!strcmp(argv[i], "--proc-mtd") && i + 1 < argc)
+			proc_mtd = argv[++i];
+		else if (!strcmp(argv[i], "--dev-dir") && i + 1 < argc)
+			dev_dir = argv[++i];
+		else if (!strcmp(argv[i], "--save-dir") && i + 1 < argc)
+			save_dir = argv[++i];
+		else if (!strcmp(argv[i], "--test-inject-corrupt") && i + 1 < argc)
+			inject = argv[++i];
+		else if (argv[i][0] == '-' && argv[i][1] == '-') {
+			usage();
+			return EX_USAGE;
+		} else if (npos < 2)
+			pos[npos++] = argv[i];
+		else {
+			usage();
+			return EX_USAGE;
+		}
+	}
+	if (npos < 1) {
+		usage();
+		return EX_USAGE;
+	}
+	int cmd_show = !strcmp(pos[0], "show");
+	int cmd_one = !strcmp(pos[0], "oneshot-slot1");
+	int cmd_rest = !strcmp(pos[0], "restore");
+	if ((!cmd_show && !cmd_one && !cmd_rest) ||
+	    (cmd_rest ? npos != 2 : npos != 1)) {
+		usage();
+		return EX_USAGE;
+	}
+	if (!!proc_mtd != !!dev_dir) {
+		fprintf(stderr, "refuse: --proc-mtd and --dev-dir go together\n");
+		return EX_USAGE;
+	}
+	file_mode = proc_mtd != NULL;
+	if (inject && !file_mode) {
+		fprintf(stderr, "refuse: test hooks require file mode\n");
+		return EX_USAGE;
+	}
+	if (cmd_show && do_write) {
+		fprintf(stderr, "refuse: show never writes\n");
+		return EX_USAGE;
+	}
+	if (cmd_one && do_write && !save_dir) {
+		fprintf(stderr, "refuse: oneshot-slot1 --write requires --save-dir\n");
+		return EX_USAGE;
+	}
+	if (cmd_rest && save_dir) {
+		fprintf(stderr, "refuse: --save-dir is only for oneshot-slot1\n");
+		return EX_USAGE;
+	}
+
+	if (procmtd_load(proc_mtd ? proc_mtd : "/proc/mtd", &pm) < 0)
+		return EX_REFUSE;
+	if (lookup(&pm, "flag", &ef) < 0 || lookup(&pm, "flagback", &eb) < 0)
+		return EX_REFUSE;
+
+	snprintf(path, sizeof(path), "%s/mtd%d", dev_dir ? dev_dir : "/dev", ef->idx);
+	if (part_open(&pf, path, ef, file_mode, do_write) < 0)
+		return EX_REFUSE;
+	snprintf(path, sizeof(path), "%s/mtd%d", dev_dir ? dev_dir : "/dev", eb->idx);
+	if (part_open(&pb, path, eb, file_mode, do_write) < 0) {
+		part_close(&pf);
+		return EX_REFUSE;
+	}
+	if (inject) {
+		if (!strcmp(inject, "flag"))
+			pf.inject_corrupt = 1;
+		else if (!strcmp(inject, "flagback"))
+			pb.inject_corrupt = 1;
+		else {
+			usage();
+			rc = EX_USAGE;
+			goto out;
+		}
+	}
+	if (pf.erasesize != BLK || pb.erasesize != BLK) {
+		fprintf(stderr, "refuse: erasesize != 0x%x\n", BLK);
+		rc = EX_REFUSE;
+		goto out;
+	}
+	{
+		int r1 = part_is_bad(&pf, 0), r2 = part_is_bad(&pb, 0);
+		if (r1 || r2) {
+			fprintf(stderr, "refuse: block 0 of %s is bad or unreadable\n",
+				r1 ? "flag" : "flagback");
+			rc = EX_REFUSE;
+			goto out;
+		}
+	}
+
+	bf = malloc(BLK); bb = malloc(BLK); nf = malloc(BLK); nb = malloc(BLK);
+	if (!bf || !bb || !nf || !nb)
+		goto out;
+	if (part_read(&pf, 0, bf, BLK) < 0 || part_read(&pb, 0, bb, BLK) < 0) {
+		rc = EX_REFUSE;
+		goto out;
+	}
+
+	int rec_same = !memcmp(bf, bb, REC);
+	int blk_same = !memcmp(bf, bb, BLK);
+
+	if (cmd_show) {
+		print_record("flag", &pf, bf);
+		print_record("flagback", &pb, bb);
+		printf("records (0x00-0x7b): %s; full block 0: %s\n",
+		       rec_same ? "MATCH" : "DIFFER", blk_same ? "MATCH" : "DIFFER");
+		rc = EX_OK;
+		goto out;
+	}
+
+	if (cmd_one) {
+		uint32_t w0 = le32(bf), w1 = le32(bf + 4), w2 = le32(bf + 8);
+		int ok = 1;
+
+		print_record("flag (current)", &pf, bf);
+		if (!rec_same) {
+			fprintf(stderr, "precondition: flag and flagback records differ\n");
+			ok = 0;
+		}
+		if (w0 != 0) {
+			fprintf(stderr, "precondition: w0 commit = %u, need 0\n", w0);
+			ok = 0;
+		}
+		if (w1 != 0) {
+			fprintf(stderr, "precondition: w1 next_active = %u, need 0\n", w1);
+			ok = 0;
+		}
+		if (w2 != 1) {
+			fprintf(stderr, "precondition: w2 image0_is_valid = %u, need 1\n", w2);
+			ok = 0;
+		}
+		if (!ok) {
+			fprintf(stderr, "refuse: preconditions not met, nothing changed\n");
+			rc = EX_REFUSE;
+			goto out;
+		}
+		if (check_slot1_image(&pm, dev_dir, file_mode) < 0) {
+			fprintf(stderr, "refuse: slot B check failed, nothing changed\n");
+			rc = EX_REFUSE;
+			goto out;
+		}
+		memcpy(nf, bf, BLK);
+		memcpy(nb, bb, BLK);
+		put_le32(nf + 0x04, 1); put_le32(nf + 0x0c, 1); put_le32(nf + 0x10, 0);
+		put_le32(nb + 0x04, 1); put_le32(nb + 0x0c, 1); put_le32(nb + 0x10, 0);
+		printf("change: w1 next_active %u->1, w3 image1_is_valid %u->1, "
+		       "w4 boot_fail_num %u->0; all other bytes unchanged\n",
+		       w1, le32(bf + 0x0c), le32(bf + 0x10));
+		print_record("new record", NULL, nf);
+	} else {
+		/* restore */
+		int fd = open(pos[1], O_RDONLY | O_CLOEXEC);
+		struct stat st;
+		int ok = 1;
+
+		if (fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+			fprintf(stderr, "refuse: cannot open regular file %s\n", pos[1]);
+			if (fd >= 0)
+				close(fd);
+			rc = EX_REFUSE;
+			goto out;
+		}
+		if (st.st_size != BLK) {
+			fprintf(stderr, "refuse: %s is %lld bytes, need exactly 0x%x\n",
+				pos[1], (long long)st.st_size, BLK);
+			close(fd);
+			rc = EX_REFUSE;
+			goto out;
+		}
+		if (read_full_fd(fd, 0, nf, BLK) < 0) {
+			perror("read saved block");
+			close(fd);
+			rc = EX_REFUSE;
+			goto out;
+		}
+		close(fd);
+		for (int i = 0; i < 4; i++)
+			if (le32(nf + 4 * i) > 1) {
+				fprintf(stderr, "refuse: saved w%d %s = %u (expect 0/1)\n",
+					i, wname[i], le32(nf + 4 * i));
+				ok = 0;
+			}
+		if (le32(nf + 8) != 1 && le32(nf + 0xc) != 1) {
+			fprintf(stderr, "refuse: saved record marks no image valid\n");
+			ok = 0;
+		}
+		if (ok && (le32(nf) == 1 || le32(nf + 4) == 1) &&
+		    check_slot1_image(&pm, dev_dir, file_mode) < 0) {
+			fprintf(stderr, "refuse: saved record selects slot 1 but slot B "
+				"check failed\n");
+			ok = 0;
+		}
+		if (!ok) {
+			rc = EX_REFUSE;
+			goto out;
+		}
+		memcpy(nb, nf, BLK);
+		{
+			char hx[65];
+			sha256_buf_hex(nf, BLK, hx);
+			printf("restore source %s sha256 %s\n", pos[1], hx);
+		}
+		print_record("flag (current)", &pf, bf);
+		print_record("flagback (current)", &pb, bb);
+		print_record("to restore", NULL, nf);
+	}
+
+	if (!do_write) {
+		if (cmd_one && save_dir) {
+			if (save_block(save_dir, "flag", bf) < 0 ||
+			    save_block(save_dir, "flagback", bb) < 0) {
+				rc = EX_REFUSE;
+				goto out;
+			}
+		}
+		printf("DRY RUN: flash not modified. Re-run with --write%s.\n",
+		       cmd_one ? " --save-dir DIR" : "");
+		rc = EX_OK;
+		goto out;
+	}
+
+	if (cmd_one) {
+		if (save_block(save_dir, "flag", bf) < 0 ||
+		    save_block(save_dir, "flagback", bb) < 0) {
+			rc = EX_REFUSE;
+			goto out;
+		}
+	}
+	if (rewrite_block0(&pf, bf, nf) < 0) {
+		fprintf(stderr, "FAILED on flag; flagback NOT touched (still holds "
+			"the old record). Use 'restore' with the saved block.\n");
+		goto out;
+	}
+	if (rewrite_block0(&pb, bb, nb) < 0) {
+		fprintf(stderr, "FAILED on flagback (flag already updated). Use "
+			"'restore' with the saved block.\n");
+		goto out;
+	}
+	printf("DONE: flag and flagback updated and verified\n");
+	rc = EX_OK;
+out:
+	part_close(&pf);
+	part_close(&pb);
+	free(bf); free(bb); free(nf); free(nb);
+	return rc;
+}
