@@ -103,4 +103,9 @@ int all_ff(const uint8_t *b, size_t n);
 void print_cstr(const uint8_t *b, size_t max);   /* quoted, escaped */
 int parse_u64(const char *s, uint64_t *out);
 
+/* Stock bootram copies the kernel to 0x80002000 + 4*len before decoding,
+ * len = (kernel_len + 0x10118) & ~0xffff; above this it overwrites itself
+ * (it lives at 0x81f00000). 0x5f0000 leaves room for its LZMA tables. */
+#define HDR2_MAX_KERNEL 0x5f0000u
+
 #endif

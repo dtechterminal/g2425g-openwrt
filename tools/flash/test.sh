@@ -87,6 +87,8 @@ $MK $I/totaldelta.trx 0x1000 0x1000 0x100 --total-delta 16
 $MK $I/junkhdr.trx 0x1000 0x1000 0x100 --junk-hdr
 $MK $I/nokernel.trx 0 0x2000 0x100
 $MK $I/notrailer.trx 0x2c0000 0x9a0000 0
+$MK $I/bigkernel.trx 0x5f0001 0x1000 0x14000
+$MK $I/maxkernel.trx 0x5f0000 0x1000 0x14000
 $MK $I/badtrailer.trx 0x2c0000 0x9a0000 0x14000 --trailer-byte 0x00
 $MK $I/oversize.trx 0x100000 0x2200000 0x100
 $MK $I/full.trx 0x300000 $((0x2200000 - 0x118 - 0x300000 - 0x1000)) 0x1000
@@ -115,6 +117,9 @@ run "no bootram trailer refused"    1 $SW $D/mtd4 image1 $I/notrailer.trx --proc
 grep -q "need the stock bootram" $OUT && ok "  message: trailer_len" || bad "  message: trailer_len"
 run "non-LZMA trailer refused"      1 $SW $D/mtd4 image1 $I/badtrailer.trx --proc-mtd $PM --write
 grep -q "LZMA props 0x5d" $OUT && ok "  message: trailer props" || bad "  message: trailer props"
+run "kernel_len > 0x5f0000 refused"  1 $SW $D/mtd4 image1 $I/bigkernel.trx --proc-mtd $PM --write
+grep -q "overwrite itself" $OUT && ok "  message: bootram limit" || bad "  message: bootram limit"
+run "kernel_len == 0x5f0000 dry-run ok" 0 $SW $D/mtd4 image1 $I/maxkernel.trx --proc-mtd $PM
 run "oversize image"               1 $SW $D/mtd4 image1 $I/oversize.trx --proc-mtd $PM --write
 grep -q "> partition" $OUT && ok "  message: oversize" || bad "  message: oversize"
 run "bad block inside range"       1 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --fake-bad-block 0x600000 --write
@@ -156,6 +161,11 @@ check "  no save dir, flags untouched" '[ ! -e $T/save_y ] && [ "$(sha $D/mtd10)
 head -c 4096 /dev/zero | tr '\0' '\377' | dd of=$D/mtd4 bs=4096 count=1 conv=notrunc status=none
 run "oneshot refuses erased slot B header" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
 grep -q "no valid HDR2 header" $OUT && ok "  message: no HDR2" || bad "  message: no HDR2"
+dd if=$I/bigkernel.trx of=$D/mtd4 conv=notrunc status=none
+run "oneshot refuses slot B with oversize kernel" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
+grep -q "overwrite itself" $OUT && ok "  message: bootram limit" || bad "  message: bootram limit"
+check "  no save dir, flags untouched" '[ ! -e $T/save_y ] && [ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
 dd if=$I/notrailer.trx of=$D/mtd4 conv=notrunc status=none
 run "oneshot refuses slot B without bootram trailer" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
 grep -q "no LZMA bootram trailer" $OUT && ok "  message: no trailer" || bad "  message: no trailer"

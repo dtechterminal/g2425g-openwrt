@@ -141,6 +141,12 @@ static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 			"slot B is incomplete or corrupt\n", e->idx, crc, le32(h + 0xc));
 		goto out;
 	}
+	if (klen > HDR2_MAX_KERNEL) {
+		fprintf(stderr, "refuse: image1 (mtd%d) kernel_len 0x%x > 0x%x; the "
+			"stock bootram would overwrite itself loading it\n",
+			e->idx, klen, HDR2_MAX_KERNEL);
+		goto out;
+	}
 	if (tlen < 0x1000 || tlen > 0x100000 ||
 	    part_read(&p, HDR2_LEN + klen + rlen, buf, 1) < 0 || buf[0] != 0x5d) {
 		fprintf(stderr, "refuse: image1 (mtd%d) has no LZMA bootram trailer "

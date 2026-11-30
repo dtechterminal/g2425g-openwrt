@@ -1,31 +1,30 @@
 #!/bin/sh
 # G-2425G test images: dead-man switch.
 #
-# Started from preinit (/lib/preinit/15_early_ssh). Unless someone proves
-# they can still reach the box by creating /tmp/keepalive (e.g. over SSH:
-# "touch /tmp/keepalive") at least every LIMIT seconds, the box reboots.
-# The bootloader's one-shot slot record then brings up stock firmware, so
-# a test image that boots but is unreachable recovers on its own.
+# Started from preinit (/lib/preinit/15_early_ssh), respawned from
+# /etc/rc.local. Unless someone proves they can still reach the box by
+# creating /tmp/keepalive (e.g. over SSH: "touch /tmp/keepalive") at least
+# every LIMIT seconds, the box reboots; the bootloader's one-shot slot
+# record then brings up stock firmware, so a test image that boots but is
+# unreachable recovers on its own. There is deliberately no off switch.
 #
 # Escalation if a step does not take the box down: procd reboot ->
 # sysrq 'b' (immediate restart) -> sysrq 'c' (panic; panic=5 restarts,
-# and if even that hangs the hardware watchdog is no longer fed).
-#
-# touch /tmp/deadman.off disables it (only do that from a live session).
+# and if even that hangs, the hardware watchdog is no longer fed).
 
-LIMIT=${LIMIT:-600}
+LIMIT=600
 STEP=15
 KA=/tmp/keepalive
 idle=0
 
 log() { echo "deadman: $*" >/dev/kmsg; logger -t deadman "$*" 2>/dev/null; }
 
-log "armed: reboot unless $KA is touched every ${LIMIT}s"
-while sleep $STEP; do
-	if [ -e /tmp/deadman.off ]; then
-		idle=0
-		continue
-	fi
+echo -1000 > /proc/self/oom_score_adj 2>/dev/null
+echo $$ > /tmp/deadman.pid
+log "armed (pid $$): reboot unless $KA is touched every ${LIMIT}s"
+
+while :; do
+	sleep $STEP || sleep 1
 	if [ -e "$KA" ]; then
 		rm -f "$KA"
 		idle=0

@@ -116,6 +116,12 @@ static int validate_image(int fd, uint64_t part_size, struct img *im)
 		fprintf(stderr, "refuse: kernel_len is 0\n");
 		bad = 1;
 	}
+	if (im->klen > HDR2_MAX_KERNEL) {
+		fprintf(stderr, "refuse: kernel_len 0x%x > 0x%x (the stock bootram "
+			"would overwrite itself while loading it)\n", im->klen,
+			HDR2_MAX_KERNEL);
+		bad = 1;
+	}
 	/* The bootbase LZMA-unpacks the slot's trailer (the stock "bootram") to
 	 * 0x81f00000 and jumps into it unchecked; without it the board hangs. */
 	if (im->tlen < 0x1000 || im->tlen > 0x100000) {

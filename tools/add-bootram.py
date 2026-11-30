@@ -39,6 +39,24 @@ print(f"stock trailer @{t_off:#x} len {t_len:#x} -> bootram {len(boot)} bytes")
 
 klen = u32(o, 0x50)
 assert otl == HL + klen
+
+# Stock bootram rules (bootloader-slot-logic.md, reviewed): it copies the
+# kernel to 0x80002000 + 4*len, len = (kernel_len + 0x10118) & ~0xffff,
+# then decodes to 0x80002000 with its LZMA tables at 0x80002000 + 5*len.
+# All of that must stay below the bootram itself at 0x81f00000.
+MAX_KERNEL = 0x5F0000
+blen = (klen + 0x10118) & ~0xFFFF
+assert klen <= MAX_KERNEL, f"kernel_len {klen:#x} > {MAX_KERNEL:#x}: bootram would overwrite itself"
+assert 0x80002000 + 5 * blen + 0x10000 <= 0x81F00000
+props = o[HL]
+lc, lp = props % 9, (props // 9) % 5
+assert props < 225 and lc + lp <= 3, f"LZMA props {props:#x}: bootram needs lc+lp <= 3"
+usize = struct.unpack_from("<Q", o, HL + 5)[0]
+dec = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(o[HL:HL + klen])
+assert usize == len(dec), f"LZMA header size {usize:#x} != real {len(dec):#x}"
+assert usize <= 5 * blen - 276, "unpacked kernel too big for the bootram check"
+print(f"bootram rules OK: kernel_len {klen:#x} (max {MAX_KERNEL:#x}), copy ends "
+      f"{0x80002000 + 5 * blen:#x} < 0x81f00000, lc={lc} lp={lp}, unpacked {usize:#x}")
 body = o[HL:HL + klen] + trailer
 hdr = bytearray(o[:HL])
 struct.pack_into("<I", hdr, 0x8, HL + len(body))
