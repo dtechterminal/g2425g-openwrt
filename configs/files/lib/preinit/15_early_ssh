@@ -1,6 +1,7 @@
 # G-2425G test images: SSH as early as possible in boot.
 #
-# Runs as a preinit_main hook right after preinit_ip (10_indicate_preinit)
+# econet-eth comes from /etc/modules-boot.d (loaded by procd before preinit)
+# and 05_wait_lan waits for lan1. Runs as a preinit_main hook right after preinit_ip (10_indicate_preinit)
 # has put the preinit address (192.168.1.254) on the first LAN port, i.e.
 # before the failsafe wait, before init, netifd and every service. The
 # daemon is not managed by procd, so it keeps running for the whole boot;

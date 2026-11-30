@@ -1,0 +1,14 @@
+# G-2425G test images: econet-eth is loaded from /etc/modules-boot.d by procd
+# before preinit; give the DSA switch a moment to register lan1 so that
+# preinit_ip (10_indicate_preinit) can put the preinit address on it and
+# the early SSH (15_early_ssh) is reachable from preinit on.
+wait_lan() {
+	local i=0
+	while [ ! -e /sys/class/net/lan1 ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/lan1 ] || echo "wait_lan: lan1 did not appear" >/dev/kmsg
+}
+
+boot_hook_add preinit_main wait_lan
