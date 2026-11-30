@@ -5,3 +5,4 @@ images/
 tools/flash/build/
 *.log
 __pycache__/
+logs/
