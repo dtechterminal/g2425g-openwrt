@@ -527,3 +527,40 @@ void sha256_buf_hex(const void *data, size_t len, char out[65])
 	sha256_final(&s, d);
 	sha256_hex(d, out);
 }
+
+/*
+ * Stock Nokia/EcoNet 3.18 kernel ("nsb" patch): mtd_erase()/mtd_write() fail
+ * with EINVAL for partitions named bootloader, kernel, linux, rootfs,
+ * kernel_slave, rootfs_slave, image0, image1, ri, riback while a global lock
+ * flag is set (bootloader is refused even when unlocked). Two private mtdchar
+ * ioctls toggle the flag; each copies 8 bytes from the argument and ignores
+ * them. Stock libupgradeimpl.so mtd_write() brackets its writes with exactly
+ * these. The flag is global, so re-lock as soon as the write is done.
+ * Other kernels answer ENOTTY; that is reported as "not present" (1).
+ */
+#define NSB_MTD_LOCK   0x80084d7dul
+#define NSB_MTD_UNLOCK 0x80084d7eul
+
+static int nsb_ioctl(struct part *p, unsigned long cmd)
+{
+	uint64_t dummy = 0;
+
+	if (p->file_mode)
+		return 1;
+	if (ioctl(p->fd, cmd, &dummy) < 0) {
+		if (errno == ENOTTY)
+			return 1;
+		return -1;
+	}
+	return 0;
+}
+
+int part_nsb_unlock(struct part *p)
+{
+	return nsb_ioctl(p, NSB_MTD_UNLOCK);
+}
+
+int part_nsb_lock(struct part *p)
+{
+	return nsb_ioctl(p, NSB_MTD_LOCK);
+}

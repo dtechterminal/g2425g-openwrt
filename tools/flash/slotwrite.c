@@ -14,6 +14,7 @@
 #include "common.h"
 
 #include <dirent.h>
+#include <signal.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -386,7 +387,7 @@ out:
 int main(int argc, char **argv)
 {
 	const char *pos[3] = { 0 }, *proc_mtd = NULL;
-	int npos = 0, do_write = 0, inject = 0;
+	int npos = 0, do_write = 0, inject = 0, nsb = 1;
 	uint64_t fake_bad[MAX_FAKE_BAD];
 	int nfake = 0;
 	struct procmtd pm;
@@ -561,6 +562,26 @@ int main(int argc, char **argv)
 		return EX_OK;
 	}
 
+	/*
+	 * Don't let an SSH drop or ^C kill us half-way with the stock
+	 * partition lock open; finish, verify and re-lock instead.
+	 */
+	signal(SIGHUP, SIG_IGN);
+	signal(SIGINT, SIG_IGN);
+	signal(SIGTERM, SIG_IGN);
+	signal(SIGPIPE, SIG_IGN);
+
+	/* 3b. open the stock kernel's partition write lock (see common.c) */
+	nsb = part_nsb_unlock(&p);
+	if (nsb < 0) {
+		fprintf(stderr, "error: stock partition unlock ioctl: %s\n",
+			strerror(errno));
+		nsb = 1;
+		goto out;
+	}
+	printf("stock partition lock: %s\n",
+	       nsb == 0 ? "unlocked for this write" : "not present");
+
 	/* 4. erase */
 	for (uint64_t b = 0; b < nblocks; b++)
 		if (part_erase(&p, b * es) < 0)
@@ -638,6 +659,17 @@ int main(int argc, char **argv)
 		rc = EX_OK;
 	}
 out:
+	if (nsb == 0) {
+		if (part_nsb_lock(&p) == 0) {
+			printf("stock partition lock: re-locked\n");
+		} else {
+			fprintf(stderr, "WARNING: stock partition re-lock failed (%s); "
+				"partitions stay writable until reboot\n",
+				strerror(errno));
+			if (rc == EX_OK)
+				rc = EX_FLASH;
+		}
+	}
 	part_close(&p);
 	close(ifd);
 	free(fb);

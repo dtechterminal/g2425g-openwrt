@@ -1,0 +1,26 @@
+# G-2425G test images (debug): bring the DSA conduit up on its own before
+# preinit_ip brings up lan1, after dumping the frame engine registers as
+# the probe left them. Traced by 00_kmsg_trace.
+dump_regs() {
+	local base=$1 len=$2 o=0 l i
+	while [ $o -lt $len ]; do
+		l=$(printf '%08x:' $((base + o)))
+		for i in 0 4 8 12 16 20 24 28; do
+			l="$l $(devmem $((base + o + i)) 2>/dev/null)"
+		done
+		pi_trace "reg $l"
+		o=$((o + 32))
+	done
+}
+
+split_up() {
+	dump_regs 0x1fb00800 0x60	# SCU reset banks
+	dump_regs 0x1fb50000 0x100	# FE
+	dump_regs 0x1fb51400 0x100	# GDM1
+	dump_regs 0x1fb54000 0x180	# QDMA0
+	dump_regs 0x1fb55000 0x180	# QDMA1
+	ip link set dev eth0 up
+	sleep 1
+}
+
+boot_hook_add preinit_main split_up

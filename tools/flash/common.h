@@ -69,6 +69,9 @@ int  part_is_bad(struct part *p, uint64_t off);        /* 1 bad, 0 good, -1 err 
 int  part_erase(struct part *p, uint64_t off);         /* one erase block */
 int  part_write(struct part *p, uint64_t off, const uint8_t *buf, size_t len);
 int  part_read(struct part *p, uint64_t off, uint8_t *buf, size_t len);
+/* stock-kernel partition write lock: 0 done, 1 not present / file mode, -1 error */
+int  part_nsb_unlock(struct part *p);
+int  part_nsb_lock(struct part *p);
 
 int  read_full_fd(int fd, uint64_t off, uint8_t *buf, size_t len);
 int  write_full_fd(int fd, uint64_t off, const uint8_t *buf, size_t len);
