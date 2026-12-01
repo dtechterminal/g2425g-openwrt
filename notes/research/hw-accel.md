@@ -9,10 +9,10 @@ Evidence tags as elsewhere: **[V]** verified on this box or in code/binaries, **
 
 | Block | On EN7528? | Evidence | Driver status | Gain on this box | Effort | Risk |
 |---|---|---|---|---|---|---|
-| PPE / FoE HW NAT (FE 0x1fb50c00) | yes | stock `hw_nat.ko`/`fe_core.ko`; SDK `foe_fdb_7528.h`; FE map in econet_eth | none upstream. Community econet_eth PR #13/#18 (out of tree) | large: NAT/routing at line rate instead of ~25-60k pps of CPU | large (≈2.7k LOC port) | medium: driver on the only network path |
+| PPE / FoE HW NAT (FE 0x1fb50c00) | yes | stock `hw_nat.ko`/`fe_core.ko`; SDK `foe_fdb_7528.h`; FE map in econet_eth | **ported**: econet-eth patch 102 (from community PR #18), off unless `en75_ppe=1` [V, §8] | large: a NATed UDP flow at 85k pps for 1% CPU, where the CPU path tops out at ~60k pps for 86% of a CPU | done (≈2.9k LOC) | medium: driver on the only network path; off by default |
 | QDMA (2 engines, 4 IRQ banks each) | yes | stock `/proc/interrupts` qdma_lan 4 IRQs; airoha_all en7528.dtsi | econet_eth uses 1 IRQ per QDMA | small at 100 Mbit/s; IRQ banks could split RX/TX-done | medium | medium |
 | RX checksum (GDM) | partly | GDM1 FWD_CFG 0x02300000 (TCP/UDP check bits 20-21 on). RX descriptor parser flags are **zero while the PPE is off** [V, §4.3] | econet_eth: was "trust everything"; now flag-checked (patch 101) | none until the PPE runs | — | — |
-| TX checksum / SG / TSO | yes (TX desc ICO/UCO/TCO; TSO v1 per airoha_all) | `qdma_desc.h`; airoha_all `airoha_tso.c`; PR #13 commit cb9d4cf | not in econet_eth (`hw_features = 0`); PR #18 needs GDM stag/+0x0 bit 0 behind DSA | small: only box-terminated traffic (LuCI, iperf) | medium | medium |
+| TX checksum / SG / TSO | yes (TX desc ICO/UCO/TCO; TSO v1 per airoha_all) | `qdma_desc.h`; airoha_all `airoha_tso.c`; PR #13 commit cb9d4cf | TX csum **on** with patch 102 (GDM +0x0 bit 0 for DSA), SG/TSO not | small: box TCP TX 94 → 81 cpu%/100Mb [V] | done | low (`ethtool -K eth0 tx off`) |
 | Interrupt coalescing | yes (QDMA `rx_int_delay`/`tx_int_delay`) | econet_eth debugfs `regs` shows both 0 [V] | not exposed (no ethtool -C) | small at 100 Mbit/s | small | low |
 | MT7530 switch: bridge/FDB offload | yes | DSA mt7530-mmio | upstream, active (bridged LAN-LAN never touches the CPU) | already used | — | — |
 | Switch VLAN filtering / IGMP snooping | yes | mt7530 DSA | upstream; VLAN handled by the VLAN agent; IGMP snooping = bridge `multicast_snooping` + mt7530 MDB offload | already available | — | — |
@@ -134,7 +134,8 @@ irqbalance would only move it around).
 | Change | Where | Revert |
 |---|---|---|
 | econet-eth patch 101 (alignment, flag-checked RX csum, no PPE hash) | openwrt `package/kernel/econet-eth/patches/101-…`, exported as openwrt-patches/0012 | drop the patch; at runtime `rx_csum_mode=0` / `rx_ppe_hash=1` |
-| On the box now: patched econet-eth loaded by hand from /tmp | live only, image unchanged | reboot (the image module loads) |
+| econet-eth patch 102 (PPE flowtable offload, TX csum) | openwrt `package/kernel/econet-eth/patches/102-…`, exported as openwrt-patches/0014 | drop the patch; at runtime: PPE is off unless loaded with `en75_ppe=1`; `ethtool -K eth0 tx off` |
+| On the box now | image driver (the box rebooted twice, §9); no test tables left | — |
 | Board RPS hook | `configs/files/usr/libexec/platform/packet-steering.sh`; also copied to the box | delete the file, `/etc/init.d/packet_steering reload` |
 | iperf3, libiperf3, ethtool | box overlay | `apk del iperf3 libiperf3 ethtool` |
 
@@ -162,3 +163,162 @@ aes-cbc, AF_ALG users (`openssl` with the afalg engine, `cryptsetup`). What it c
 SSH. On a box with no IPsec it is low value; plan: add the Kconfig patch + DT node + `kmod-crypto-hw-eip93`
 as an optional package, not autoloaded. Building the module out of tree against the current kernel works
 but needs `authenc`, `libdes`, md5/sha1/sha256 shash, which this kernel config doesn't build.
+
+Status 2026-12-01: enabling EIP-93 (DT node, kmod, self-tests, speed test) moved to a separate work item.
+The EIP-93 node in `en7528.dtsi` comes from that work, not this one.
+
+## 8. PPE (HW NAT) port: econet-eth patch 102
+
+### 8.1 Source and licence
+
+- Base: community pull request https://github.com/cjdelisle/econet_eth/pull/18, head
+  `36ad1d6a00df3b2cdca54f3b1f07895026b10791`, based exactly on econet_eth `3ba0abe` (the commit OpenWrt
+  builds) and on PR #13 (`a31f0c4451e5643bbc35ffb2e7dc05053eb6d755`). Authors Emre Yavuzalp and Sergey.
+  Every new file is `SPDX-License-Identifier: GPL-2.0-only`, the same as econet_eth. Modelled on mainline
+  `mtk_ppe.c` / `mtk_ppe_offload.c`.
+- Rebased onto patches 100 + 101 (no rejects). The merged RX path was then fixed by hand.
+
+### 8.2 How it works
+
+nft flowtable with `flags offload` (fw4 `flow_offloading_hw=1`)
+→ `ndo_setup_tc(TC_SETUP_FT)` on the DSA user port, passed to the conduit (econet_eth GDM1), or an
+indirect flow block for bridge/VLAN uppers
+→ `FLOW_CLS_REPLACE` builds an 80-byte FoE v1 entry
+→ the entry is bound when the hardware reports the flow's slot.
+
+The EN7528 hash can't be reproduced in software. Instead the engine learns an UNBIND entry by itself
+(search-miss action FORWARD_BUILD) and asks for a bind with CPU reason 0x0e/0x0f in the RX descriptor.
+The RX path then finds that slot from the descriptor's `ppe_entry` (scaled by 2.5, mod 16384) or by
+scanning, and writes the prepared entry there as BIND.
+
+| Offloaded | Not offloaded |
+|---|---|
+| IPv4 NAPT (SNAT/DNAT/masquerade, TCP+UDP) and IPv4 routing | IPv6 NAT; 6RD / DS-Lite (not wired) |
+| IPv6 5-tuple routing | flows to or from Wi-Fi (PCIe radios, no WED on EN7528) |
+| egress to a DSA port via the MTK special tag | egress to anything other than GDM1: today the GPON/PON path is not an FoE egress, so LAN→GPON NAT stays in software until that is added |
+| up to two VLAN tags pushed; PPPoE session push | per-flow byte/packet counters (FoE v1 has none; conntrack counters stop growing once bound) |
+| aging: lastused from the bind timestamp; flows expire from the flowtable and from the PPE | box-terminated traffic (that is plain CPU work) |
+
+**Runtime switches.** The PPE stays off unless the module is loaded with `en75_ppe=1` (default 0). With it
+off, `ndo_setup_tc` returns -EOPNOTSUPP like the stock driver, and fw4's `nft_try_hw_offload` probe falls
+back to the software flowtable. With it on, nothing is bound until a flowtable with `flags offload` asks
+for it (fw4 `flow_offloading=1` + `flow_offloading_hw=1`). `en75_hw_stag` (default 1) sets GDM `stag_en`,
+and only when the PPE is on.
+
+**Changes against PR #18:**
+- `en75_ppe` defaults to off.
+- `stag_en` is gated on the PPE being on.
+- RX: patch 101's alignment and checksum handling are kept. The `ppe_entry` hint is always read; PPE
+  hints are only acted on when the PPE exists. (The merge had left `hash` uninitialised when
+  `rx_ppe_hash=0`.)
+- Stats: PR #18 reported `lastused = jiffies` on every `FLOW_CLS_STATS`, so no flow ever expired. Now the
+  idle time is computed as now − ib1 bind timestamp. The FE timestamp at FE+0x10 ticks at 1 Hz (measured:
+  +5 in 5 s). If the engine has already aged the bind away, the flow is re-armed (debugfs diag
+  `hw_aged`) and the next miss binds it again.
+- Teardown: `FLOW_CLS_DESTROY` clears the slot. rmmod → `en75_ppe_stop` → flow-block unregister,
+  rhashtables freed, PPE GLO_CFG=0. On link down, nf_flowtable's NETDEV_DOWN cleanup tears the flows down
+  through `FLOW_CLS_DESTROY`.
+- Debug: `/sys/kernel/debug/econet_ppe/{diag,foe,foe_slot,test_bind}`. `foe` prints table occupancy
+  (`states: invalid/unbind/bind/fin`).
+
+### 8.3 Test topology (no PC root, no owner)
+
+A one-way UDP NAT hairpin on lan1. The PC sends UDP to 192.168.1.254:7000. A temporary nft table
+`inet hwaccel_test` DNATs it to PC:7001 and masquerades it. The packet is routed in on lan1 and back out
+on lan1 through br-lan, and arrives at the PC with the box as its source. That is a real forwarded and
+NATed flow over the DSA port.
+
+The table has its own flowtable on `lan1` (none, plain, or `flags offload`) and a `flow add` rule in a
+forward chain at priority filter−5. fw4's ruleset and the live config were not touched; the table was
+deleted after each run. Measured from the PC NIC `rx_packets` (delivery), box `/proc/stat` (CPU) and
+econet_eth IRQ counts. Tools are in the session scratchpad (`hairpin/run.sh`, `udpblast.c`).
+
+lan1 links at 100 Mbit/s (§2), so 1400-byte runs are wire-limited at ~8.5k pps. When the box can't keep
+up, the switch sends PAUSE frames and the PC's sender slows down: the achieved rate is the forwarding
+ceiling.
+
+### 8.4 Results
+
+| Run (15 s, single UDP flow) | CPU path (no flowtable) | SW flowtable (= fw4 `flow_offloading=1`) | HW flowtable (`flow_offloading_hw=1`, `en75_ppe=1`) |
+|---|---|---|---|
+| 1400 B, 8000 pps (92 Mbit/s wire) | 100% delivered, CPU 27% total (one CPU 67%) | 100%, CPU 3% | 100%, **CPU 1%** |
+| 64 B, 85k pps offered | **capped at 62k pps** (PAUSE), CPU 38% total, one CPU 86% | capped at 59k pps, CPU 35% | **85k pps, all delivered, CPU 1%**; 342 econet_eth IRQs in 15 s vs 487k on the CPU path |
+| 1400 B, 4000 pps for 50 s (longer than the 30 s flowtable UDP timeout) | — | — | stayed `[HW_OFFLOAD]`, bound once, 583 IRQs in 50 s |
+
+- **Aging.** After the 50 s run, the flow was still bound 15 s later (the engine had aged the bind, UDP
+  delta 12 s, which the stats path picked up as `hw_aged=1`). 45 s after the last packet the flowtable
+  had expired it, and the FoE table was back to `bind=0`.
+- **Teardown on rmmod.** rmmod was run with a bound flow carrying 2000 pps, followed by insmod of the
+  image driver. No warnings. The flow fell back to the software flowtable (`[OFFLOAD]`) and the PC kept
+  receiving 2002 pps.
+- **Table occupancy** during the tests: 16384 entries. 1 bound per offloaded flow; 3-14 UNBIND entries
+  the engine learned from other traffic (ARP, mDNS, SSH); the rest invalid.
+- **TX checksum** (patch 102, PPE off): box TCP TX 94 → 81 cpu%/100Mb. UDP and TCP RX/TX were verified
+  with iperf3.
+- **Open issue.** One run offered 64 B at up to 300k pps. The PC achieved 80k, so the CPU was saturated
+  before offload. The flow got a software flowtable entry (`[OFFLOAD]`), but the HW add never reached the
+  driver in 25 s (`repl_ok` unchanged, so it was not rejected either). Possibly the nf_flowtable offload
+  work is starved under that load. The same test at 85k pps bound at once. Not isolated; worth a retest
+  once §9 is fixed.
+
+### 8.5 Owner test plan
+
+A real test needs two L3 segments behind the switch, for example WAN on a LAN port. lan1 stays as it is.
+
+1. Install an image that has patch 102. It is inert until enabled.
+2. Put lan4 in its own network with a second device, for example `wan2` 192.168.50.1/24 in the wan zone
+   with masquerade. Or plug a real upstream router into lan4 as WAN.
+3. Enable the PPE, which reloads the only LAN driver for about 15 s:
+
+   ```
+   rmmod econet_eth; insmod econet-eth en75_ppe=1
+   ```
+
+   To make it permanent: `echo "econet-eth en75_ppe=1" > /etc/modules.d/90-econet-eth`, and the same in
+   `/etc/modules-boot.d/`.
+4. In LuCI, Network > Firewall > Routing/NAT Offloading, choose "Hardware flow offloading". This is
+   fw4 `flow_offloading=1`, `flow_offloading_hw=1`.
+5. Run iperf3 from a LAN client to a host behind lan4.
+   - Expect `[HW_OFFLOAD]` in `/proc/net/nf_conntrack`.
+   - Expect `bind=` > 0 in `/sys/kernel/debug/econet_ppe/foe`.
+   - Expect near-idle CPU in `top`.
+   - Expect line rate if both links are at 1 Gbit/s.
+6. Check expiry. After stopping traffic, the entry should leave `[HW_OFFLOAD]` within about 30-45 s and
+   `bind=` should drop.
+7. Revert:
+   - Set offloading back to software or none.
+   - `rmmod econet_eth; insmod econet-eth` (or reboot).
+   - Remove `en75_ppe=1` from modules.d.
+
+### 8.6 Next steps
+
+| Item | Effort |
+|---|---|
+| GPON/PON egress as an FoE destination (needs the PON MAC netdev and its PSE port), so LAN→GPON NAT is offloaded | medium-large, after the PON driver works |
+| Per-flow counters via the PPE accounting groups (FE+0x2400 `PPE_ACNT_*`, ib2 accounting group, limited number of groups) | medium |
+| Upstream the stats fix to PR #18 | small |
+| Retest the open issue in §8.4 | small |
+
+## 9. Finding: soft lockup when software forwarding is overloaded (pre-existing)
+
+Reproduced twice, the second time with the **image driver** (no patch 101/102, no PPE), so the HW NAT
+port did not cause it.
+
+- **Repro:** the hairpin of §8.3 on the CPU path (no flowtable), 1400-byte UDP offered at 84k pps from a
+  1 Gbit/s PC. lan1 is at 100 Mbit/s with flow control rx/tx, so the switch is in a PAUSE storm.
+- **What happens:** within about 2 s of the start, `napi/qdma0_eth` on CPU0 stops yielding. The watchdog
+  reports "soft lockup - CPU#0 stuck for 22s", and `softlockup_panic=1` reboots the box. The box came
+  back on slot B by itself both times, in about 60 s.
+- **Traces** (ramoops): `gro_cell_poll` → `napi_complete_done` → `netif_receive_skb_list` →
+  `br_handle_frame_finish`; the second time in `nft_do_chain`. Both under `napi_threaded_poll_loop` →
+  `__local_bh_enable_ip` → `net_rx_action`.
+- **Not a trigger:** the same flow at 8k pps, the 1 Gbit-offered HW-offloaded runs, and 64 B at 85k pps
+  offered.
+- **Likely cause:** something in the threaded NAPI / TX path under PAUSE never reschedules.
+  `en75_qdma_rx_napi_poll` is budget-bounded, so the TX side (ring full under PAUSE) is the next place
+  to look.
+- **Why it matters:** any LAN host that sends routed traffic faster than 100 Mbit/s into a
+  flow-controlled port can reboot the router. It needs a fix in econet_eth.
+- **Interim mitigations to test:** `ethtool -A lan1 rx off tx off` (no PAUSE), or HW offload, which keeps
+  the flow off the CPU.
+- **Rule:** this was "two hangs on the same step", so overload tests stopped there.

@@ -1,0 +1,94 @@
+From 4060a654186fbfeb986615f8bc1203154152024e Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 17:06:17 +0530
+Subject: [PATCH 13/14] econet: en7528: nokia g-2425g: enable the FXS DT nodes
+ by default
+
+The FXS bring-up passed every stage through voice on the box, with GPIO2
+left alone, so pcm0, csi0 with the DXS, and dxs_fxs are now "okay" in
+every build, CI and release included. G2425G_FXS_DT=0 turns them back
+off. They are inert at boot: nothing loads the voice stack until the
+owner runs it by hand. No image ships the MaxLinear firmware; without it
+only the identify stage works. reset-gpios stays commented out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../econet/dts/en7528_nokia_g-2425g-fxs.dtsi  | 22 ++++++++++---------
+ target/linux/econet/image/en7528.mk           |  9 ++++----
+ 2 files changed, 17 insertions(+), 14 deletions(-)
+
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi b/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
+index 0416f8cd05..02831bb136 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
+@@ -2,19 +2,20 @@
+ /*
+  * Nokia G-2425G-A: FXS port (one line, MaxLinear PEF32001 "DUSLIC-xS").
+  *
+- * Included at the end of en7528_nokia_g-2425g.dts. Every node is
+- * disabled, so the default image has no FXS devices and no driver touches
+- * the PCM1/CSI blocks, their pin mux, or GPIO2. The drivers are the
++ * Included at the end of en7528_nokia_g-2425g.dts. The nodes are enabled
++ * by default; they are inert at boot, because nothing loads the voice
++ * stack until the owner runs it by hand. No node claims GPIO2. The drivers are the
+  * out-of-tree airoha_voip stack (https://github.com/Sirherobrine23/airoha_voip)
+  * packaged as en75xx-voip, with the EN7528 CSI patch, and the modules
+  * are loaded only by /etc/init.d/g2425g-fxs (package g2425g-fxs).
+  * Evidence, VERIFIED/INFERRED status and the bring-up procedure:
+  * notes/research/fxs.md in the port repository.
+  *
+- * To bring the port up, build with G2425G_FXS_DT=1 in the environment
+- * (target/linux/econet/image/en7528.mk passes -DG2425G_FXS_DT_ENABLE to
+- * the DTS preprocessor), which sets pcm0, csi0 and dxs_fxs to "okay"
+- * (fxs.md §8). Even then nothing loads at boot. The DXS stage is chosen
++ * Bring-up on the box passed every stage through voice on 2026-12-01
++ * (fxs.md §9). G2425G_FXS_DT=0 at build time (target/linux/econet/image/
++ * en7528.mk leaves out -DG2425G_FXS_DT_ENABLE) sets pcm0, csi0 and dxs_fxs
++ * back to "disabled". The MaxLinear firmware is never part of an image:
++ * the owner extracts it from the stock firmware. The DXS stage is chosen
+  * at load time (g2425g-fxs.main.mode or "/etc/init.d/g2425g-fxs load
+  * MODE"); airoha,bringup-mode below is only the default.
+  *
+@@ -25,15 +26,16 @@
+  *     on the PCM1 pins. Not a generic SPI bus, and not the pcm_spi pads
+  *     GPIO4-7, which carry LEDs on this board.
+  *   DXS interrupt: none. Stock runs drv_dxs in polling mode (nIrqNum = -1).
+- *   DXS reset: GPIO2, active low. GPIO2 is shared with the dying-gasp
+- *     logic. Do not add reset-gpios until the owner allows driving GPIO2.
++ *   DXS reset: GPIO2, active low, shared with the dying-gasp logic. The
++ *     board pull-up keeps the DXS out of reset and every stage works with
++ *     GPIO2 left alone (fxs.md §9.1), so reset-gpios stays commented out.
+  */
+ 
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/interrupt-controller/mips-gic.h>
+ #include <dt-bindings/reset/airoha,en7523-reset.h>
+ 
+-/* Default: every FXS node disabled. G2425G_FXS_DT=1 at build time enables them. */
++/* Default: every FXS node enabled. G2425G_FXS_DT=0 at build time disables them. */
+ #ifdef G2425G_FXS_DT_ENABLE
+ #define G2425G_FXS_STATUS "okay"
+ #else
+diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
+index a07a80aace..1b754703f5 100644
+--- a/target/linux/econet/image/en7528.mk
++++ b/target/linux/econet/image/en7528.mk
+@@ -64,10 +64,11 @@ TARGET_DEVICES += jiofiber_jcow407
+ # code and is not distributed). UBI (squashfs rootfs + rootfs_data) starts
+ # at 7 MiB, outside the HDR2 total_len, where the bootloader never looks.
+ # LZMA properties (lc3 lp0 pb2, 8 MiB dictionary) match the stock kernels.
+-# G2425G_FXS_DT=1 (environment or make variable) enables the G-2425G FXS
+-# DT nodes (en7528_nokia_g-2425g-fxs.dtsi) for a bring-up image. They stay
+-# disabled by default, and nothing loads the voice stack at boot either way.
+-ifeq ($(G2425G_FXS_DT),1)
++# The G-2425G FXS DT nodes (en7528_nokia_g-2425g-fxs.dtsi) are enabled by
++# default; G2425G_FXS_DT=0 (environment or make variable) disables them.
++# Nothing loads the voice stack at boot either way.
++G2425G_FXS_DT ?= 1
++ifneq ($(G2425G_FXS_DT),0)
+ DTS_CPPFLAGS += -DG2425G_FXS_DT_ENABLE
+ endif
+ 
+-- 
+2.56.1
+
