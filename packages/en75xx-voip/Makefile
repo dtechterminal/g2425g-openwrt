@@ -13,13 +13,13 @@
 #    and the BBD files; they are deleted in Build/Prepare and never
 #    packaged. Package g2425g-dxs-firmware installs the owner's own copies.
 #  - only the DXS path is packaged (no Le9642/ProSLIC packages);
-#  - patches 002-005 and src/en75xx-looptest.c come from the 2026-12-01
+#  - patches 002-007 and src/en75xx-looptest.c come from the 2026-12-01
 #    bring-up on the box (fxs.md §9).
 #
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=en75xx-voip
-PKG_RELEASE:=5
+PKG_RELEASE:=7
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/Sirherobrine23/airoha_voip.git
