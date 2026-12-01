@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 13:48:23 +0530
+Subject: [PATCH] log: never log parameter values, transfer URLs or debug dumps
+
+SetParameterValues arguments (SIP and connection-request passwords), the
+ACS URL and Download/Upload URLs (which may carry credentials) were
+logged at NOTICE level, and DEBUG dumped every SOAP message. Drop the
+values from the NOTICE lines and suppress DEBUG output entirely.
+---
+ src/cwmp.c     | 16 ++++++++--------
+ src/external.c |  9 +++++----
+ src/http.c     |  2 +-
+ src/log.c      |  5 +++++
+ 4 files changed, 19 insertions(+), 13 deletions(-)
+
+diff --git a/src/cwmp.c b/src/cwmp.c
+index 2491934..6ca67ec 100644
+--- a/src/cwmp.c
++++ b/src/cwmp.c
+@@ -445,8 +445,8 @@ void cwmp_download_launch(struct uloop_timeout *timeout)
+ 
+ 	d = container_of(timeout, struct download, handler_timer);
+ 
+-	log_message(NAME, L_NOTICE, "start download url = %s, FileType = '%s', CommandKey = '%s'\n",
+-			d->download_url, d->file_type, d->key);
++	log_message(NAME, L_NOTICE, "start download (url not logged), FileType = '%s', CommandKey = '%s'\n",
++			d->file_type, d->key);
+ 
+ 	if (external_init()) {
+ 		log_message(NAME, L_DEBUG, "external scripts initialization failed\n");
+@@ -511,8 +511,8 @@ void cwmp_upload_launch(struct uloop_timeout *timeout)
+ 
+ 	d = container_of(timeout, struct upload, handler_timer);
+ 
+-	log_message(NAME, L_NOTICE, "start upload url = %s, FileType = '%s', CommandKey = '%s'\n",
+-			d->upload_url, d->file_type, d->key);
++	log_message(NAME, L_NOTICE, "start upload (url not logged), FileType = '%s', CommandKey = '%s'\n",
++			d->file_type, d->key);
+ 
+ 	if (external_init()) {
+ 		log_message(NAME, L_DEBUG, "external scripts initialization failed\n");
+@@ -581,8 +581,8 @@ void cwmp_add_download(char *key, int delay, char *file_size, char *download_url
+ 	d->backup_node = node;
+ 	d->time_execute = time(NULL) + delay;
+ 	list_add_tail(&d->list, &cwmp->downloads);
+-	log_message(NAME, L_NOTICE, "add download: delay = %d sec, url = %s, FileType = '%s', CommandKey = '%s'\n",
+-			delay, d->download_url, d->file_type, d->key);
++	log_message(NAME, L_NOTICE, "add download: delay = %d sec, FileType = '%s', CommandKey = '%s'\n",
++			delay, d->file_type, d->key);
+ 
+ 	uloop_timeout_set(&d->handler_timer, SECDTOMSEC * delay);
+ }
+@@ -604,8 +604,8 @@ void cwmp_add_upload(char *key, int delay, char *upload_url, char *file_type, ch
+ 	d->backup_node = node;
+ 	d->time_execute = time(NULL) + delay;
+ 	list_add_tail(&d->list, &cwmp->uploads);
+-	log_message(NAME, L_NOTICE, "add upload: delay = %d sec, url = %s, FileType = '%s', CommandKey = '%s'\n",
+-			delay, d->upload_url, d->file_type, d->key);
++	log_message(NAME, L_NOTICE, "add upload: delay = %d sec, FileType = '%s', CommandKey = '%s'\n",
++			delay, d->file_type, d->key);
+ 
+ 	uloop_timeout_set(&d->handler_timer, SECDTOMSEC * delay);
+ }
+diff --git a/src/external.c b/src/external.c
+index 60b66d6..79e30b3 100644
+--- a/src/external.c
++++ b/src/external.c
+@@ -246,8 +246,9 @@ void external_exit()
+ 
+ int external_action_parameter_execute(char *command, char *class, char *name, char *arg)
+ {
+-	log_message(NAME, L_NOTICE, "external: execute %s %s %s %s\n",
+-			command, class, name, arg?arg:"");
++	/* the argument is a parameter value (possibly a password): not logged */
++	log_message(NAME, L_NOTICE, "external: execute %s %s %s\n",
++			command, class, name);
+ 
+ 	json_object *json_obj_out = json_object_new_object();
+ 	external_add_json_obj(json_obj_out, "command", command);
+@@ -277,7 +278,7 @@ int external_action_simple_execute(char *command, char *class, char *arg)
+ 
+ int external_action_download_execute(char *url, char *file_type, char *file_size, char *user_name, char *password)
+ {
+-	log_message(NAME, L_NOTICE, "external: execute download %s\n", url);
++	log_message(NAME, L_NOTICE, "external: execute download\n");
+ 
+ 	json_object *json_obj_out = json_object_new_object();
+ 	external_add_json_obj(json_obj_out, "command", "download");
+@@ -294,7 +295,7 @@ int external_action_download_execute(char *url, char *file_type, char *file_size
+ 
+ int external_action_upload_execute(char *url, char *file_type, char *user_name, char *password)
+ {
+-	log_message(NAME, L_NOTICE, "external: execute upload %s\n", url);
++	log_message(NAME, L_NOTICE, "external: execute upload\n");
+ 
+ 	json_object *json_obj_out = json_object_new_object();
+ 	external_add_json_obj(json_obj_out, "command", "upload");
+diff --git a/src/http.c b/src/http.c
+index ce548ec..3a64985 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -77,7 +77,7 @@ http_client_init(void)
+ 	if (!config->acs->ssl_verify)
+ 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0);
+ 
+-	log_message(NAME, L_NOTICE, "configured acs url %s\n", http_c.url);
++	log_message(NAME, L_NOTICE, "configured acs url\n");
+ 	return 0;
+ }
+ 
+diff --git a/src/log.c b/src/log.c
+index f570cb3..6d9e92d 100644
+--- a/src/log.c
++++ b/src/log.c
+@@ -42,6 +42,11 @@ void log_message(char *name, int priority, const char *format, ...)
+ {
+ 	va_list vl;
+ 
++	/* L_DEBUG dumps SOAP bodies and configuration values, which carry
++	 * SIP and ACS passwords: never emit it. */
++	if (priority >= L_DEBUG)
++		return;
++
+ 	if (!config || priority <= config->local->logging_level) {
+ #ifdef DEBUG
+ 		time_t t = time(NULL);

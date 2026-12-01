@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 14:17:18 +0530
+Subject: [PATCH] backup: Inform on a software version change only
+
+backup_check_software_version() armed the Inform timer on every
+config_load(), so each configuration reload after a session (for example
+a new PeriodicInformInterval set by the ACS) sent an Inform without any
+EventCode, which TR-069 does not allow. Arm it only when the version
+changed and the 4 VALUE CHANGE event was queued.
+---
+ src/backup.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/backup.c b/src/backup.c
+index 1dd54aa..861a23d 100644
+--- a/src/backup.c
++++ b/src/backup.c
+@@ -145,6 +145,7 @@ void backup_check_acs_url(void)
+ void backup_check_software_version(void)
+ {
+ 	mxml_node_t *data, *b;
++	bool changed = false;
+ 
+ 	b = mxmlFindElement(backup_tree, backup_tree, "cwmp", NULL, NULL, MXML_DESCEND);
+ 	if (!b)
+@@ -155,13 +156,18 @@ void backup_check_software_version(void)
+ 		if (data->child && data->child->type == MXML_OPAQUE && data->child->value.opaque &&
+ 			strcmp(config->device->software_version, data->child->value.opaque) != 0) {
+ 			cwmp_add_event(EVENT_VALUE_CHANGE, NULL, 0, EVENT_NO_BACKUP);
++			changed = true;
+ 		}
+ 		mxmlDelete(data);
+ 	}
+ 	data = mxmlNewElement(b, "software_version");
+ 	data = mxmlNewOpaque(data, config->device->software_version);
+ 	backup_save_file();
+-	cwmp_add_inform_timer();	
++	/* only a new software version is worth an Inform; an unconditional
++	 * one here sent an Inform without any EventCode after every
++	 * configuration reload */
++	if (changed)
++		cwmp_add_inform_timer();
+ }
+ 
+ mxml_node_t *backup_add_transfer_complete(char *command_key, int fault_code, char *start_time, int method_id)
+-- 
+2.56.1
+

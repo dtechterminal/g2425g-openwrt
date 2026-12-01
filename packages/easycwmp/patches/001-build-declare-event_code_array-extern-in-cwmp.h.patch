@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 13:48:18 +0530
+Subject: [PATCH] build: declare event_code_array extern in cwmp.h
+
+GCC 10+ defaults to -fno-common, so the tentative definition in the
+header collided with the real one in cwmp.c at link time.
+---
+ src/cwmp.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/cwmp.h b/src/cwmp.h
+index dcffea2..16afa9e 100644
+--- a/src/cwmp.h
++++ b/src/cwmp.h
+@@ -142,7 +142,7 @@ struct cwmp_internal {
+ };
+ 
+ extern struct cwmp_internal *cwmp;
+-struct event_code event_code_array[__EVENT_MAX];
++extern struct event_code event_code_array[__EVENT_MAX];
+ 
+ static void cwmp_periodic_inform(struct uloop_timeout *timeout);
+ static void cwmp_do_inform(struct uloop_timeout *timeout);

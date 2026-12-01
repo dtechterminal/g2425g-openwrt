@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 13:48:54 +0530
+Subject: [PATCH] http: harden the connection-request listener
+
+- refuse connection requests when no username/password is configured,
+  instead of accepting them unauthenticated;
+- time out silent clients after 5 s (the timeout was set on the
+  listening socket, so a client that sent nothing blocked the daemon);
+- accept only GET and at most 64 header lines.
+---
+ src/http.c | 28 +++++++++++++++++++---------
+ 1 file changed, 19 insertions(+), 9 deletions(-)
+
+diff --git a/src/http.c b/src/http.c
+index 3a64985..bd6f68c 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -228,9 +228,10 @@ http_new_client(struct uloop_fd *ufd, unsigned events)
+ 	char *auth_digest, *auth_basic;
+ 	int8_t auth_status = 0;
+ 	FILE *fp;
+-	int cnt = 0;
++	int cnt = 0, lines;
+ 
+-	t.tv_sec = 60;
++	/* per-client timeout: a silent client must not block the daemon */
++	t.tv_sec = 5;
+ 	t.tv_usec = 0;
+ 
+ 	for (;;) {
+@@ -240,13 +241,16 @@ http_new_client(struct uloop_fd *ufd, unsigned events)
+ 				close(client);
+ 			client = last_client;
+ 		}
+-		/* set one minute timeout */
+-		if (setsockopt(ufd->fd, SOL_SOCKET, SO_RCVTIMEO, (char *)&t, sizeof t)) {
+-			log_message(NAME, L_DEBUG, "setsockopt() failed\n");
+-		}
+ 		if (client < 0) {
+ 			break;
+ 		}
++		if (setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (char *)&t, sizeof t) ||
++		    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (char *)&t, sizeof t)) {
++			close(client);
++			break;
++		}
++		auth_status = 0;
++		lines = 0;
+ 		fp = fdopen(client, "r+");
+ 		if (fp == NULL) {
+ 			close(client);
+@@ -258,9 +262,15 @@ http_new_client(struct uloop_fd *ufd, unsigned events)
+ 		while (fgets(buffer, sizeof(buffer), fp)) {
+ 			char *username = config->local->username;
+ 			char *password = config->local->password;
+-			if (!username || !password) {
+-				// if we dont have username or password configured proceed with connecting to ACS
+-				auth_status = 1;
++			if (++lines > 64)
++				break;
++			if (lines == 1 && strncmp(buffer, "GET ", 4)) {
++				/* a connection request is a plain HTTP GET */
++				break;
++			}
++			if (!username || !password || !*username || !*password) {
++				/* no credentials configured: refuse every request */
++				auth_status = 0;
+ 			}
+ 			else if ((cr_auth_type == AUTH_DIGEST) && (auth_digest = strstr(buffer, "Authorization: Digest "))) {
+ 				if (http_digest_auth_check("GET", "/", auth_digest + strlen("Authorization: Digest "), REALM, username, password, 300) == MHD_YES)

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 13:50:01 +0530
+Subject: [PATCH] cwmp: record the outcome of each session in
+ $EASYCWMP_STATE_FILE
+
+Time, the stage reached (connect, inform, rpc, session) and ok/failed,
+for the web UI's status card.
+---
+ src/cwmp.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/src/cwmp.c b/src/cwmp.c
+index 6ca67ec..5e69193 100644
+--- a/src/cwmp.c
++++ b/src/cwmp.c
+@@ -10,8 +10,10 @@
+  *	Copyright (C) 2011-2012 Luka Perkov <freecwmp@lukaperkov.net>
+  */
+ 
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ #include <libubox/uloop.h>
+ 
+ #include "json.h"
+@@ -265,8 +267,34 @@ static void cwmp_handle_end_session(void)
+ 	cwmp->end_session = 0;
+ }
+ 
++/*
++ * Outcome of the last session for status pages, as one JSON object in
++ * $EASYCWMP_STATE_FILE: time, the stage reached and ok/failed.
++ */
++static void cwmp_state_write(const char *stage, const char *result)
++{
++	const char *path = getenv("EASYCWMP_STATE_FILE");
++	char tmp[256];
++	FILE *f;
++
++	if (!path || !*path || strlen(path) > sizeof(tmp) - 8)
++		return;
++
++	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++	f = fopen(tmp, "w");
++	if (!f)
++		return;
++
++	fprintf(f, "{\"time\":%lld,\"stage\":\"%s\",\"result\":\"%s\",\"retry_count\":%d}\n",
++		(long long) time(NULL), stage, result, cwmp->retry_count);
++	fclose(f);
++	rename(tmp, path);
++}
++
+ int cwmp_inform(void)
+ {
++	const char *stage = "connect";
++
+ 	mxml_node_t *node;
+ 	int method_id;
+ 
+@@ -280,11 +308,13 @@ int cwmp_inform(void)
+ 		goto error;
+ 	}
+ 
++	stage = "inform";
+ 	if(rpc_inform()) {
+ 		log_message(NAME, L_NOTICE, "sending Inform failed\n");
+ 		goto error;
+ 	}
+ 	log_message(NAME, L_NOTICE, "receive InformResponse from the ACS\n");
++	stage = "rpc";
+ 
+ 	cwmp_remove_event(EVENT_REMOVE_AFTER_INFORM, 0);
+ 	cwmp_clear_notifications();
+@@ -325,6 +355,7 @@ int cwmp_inform(void)
+ 	external_exit();
+ 	cwmp->retry_count = 0;
+ 	log_message(NAME, L_NOTICE, "end session success\n");
++	cwmp_state_write("session", "ok");
+ 	return 0;
+ 
+ error:
+@@ -333,6 +364,7 @@ error:
+ 	cwmp_handle_end_session();
+ 	external_exit();
+ 	log_message(NAME, L_NOTICE, "end session failed\n");
++	cwmp_state_write(stage, "failed");
+ 	cwmp_retry_session();
+ 
+ 	return -1;

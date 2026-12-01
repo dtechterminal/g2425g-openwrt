@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 13:48:43 +0530
+Subject: [PATCH] config: read the UCI package from $EASYCWMP_UCI_CONFDIR if
+ set
+
+Lets the init script render the client configuration (ACS and
+connection-request credentials) into a 0600 file on tmpfs instead of
+keeping a second copy in /etc/config.
+---
+ src/config.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/config.c b/src/config.c
+index 2c01767..04487f9 100644
+--- a/src/config.c
++++ b/src/config.c
+@@ -292,8 +292,13 @@ config_init_package(const char *c)
+ 		if (!config->device) goto error;
+ 	}
+ 	if (!uci_ctx) {
++		const char *confdir = getenv("EASYCWMP_UCI_CONFDIR");
++
+ 		uci_ctx = uci_alloc_context();
+ 		if (!uci_ctx) goto error;
++		/* the configuration is generated into tmpfs by the init script */
++		if (confdir && *confdir)
++			uci_set_confdir(uci_ctx, confdir);
+ 	} else {
+ 		if (uci_easycwmp) {
+ 			uci_unload(uci_ctx, uci_easycwmp);

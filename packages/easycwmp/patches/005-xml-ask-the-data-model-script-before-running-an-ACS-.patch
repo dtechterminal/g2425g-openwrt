@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 13:49:39 +0530
+Subject: [PATCH] xml: ask the data model script before running an ACS RPC
+
+Adds a "guard" command to the external script protocol. Before any
+RPC handler runs, the method name, the parameter and object names it
+names, its FileType and DelaySeconds are sent to the script, which
+answers allow or deny with a fault code (and per-parameter
+SetParameterValuesFault entries). Without an answer the RPC is refused
+with 9001. This is how the G-2425G port restricts the ACS to the voice
+objects and keeps Download/Reboot/FactoryReset away from it.
+---
+ src/external.c | 20 +++++++++++
+ src/external.h |  6 ++++
+ src/json.c     | 28 ++++++++++++++++
+ src/json.h     |  1 +
+ src/xml.c      | 91 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 5 files changed, 145 insertions(+), 1 deletion(-)
+
+diff --git a/src/external.c b/src/external.c
+index 79e30b3..e53b446 100644
+--- a/src/external.c
++++ b/src/external.c
+@@ -309,6 +309,26 @@ int external_action_upload_execute(char *url, char *file_type, char *user_name,
+ 	return 0;
+ }
+ 
++/*
++ * Ask the data model script whether an RPC from the ACS is allowed
++ * (mode policy). The answer is read with json_handle_guard().
++ */
++int external_action_guard_execute(const char *method, json_object *names, const char *file_type, const char *delay)
++{
++	log_message(NAME, L_INFO, "external: execute guard %s\n", method);
++
++	json_object *json_obj_out = json_object_new_object();
++	external_add_json_obj(json_obj_out, "command", "guard");
++	external_add_json_obj(json_obj_out, "method", (char *) method);
++	json_object_object_add(json_obj_out, "parameters", json_object_get(names));
++	if (file_type) external_add_json_obj(json_obj_out, "file_type", (char *) file_type);
++	if (delay) external_add_json_obj(json_obj_out, "delay", (char *) delay);
++	external_write_pipe(json_object_to_json_string(json_obj_out));
++	json_object_put(json_obj_out);
++
++	return 0;
++}
++
+ int external_action_handle (int (*json_handle)(char *))
+ {
+ 	json_object *json_obj_out = json_object_new_object();
+diff --git a/src/external.h b/src/external.h
+index ad459dc..fd661a7 100644
+--- a/src/external.h
++++ b/src/external.h
+@@ -13,6 +13,11 @@
+ #ifndef _EASYCWMP_EXTERNAL_H__
+ #define _EASYCWMP_EXTERNAL_H__
+ #include <libubox/list.h>
++#ifdef JSONC
++ #include <json-c/json.h>
++#else
++ #include <json/json.h>
++#endif
+ 
+ static char *fc_script = "/usr/sbin/easycwmp";
+ extern struct list_head external_list_parameter;
+@@ -40,6 +45,7 @@ void external_fetch_add_obj_resp (char **status, char **instance, char **fault);
+ int external_action_parameter_execute(char *command, char *class, char *name, char *arg);
+ int external_action_simple_execute(char *command, char *class, char *arg);
+ int external_action_download_execute(char *url, char *file_type, char *file_size, char *user_name, char *password);
++int external_action_guard_execute(const char *method, json_object *names, const char *file_type, const char *delay);
+ int external_action_upload_execute(char *url, char *file_type, char *user_name, char *password);
+ int external_action_handle (int (*json_handle)(char *));
+ int external_init();
+diff --git a/src/json.c b/src/json.c
+index 4a8c9ce..a2529d6 100644
+--- a/src/json.c
++++ b/src/json.c
+@@ -51,6 +51,34 @@ int json_handle_method_status(char *line)
+ 	return 0;
+ }
+ 
++/*
++ * Reply to the "guard" command: per-parameter faults
++ *   {"parameter":"<name>","fault_code":"9008"}
++ * then one verdict line
++ *   {"status":"allow"} or {"status":"deny","fault_code":"9001"}
++ */
++int json_handle_guard(char *line)
++{
++	json_object *js_obj;
++	char *status, *param_name, *fault_code;
++
++	js_obj = json_tokener_parse(line);
++	if (js_obj == NULL || json_object_get_type(js_obj) != json_type_object)
++		return -1;
++
++	status = json_common_get_string(js_obj, "status");
++	param_name = json_common_get_string(js_obj, "parameter");
++	fault_code = json_common_get_string(js_obj, "fault_code");
++
++	if (status)
++		external_method_resp_status(status, fault_code);
++	else if (param_name)
++		external_add_list_paramameter(param_name, NULL, NULL, fault_code);
++
++	json_object_put(js_obj);
++	return 0;
++}
++
+ int json_handle_set_parameter(char *line)
+ {
+ 	json_object *js_obj;
+diff --git a/src/json.h b/src/json.h
+index 1651c32..9268828 100644
+--- a/src/json.h
++++ b/src/json.h
+@@ -22,6 +22,7 @@ int json_handle_get_parameter_value(char *line);
+ int json_handle_get_parameter_name(char *line);
+ int json_handle_get_parameter_attribute(char *line);
+ int json_handle_method_status(char *line);
++int json_handle_guard(char *line);
+ int json_handle_set_parameter(char *line);
+ int json_handle_deviceid(char *line);
+ int json_handle_add_object(char *line);
+diff --git a/src/xml.c b/src/xml.c
+index f6665f7..1518d73 100644
+--- a/src/xml.c
++++ b/src/xml.c
+@@ -335,6 +335,93 @@ static void xml_get_hold_request(mxml_node_t *tree)
+ 	}
+ }
+ 
++/*
++ * RPC policy hook: every method from the ACS is shown to the data model
++ * script ("guard" command) with the parameter/object names it touches,
++ * its FileType and DelaySeconds. The script answers allow or deny; a
++ * deny (or no answer) becomes a CWMP fault and the handler never runs.
++ */
++#define GUARD_MAX_NAMES 512
++
++static const char *xml_local_name(const char *name)
++{
++	const char *c = strchr(name, ':');
++
++	return c ? c + 1 : name;
++}
++
++static int xml_guard_check(const char *method_name, mxml_node_t *method_node, mxml_node_t *tree_out)
++{
++	mxml_node_t *b, *body_out;
++	json_object *names = json_object_new_array();
++	char *file_type = NULL, *delay = NULL, *status = NULL, *fault = NULL;
++	int n = 0, code = FAULT_9001, allowed = 0;
++
++	if (!names)
++		goto deny;
++
++	for (b = mxmlWalkNext(method_node, method_node, MXML_DESCEND); b;
++	     b = mxmlWalkNext(b, method_node, MXML_DESCEND)) {
++		const char *ln, *text;
++
++		if (b->type != MXML_ELEMENT)
++			continue;
++
++		ln = xml_local_name(b->value.element.name);
++		text = (b->child && b->child->type == MXML_OPAQUE && b->child->value.opaque) ?
++			b->child->value.opaque : "";
++
++		if (!strcmp(ln, "Name") || !strcmp(ln, "ParameterPath") ||
++		    !strcmp(ln, "string") || !strcmp(ln, "ObjectName")) {
++			if (++n > GUARD_MAX_NAMES) {
++				code = FAULT_9004;
++				goto deny;
++			}
++			json_object_array_add(names, json_object_new_string(text));
++		}
++		else if (!strcmp(ln, "FileType") && !file_type)
++			file_type = strdup(text);
++		else if (!strcmp(ln, "DelaySeconds") && !delay)
++			delay = strdup(text);
++	}
++
++	external_free_list_parameter();
++	external_action_guard_execute(method_name, names, file_type, delay);
++	if (external_action_handle(json_handle_guard))
++		goto deny;
++
++	external_fetch_method_resp_status(&status, &fault);
++	if (status && !strcmp(status, "allow"))
++		allowed = 1;
++	else if (fault)
++		code = xml_get_index_fault(fault);
++
++deny:
++	json_object_put(names);
++	free(file_type);
++	free(delay);
++	free(status);
++	free(fault);
++
++	if (allowed) {
++		external_free_list_parameter();
++		return 0;
++	}
++
++	log_message(NAME, L_NOTICE, "policy: %s refused with fault %s\n",
++		    method_name, fault_array[code].code);
++
++	body_out = mxmlFindElement(tree_out, tree_out, "soap_env:Body", NULL, NULL, MXML_DESCEND);
++	if (body_out) {
++		if (!strcmp(method_name, "SetParameterValues"))
++			xml_create_set_parameter_value_fault_message(body_out, code);
++		else
++			xml_create_generic_fault_message(body_out, code);
++	}
++	external_free_list_parameter();
++	return 1;
++}
++
+ int xml_handle_message(char *msg_in, char **msg_out)
+ {
+ 	mxml_node_t *tree_in = NULL, *tree_out = NULL, *b, *body_out;
+@@ -419,7 +506,9 @@ find_method:
+ 		}
+ 	}
+ 	if (method) {
+-		if (method->handler(b, tree_in, tree_out)) goto error;
++		if (xml_guard_check(method->name, b, tree_out) == 0 &&
++		    method->handler(b, tree_in, tree_out))
++			goto error;
+ 	}
+ 	else {
+ 		code = FAULT_9000;
