@@ -993,3 +993,79 @@ fibre. `packages/g2425g-gpon` was not touched.
   2. `bind=` in `econet_ppe/foe` with `dport=2` (or 6);
   3. the WAN side's counters;
   4. the `acnt` counters growing.
+
+## 14. Software flow offloading by default (chip-docs plan #1)
+
+**What changed.**
+- `configs/files/etc/uci-defaults/95-g2425g-flow-offload` sets `firewall.@defaults[0].flow_offloading=1`, but only
+  when the option is unset. It runs once: the marker `system.@system[0].g2425g_flow_offload=1` survives
+  sysupgrades with kept settings, so an owner who turned offloading off is never overridden. This matters
+  because LuCI's firewall page removes the option rather than writing '0'. `flow_offloading_hw` is not
+  touched; it stays tied to `en75_ppe` (§8).
+- Cortex › Settings › Internet has a **Flow Offloading** box with Off / Software / Hardware. "Off" writes
+  '0'. Hardware is greyed out, with the reason, unless econet_eth runs the PPE (`en75_ppe=Y`). A choice
+  that is already configured stays selectable. If Hardware is configured while the PPE is off, a warning
+  says fw4 is offloading in software. The box also shows how many conntrack entries are `[OFFLOAD]` /
+  `[HW_OFFLOAD]` right now. The data comes from a new read-only rpcd method, `cortex.hw offload`
+  (`/sys/module/econet_eth/parameters/en75_ppe`, `/sys/module/nf_flow_table`, `/proc/net/nf_conntrack`).
+  Changes are staged as UCI changes and applied with Save & Apply, like every other Cortex setting.
+- The box's own firewall config was not changed. The measurements below used a temporary table.
+
+**Method.** The §8.3 hairpin (PC → box:7000, DNAT/masquerade back to PC:7001 over lan1). It ran in a
+temporary `inet fo_test` table with its own flowtable on lan1 ("swft") or none ("cpu"). The table was
+deleted by a trap and by a box-side 240 s timer. Each run is 15 s. Script: session scratchpad
+`flowoff/hp.sh`.
+- A counter in the forward chain counts packets that took the slow path. With the flowtable it reads
+  **2 per flow** for the whole run, against every packet without it, so the flowtable does carry the flow.
+- CPU is measured with the cyclesoak spinner (§2), with an idle baseline taken in the same session.
+- `/proc/stat` tick accounting turned out to be **unusable** for this. At HZ=100 with paced traffic, the
+  same software-flowtable case read anywhere from 7% to 100% of a CPU from run to run, and the CPU path
+  84-103%. Cyclesoak repeated within ~2 points.
+
+**Driver state.** Other agents swapped and reloaded econet_eth during this work (QoS, Wi-Fi PPE). One of
+their auto-reverts rebooted the box; ramoops shows `accel-qos: still no ok -> reboot`. That also explains
+why the early runs disagreed with each other. The cyclesoak series ran on the image driver with
+`en75_ppe=Y` left loaded by another agent. My table had no `flags offload`, so the PPE bound nothing
+(`[OFFLOAD]`, not `[HW_OFFLOAD]`).
+
+| Run (1 UDP NAT flow, lan1 at 100 Mbit/s) | CPU path | Software flowtable |
+|---|---|---|
+| 1400 B, 4000 pps (45 Mbit/s), 2 runs each | 46.3 / 46.0% of one CPU = **115 µs/packet** | 26.5 / 28.0% = **66-70 µs/packet** |
+| 1400 B, 8000 pps (90 Mbit/s) | 87.5% = 109 µs/packet | 55.3% = 69 µs/packet |
+| 64 B, 15000 pps, 2 runs each | 91.2 / 87.4% = 58-61 µs/packet | 94.6 / 94.5% = 63 µs/packet |
+| 64 B, 30000 pps offered: share delivered (3 runs over 2 sessions, `/proc/stat` CPU0 ~100% in all) | 61.7 / 59.2 / 55.9% (16.8-18.5k pps) | **100.2 / 100.3 / 100.2%** |
+
+- **Per flow:** one 45 Mbit/s flow of 1400-byte packets costs about 46% of a CPU on the full path and about
+  27% through the flowtable. That is ~40% less CPU per forwarded packet.
+- **At 64 B,** the flowtable forwards at least 1.6-1.8x more packets before CPU0 runs out: all 30k pps,
+  where the full path tops out at ~17-18k pps. At 15k pps the cyclesoak cost per packet was the same in
+  both modes. Below saturation the extra CPU-path work is hidden in NAPI batching: the CPU path took 3.4x
+  fewer IRQs (12.6k/s vs 43k/s).
+- **§8.4's "27% → 3%" (~10x) did not reproduce** on today's driver. Each forwarded packet now costs
+  about 3 econet_eth interrupts at 4-8k pps (120k IRQs per 10 s at 4000 pps), in both modes. So the
+  driver/IRQ part dominates and the flowtable can only remove the netfilter and routing share. Most of
+  the remaining gain is for the econet_eth work (interrupt coalescing, §1; owned by another session).
+- **Overload:** at 60k pps of 64 B offered, both paths fall into receive livelock, with no lockup or
+  reboot. The CPU path delivered 4.9%, the flowtable 20% (one run each). This is for the econet_eth
+  session (NAPI budget and coalescing).
+
+**Not tested:**
+- Wi-Fi clients: no Wi-Fi test client.
+- Real WAN traffic: GPON is dark.
+- The UI on the box. The package builds, and jsmin minifies it without errors. The changed JS parses in
+  Chromium. `cortex.hw offload` was run on the box with `ucode` and returned
+  `{ software: true, hardware: true, hardware_driver: true, flows: {...} }` while `en75_ppe=Y`. The planned
+  render check (bind mounts, a temporary rpcd session, headless Chromium at 360 px and 1280 px, light and
+  dark, with and without the PPE, and a staged Save) could not run: the box stopped answering TCP after
+  another agent's QoS test, and it was still unreachable when this was written. Light/dark and 360 px
+  are therefore **unverified**. The new markup only reuses existing classes (`u-sinfo`, `u-form`,
+  `u-fradios`, `u-sacts`) plus one rule, `.u-fcheck.u-fdis`, which uses the theme token `--u-t3`.
+- Hardware mode applied from the UI.
+- The uci-defaults script itself. It passes `sh -n`, but this PC has no host `uci`. The prepared on-box test
+  (`flowoff/ui/ucitest.sh`: four cases against a scratch `uci -c` directory: fresh, owner '0', owner hw,
+  marker set with the option unset) did not run, because the box was unreachable. The first image that
+  carries the script must confirm it: `uci get firewall.@defaults[0].flow_offloading` → 1, and
+  `nft list flowtables` shows fw4's `ft`.
+
+**Revert:** delete `95-g2425g-flow-offload` from `configs/files`. On a box: choose Off in Cortex, or
+`uci set firewall.@defaults[0].flow_offloading=0; uci commit firewall; fw4 reload`.
