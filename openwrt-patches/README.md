@@ -20,7 +20,11 @@ The flash tools in tools/flash must be built first (`make -C tools/flash files`)
 because the image ships /usr/sbin/g2425g-bootflag from the overlay.
 
 The LuCI theme and views in ../packages (luci-theme-cortex, luci-app-cortex)
-are ordinary OpenWrt packages; the symlinks above put them in the build. Some
+are ordinary OpenWrt packages; the symlinks above put them in the build.
+Cortex is the default theme: its uci-defaults script registers it and sets
+luci.main.mediaurlbase on first registration, so it wins over bootstrap's
+script, which only sets the theme when none is set. Bootstrap stays installed
+as the fallback (System > System > Language and Style). Some
 of the selected apps (SQM, nlbwmon, WireGuard) need kernel modules, so they
 only work from a full image build, not from packages installed on an older
 image.
