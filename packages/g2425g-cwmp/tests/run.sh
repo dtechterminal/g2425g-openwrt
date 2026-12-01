@@ -1,0 +1,20 @@
+#!/bin/sh
+# Host tests for g2425g-cwmp (policy matrix and data model). Needs the
+# OpenWrt tree's host ucode (openwrt/staging_dir/hostpkg).
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+U=${UCODE_HOST:-$root/openwrt/staging_dir/hostpkg}
+# musl (the target) rejects regex repetition counts above RE_DUP_MAX
+# (255); glibc on the host does not, so check the sources here
+if grep -noE '\{[0-9]*,?[0-9]+\}' "$here"/../files/*.uc "$root"/packages/g2425g-voice/files/*.uc |
+	awk -F'[{,}]' '{ for (i = 2; i <= NF; i++) if ($i + 0 > 255) { print; bad = 1 } } END { exit !bad }'; then
+	echo "regex repetition count above 255 (musl RE_DUP_MAX)" >&2
+	exit 1
+fi
+mods=$(mktemp -d)
+trap 'rm -rf "$mods"' EXIT
+mkdir -p "$mods/g2425g"
+ln -s "$root/packages/g2425g-voice/files/voice.uc" "$mods/g2425g/voice.uc"
+ln -s "$here/../files/cwmp.uc" "$mods/g2425g/cwmp.uc"
+LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" "$here/test-cwmp.uc"

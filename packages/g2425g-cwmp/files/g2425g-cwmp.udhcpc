@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# /etc/udhcpc.user.d/50-g2425g-cwmp: TR-069 ACS discovery from DHCP
+# option 43 (TR-069 Annex F: vendor class "dslforum.org", sub-option 1 =
+# ACS URL). Only used with g2425g-cwmp.acs.discovery=dhcp on the
+# interface named in g2425g-cwmp.main.interface. The WAN interface must
+# request the option, e.g.
+#   uci set network.wan.vendorid='dslforum.org'
+#   uci add_list network.wan.reqopts='43'
+# (sourced in a subshell by /lib/netifd/dhcp.script)
+
+case "$1" in
+bound|renew) ;;
+*) exit 0 ;;
+esac
+
+[ "$(uci -q get g2425g-cwmp.acs.discovery)" = dhcp ] || exit 0
+[ "$INTERFACE" = "$(uci -q get g2425g-cwmp.main.interface || echo wan)" ] || exit 0
+[ -n "$opt43" ] || exit 0
+
+STATE=/var/run/g2425g-cwmp
+url=""
+
+# busybox passes unknown options as hex; plain text is accepted too
+case "$opt43" in
+*[!0-9a-fA-F]*) raw="$opt43" ;;
+*)
+	raw="$(printf '%s' "$opt43" | sed 's/../\\x&/g')"
+	raw="$(printf "$raw" 2>/dev/null | tr -d '\000')"
+	;;
+esac
+
+case "$raw" in
+http://*|https://*) url="$raw" ;;
+*)
+	# TLV list: walk the hex for sub-option 1
+	hex="$opt43"
+	while [ ${#hex} -ge 4 ]; do
+		code=$((0x${hex%"${hex#??}"})); hex="${hex#??}"
+		len=$((0x${hex%"${hex#??}"})); hex="${hex#??}"
+		val="$(printf '%s' "$hex" | cut -c1-$((len * 2)))"
+		hex="$(printf '%s' "$hex" | cut -c$((len * 2 + 1))-)"
+		if [ "$code" = 1 ]; then
+			url="$(printf "$(printf '%s' "$val" | sed 's/../\\x&/g')")"
+			break
+		fi
+	done
+	;;
+esac
+
+case "$url" in
+http://*|https://*) ;;
+*) exit 0 ;;
+esac
+# no blanks, quotes or angle brackets in a URL we hand on
+case "$url" in
+*[[:space:]\"\<\>\']*) exit 0 ;;
+esac
+
+mkdir -p "$STATE"
+[ "$(cat "$STATE/dhcp_acs_url" 2>/dev/null)" = "$url" ] && exit 0
+printf '%s\n' "$url" > "$STATE/dhcp_acs_url"
+logger -t g2425g-cwmp "ACS URL received by DHCP option 43 on $INTERFACE"
+[ "$(uci -q get g2425g-cwmp.main.mode)" = off ] || /etc/init.d/g2425g-cwmp reload
+exit 0

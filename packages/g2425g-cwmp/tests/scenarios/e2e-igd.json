@@ -1,0 +1,203 @@
+[
+ [
+  {
+   "rpc": "GetParameterValues",
+   "names": [
+    "InternetGatewayDevice.DeviceInfo.Manufacturer",
+    "InternetGatewayDevice.DeviceInfo.ModelName",
+    "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    "InternetGatewayDevice.ManagementServer.ConnectionRequestURL"
+   ]
+  },
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-voice-1",
+   "params": [
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.SIP.RegistrarServer",
+     "sip.example.invalid"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.SIP.RegistrarServerPort",
+     "5060",
+     "xsd:unsignedInt"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.SIP.UserAgentDomain",
+     "sip.example.invalid"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.SIP.OutboundProxy",
+     "proxy.example.invalid"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.AuthUserName",
+     "1000"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.AuthPassword",
+     "fake-test-password"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.URI",
+     "1000"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.CallingFeatures.CallerIDName",
+     "Test Line"
+    ],
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Enable",
+     "Enabled"
+    ]
+   ]
+  },
+  {
+   "rpc": "GetParameterValues",
+   "names": [
+    "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1."
+   ]
+  },
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-bad-1",
+   "params": [
+    [
+     "InternetGatewayDevice.ManagementServer.URL",
+     "http://198.51.100.1/acs"
+    ]
+   ]
+  },
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-bad-2",
+   "params": [
+    [
+     "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.AuthUserName",
+     "1001"
+    ],
+    [
+     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+     "pwned"
+    ]
+   ]
+  },
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-bad-3",
+   "params": [
+    [
+     "InternetGatewayDevice.DeviceInfo.ProvisioningCode",
+     "x"
+    ]
+   ]
+  },
+  {
+   "rpc": "AddObject",
+   "object": "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.",
+   "key": "sim-add"
+  },
+  {
+   "rpc": "GetParameterNames",
+   "path": "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.",
+   "next_level": true
+  },
+  {
+   "rpc": "DeleteObject",
+   "object": "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.2.",
+   "key": "sim-del"
+  },
+  {
+   "rpc": "AddObject",
+   "object": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
+   "key": "sim-bad-add"
+  },
+  {
+   "rpc": "DeleteObject",
+   "object": "InternetGatewayDevice.Layer3Forwarding.Forwarding.1.",
+   "key": "sim-bad-del"
+  },
+  {
+   "rpc": "SetParameterAttributes",
+   "name": "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+   "notification": 2
+  },
+  {
+   "rpc": "Download",
+   "file_type": "1 Firmware Upgrade Image",
+   "url": "http://127.0.0.1:7557/fw.bin"
+  },
+  {
+   "rpc": "Download",
+   "file_type": "3 Vendor Configuration File",
+   "url": "http://127.0.0.1:7557/cfg.tgz"
+  },
+  {
+   "rpc": "Upload",
+   "file_type": "2 Vendor Log File",
+   "url": "http://127.0.0.1:7557/log"
+  },
+  {
+   "rpc": "ScheduleInform",
+   "delay": 5
+  },
+  {
+   "rpc": "FactoryReset"
+  },
+  {
+   "rpc": "Reboot"
+  },
+  {
+   "rpc": "GetParameterValues",
+   "names": [
+    "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.Status",
+    "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.AuthPassword",
+    "InternetGatewayDevice.ManagementServer.Password",
+    "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword"
+   ]
+  }
+ ],
+ [
+  {
+   "rpc": "GetParameterValues",
+   "names": [
+    "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.AuthUserName"
+   ]
+  }
+ ],
+ [
+  {
+   "rpc": "Download",
+   "file_type": "1 Firmware Upgrade Image",
+   "url": "http://127.0.0.1:7557/fw.bin"
+  },
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-full-1",
+   "params": [
+    [
+     "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+     "7200",
+     "xsd:unsignedInt"
+    ]
+   ]
+  },
+  {
+   "rpc": "GetParameterValues",
+   "names": [
+    "InternetGatewayDevice.ManagementServer.PeriodicInformInterval"
+   ]
+  },
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-full-2",
+   "params": [
+    [
+     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+     "x"
+    ]
+   ]
+  }
+ ],
+ []
+]

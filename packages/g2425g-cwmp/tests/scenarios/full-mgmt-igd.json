@@ -1,0 +1,29 @@
+[
+ [
+  {
+   "rpc": "SetParameterValues",
+   "key": "sim-full-1",
+   "params": [
+    [
+     "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+     "7200",
+     "xsd:unsignedInt"
+    ]
+   ]
+  },
+  {
+   "rpc": "GetParameterNames",
+   "path": "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.",
+   "next_level": true
+  },
+  {
+   "rpc": "GetParameterValues",
+   "names": [
+    "InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1.Status"
+   ]
+  }
+ ],
+ [],
+ [],
+ []
+]
