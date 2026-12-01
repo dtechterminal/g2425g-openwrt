@@ -440,3 +440,89 @@ Effort: medium (about a day, plus checking on the box that the counter block cou
 - Periodically unbinding flows so that some packets pass the CPU. It still undercounts and costs CPU.
 - Leaving HW offload off when exact per-client accounting matters. The software flowtable already
   cuts NAT CPU cost about 10× (§8.4).
+
+## 11. `csum_partial()` with `maddu` + prefetch (chip-docs plan #5)
+
+**Status: already in the kernel; nothing to carry.** The plan was to port OpenWrt realtek's
+`309-mips-csum-partial-maddu.patch` (3d1645ee26d6) to the econet target. OpenWrt has since moved it to
+generic as `target/linux/generic/pending-6.18/344-MIPS-lib-use-maddu-and-prefetch-in-csum_partial.patch`
+(818516b92c, 2026-10-23), with a 256-byte-ahead `pref` added, for every MIPS32r1-r5 target. Our base
+(see `openwrt-patches/README.md`) is newer than that, so the econet kernel already builds it, and
+an econet copy would no longer apply. Checked three ways:
+
+- `build_dir/.../arch/mips/lib/csum_partial.o` disassembles to the `multu`/`maddu` loop with
+  `pref 0x0,256(a0)`. The config has `CPU_MIPS32_R2`, `CPU_HAS_PREFETCH` and `DMA_NONCOHERENT`.
+- On the box (kernel built 2026-12-01), the test module reads the live `csum_partial` text: 16 `maddu`
+  and 1 `pref` in its first 512 bytes.
+- The prefetch is safe on the 1004K for the reason the patch gives. `cpu_needs_post_dma_flush()` is false
+  for the 1004K (no MAAR), and the loop only prefetches lines inside the buffer it is summing.
+
+### 11.1 Correctness (off the box, then on it)
+
+`tools/test/csum-bench/` holds a test module, `csumbench.ko`. It builds three copies of the routine from
+the same tree:
+- `addc`: the pre-patch `csum_partial.S`, made by reverse-applying 344.
+- `maddu`: as shipped.
+- `maddu-nopref`: as shipped, without `CONFIG_CPU_HAS_PREFETCH`.
+
+It runs these three plus the running kernel's `csum_partial()`. It checks every length 0..1536 at every
+source alignment 0..31, plus 13 large lengths up to 65000. It uses five data patterns (random, 0xff, 0x00,
+ff/00 alternating, a ramp) and five seeds (0, 0xffffffff, 0x80000001, 0x0001ffff, random). Each folded
+result is compared against a byte-at-a-time RFC 1071 reference. Then it times the variants. As a module,
+it returns `-ECANCELED` from init, so it never stays loaded.
+
+| Where | `checksum_kunit` (CONFIG_CHECKSUM_KUNIT) | csum_bench verify |
+|---|---|---|
+| QEMU 10.1.2 Malta, `-cpu 24Kc`, mips32r2 LE, kernel from the econet 6.18.66 source tree | 5/5 pass | 4,960,000 checks, 0 mismatches |
+| same, `-cpu 74Kf` | 5/5 pass | 4,960,000 checks, 0 mismatches |
+| the box (1004Kc, live kernel) | not built into this kernel | 4,960,000 checks, 0 mismatches (23 s) |
+
+The PC has no `qemu-system-mipsel` package and no sudo. `tools/test/csum-bench/qemu-kunit.sh` builds QEMU
+from the release tarball (mipsel-softmmu only), then builds a Malta kernel from a copy of the patched
+econet source. The copy is made under `.build.lock`, without objects. The script adds KUnit and csum_bench
+built-in and boots both CPU models. It needs a work dir on /home: `/tmp` is a 16 GB tmpfs and was full.
+
+QEMU TCG timings are meaningless (it emulates `maddu` through a helper). The script also runs once with
+`-icount shift=0`, where guest time follows the instruction count. Ratios there: addc/maddu-nopref =
+1.83 at 16 KiB, exactly 33/18 instructions per 32 bytes, and addc/maddu = 1.73 (the `pref` adds one
+instruction per 32 bytes).
+
+### 11.2 Speed on the box (1004Kc, 900 MHz; CP0 Count at 450 MHz, so cycles = ticks × 2)
+
+`insmod /tmp/csumbench.ko` was run once. First `accel-csum:` was written to /dev/kmsg and a 300 s reboot
+guard was armed. The guard was disarmed afterwards and the files were removed. The module unloaded
+itself, and the box was otherwise idle (load 0.7). Hot runs use one buffer, in batches of about 0.3 ms
+with interrupts off, and keep the best of 7. Cold runs take 1460/576/64 bytes from each of 2048
+separate 2 KiB kmalloc buffers. That is 4 MiB, far more than the 256 KB L2, so every line comes from DRAM,
+as it does for a received frame after the non-coherent DMA invalidate. ns per call:
+
+| Case | addc (old) | maddu (now) | maddu-nopref | kernel | old/now |
+|---|---|---|---|---|---|
+| hot 20 B | 111 | 110 | 111 | 112 | 1.0 (no loop under 56 B) |
+| hot 64 B | 151 | 124 | 119 | 126 | 1.22 |
+| hot 576 B | 742 | 461 | 440 | 463 | 1.61 |
+| hot 1460 B | 1787 | 1084 | 1035 | 1085 | 1.65 |
+| hot 1460 B, src+2 | 1799 | 1085 | 1035 | 1089 | 1.66 |
+| hot 16384 B | 18886 | 10913 | 10346 | 10920 | 1.73 |
+| **cold 1460 B** | **6633** | **2216** | 5955 | 2226 | **2.99** |
+| cold 1460 B, src+2 | 6598 | 2083 | 5610 | 2083 | 3.17 |
+| cold 576 B | 2614 | 1441 | 2342 | 1442 | 1.81 |
+| cold 64 B | 371 | 344 | 344 | 354 | 1.08 |
+
+- In cycles, a hot 1460 B call costs 1606 cycles (1.10/byte) for `addc` and 975 (0.67/byte) for `maddu`.
+  A cold one costs 5968 cycles (4.1/byte) for `addc` and 1994 (1.37/byte) for `maddu`.
+- Hot, `maddu` alone is worth 1.7x on the 1004K. The prefetch costs about 5% when the data is already
+  cached.
+- Cold is the case that matters, because an RX buffer is never cached after DMA. There the prefetch is
+  the big part: `maddu-nopref` is only 1.1x faster than `addc`, and with the prefetch it is 3x.
+- What it is worth per packet: GRO validates each received TCP segment once (`skb_gro_checksum_validate`
+  → `csum_partial`) while the RX descriptor flags are zero (§4.3). A full-size segment now costs about
+  2.2 µs, down from 6.6 µs. At 100 Mbit/s (≈8.1k segments/s) that is about 3.5% of one CPU less. It is
+  small next to the 160-170 cpu%/100Mb box TCP RX cost (§4.3), because most of the cost is the stack
+  (§4.4). Forwarded flows in the PPE or the software flowtable are not checksummed per packet after setup.
+- Not measured: a before/after iperf3 cpu%/100Mb. That needs a kernel without the patch, and we are not
+  flashing for that. The microbenchmark is the measurement.
+- Possible follow-up, not tried: the prefetch distance (256 B = 8 lines ahead ≈ 190 ns of hot loop) is
+  close to the DRAM latency. A cold 1460 B call is still 2x the hot one, so 384-512 B might help a little
+  on the 1004K. It would be an econet-only tweak to an upstream-pending patch. Measure it with this
+  module before carrying anything.
