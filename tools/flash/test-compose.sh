@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Host tests for slotcompose (on-device slot-B composer), synthetic inputs only.
+#
+#   ./test-compose.sh                 standalone (CI: no backups needed)
+#   sourced from test.sh              shares its counters and helpers
+#
+# Every refusal case is also run through tools/compose-slot.py to prove both
+# implementations refuse the same inputs, and every accepted input must give
+# byte-identical output from both.
+if [ -z "${FLASHTEST_SOURCED:-}" ]; then
+	set -u
+	HERE=$(cd "$(dirname "$0")" && pwd)
+	TOP=$(cd "$HERE/../.." && pwd)
+	T=${FLASHTEST_DIR:-${TMPDIR:-/tmp}/g2425g-composetest}
+	export ASAN_OPTIONS=detect_leaks=0
+	make -C "$HERE" host >/dev/null || { echo "build failed"; exit 1; }
+	if [ -e "$T" ]; then
+		[ -f "$T/.flashtest" ] || { echo "$T exists and is not a flashtest dir"; exit 1; }
+		rm -rf "$T"
+	fi
+	mkdir -p "$T/log"
+	touch "$T/.flashtest"
+	PASS=0; FAIL=0; N=0
+	ok()   { PASS=$((PASS+1)); printf 'PASS %s\n' "$1"; }
+	bad()  { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
+	check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+	run() {
+		local desc=$1 want=$2; shift 2
+		N=$((N+1)); local log; log=$(printf '%s/log/%02d.log' "$T" "$N")
+		"$@" >"$log" 2>&1; local rc=$?
+		OUT=$log
+		if [ "$rc" = "$want" ]; then ok "[$N] $desc (rc=$rc)"; else bad "[$N] $desc (rc=$rc want $want) see $log"; fi
+	}
+	sha() { sha256sum "$1" | cut -d' ' -f1; }
+	word() { od -An -tu4 -j $(( $2 * 4 )) -N4 "$1" | tr -d ' '; }
+fi
+
+SC=$HERE/build/host/slotcompose
+SWC=$HERE/build/host/slotwrite
+BFC=$HERE/build/host/bootflag
+FX="python3 -I $HERE/mkfixture.py"
+PYC="python3 -I $TOP/tools/compose-slot.py"
+C=$T/compose
+mkdir -p "$C"
+
+echo "=== slotcompose: fixtures"
+$FX stock $C/stock.bin
+$FX stock $C/stock-exact.bin --exact --seed 9
+$FX stock $C/stock-badcrc.bin --bad-crc
+$FX stock $C/stock-notlzma.bin --trailer-byte 0x00
+$FX stock $C/stock-corrupt.bin --corrupt-trailer
+$FX stock $C/stock-trunc.bin --truncate-trailer 64
+$FX stock $C/stock-load.bin --load-addr 0x80020000
+printf 'HDR3' | cat - <(tail -c +5 $C/stock.bin) > $C/stock-magic.bin
+$FX factory $C/f.bin
+$FX factory $C/f-302.bin --lclppb 3,0,2 --seed 2
+$FX factory $C/f-000.bin --lclppb 0,0,0 --kernel-size 0x30000 --seed 3
+$FX factory $C/f-ffgap.bin --gap-byte 0xff --seed 4
+$FX factory $C/f-bigubi.bin --ubi-size 0x1a00000 --seed 5
+$FX factory $C/f-big-kernel.bin --kernel-size 0x400000 --seed 6
+$FX factory $C/f-badmagic.bin --bad-magic
+$FX factory $C/f-badcrc.bin --bad-crc
+$FX factory $C/f-gap.bin --gap-byte 0x42
+$FX factory $C/f-noubi.bin --no-ubi
+$FX factory $C/f-total.bin --total 0x700001
+$FX factory $C/f-rootfs.bin --rootfs-len 0x100
+$FX factory $C/f-load.bin --load-addr 0x80020000
+$FX factory $C/f-props.bin --lclppb 3,1,2
+$FX factory $C/f-usize.bin --usize-delta 1
+$FX factory $C/f-unknown.bin --unknown-size
+$FX factory $C/f-klen.bin --random-kernel 0x5f0001
+$FX factory $C/f-slot.bin --ubi-size 0x1b00001
+
+echo "=== slotcompose: accepted inputs, byte-identical to compose-slot.py"
+for case in "f stock" "f-302 stock" "f-000 stock" "f-ffgap stock" "f-bigubi stock" \
+            "f-big-kernel stock" "f stock-exact"; do
+	set -- $case
+	run "compose $1 + $2" 0 $SC $C/$1.bin $C/$2.bin $C/$1-$2.c
+	$PYC $C/$1.bin $C/$2.bin $C/$1-$2.py >/dev/null 2>&1
+	check "  == compose-slot.py output ($1 + $2)" "[ -s $C/$1-$2.py ] && cmp -s $C/$1-$2.c $C/$1-$2.py"
+done
+check "  no .tmp left behind" '[ -z "$(ls $C/*.tmp 2>/dev/null)" ]'
+run "--check-stock accepts slot A" 0 $SC --check-stock $C/stock.bin
+grep -q "slot A: HDR2 version \"3FE49362FIXT01\".*OK" $OUT && ok "  says slot A OK" || bad "  says slot A OK"
+run "compose over an existing output" 0 $SC $C/f.bin $C/stock.bin $C/f-stock.c
+check "  still identical" "cmp -s $C/f-stock.c $C/f-stock.py"
+check "  prints the output sha256" "grep -q \"^  sha256 $(sha $C/f-stock.py)\$\" $OUT"
+
+echo "=== slotcompose: refusals (compose-slot.py must refuse the same inputs)"
+refuse() {	# refuse DESC FACTORY STOCK GREP
+	local desc=$1 f=$2 s=$3 msg=$4 o=$C/out-$N
+	rm -f $o $o.py
+	run "refuse: $desc" 1 $SC $C/$f.bin $C/$s.bin $o
+	if [ -n "$msg" ]; then grep -q -- "$msg" $OUT && ok "  message: $msg" || bad "  message: $msg"; fi
+	check "  no output, no .tmp" "[ ! -e $o ] && [ ! -e $o.tmp ]"
+	if $PYC $C/$f.bin $C/$s.bin $o.py >/dev/null 2>&1; then
+		bad "  compose-slot.py accepted it"
+	else
+		ok "  compose-slot.py refuses too"
+	fi
+}
+refuse "factory not HDR2"              f-badmagic stock "does not start with HDR2"
+refuse "kernel reaches into UBI"       f-total stock "reaches into UBI"
+refuse "junk between kernel and UBI"   f-gap stock "between kernel and UBI"
+refuse "no UBI at 7 MiB"               f-noubi stock "no UBI EC header"
+refuse "openwrt CRC"                   f-badcrc stock "openwrt: CRC mismatch"
+refuse "openwrt has rootfs_len"        f-rootfs stock "already has rootfs/trailer"
+refuse "openwrt load address"          f-load stock "load address mismatch"
+refuse "kernel_len > 0x5f0000"         f-klen stock "bootram would overwrite itself"
+refuse "LZMA lc+lp > 3"                f-props stock "lc+lp <= 3"
+refuse "LZMA size field != real size"  f-usize stock "LZMA header size"
+refuse "LZMA size unknown"             f-unknown stock "LZMA header size"
+refuse "image larger than the slot"    f-slot stock "larger than the slot"
+refuse "stock not HDR2"                f stock-magic "stock: not a 0x118 HDR2"
+refuse "stock CRC (bad slot A)"        f stock-badcrc "stock: CRC mismatch"
+refuse "stock load address"            f stock-load "load address mismatch"
+refuse "stock trailer not LZMA"        f stock-notlzma "stock trailer not LZMA"
+refuse "stock trailer corrupt"         f stock-corrupt "does not unpack"
+# Stricter than add-bootram.py on purpose: Python's lzma returns a truncated
+# stream's partial output without an error; slotcompose refuses it.
+run "refuse: stock trailer truncated (stricter than Python)" 1 $SC $C/f.bin $C/stock-trunc.bin $C/out-trunc
+grep -q "does not unpack" $OUT && ok "  message: does not unpack" || bad "  message: does not unpack"
+run "--check-stock refuses a bad slot A CRC" 1 $SC --check-stock $C/stock-badcrc.bin
+run "--check-stock refuses a corrupt trailer" 1 $SC --check-stock $C/stock-corrupt.bin
+run "stock is a char device that is not mtd" 1 $SC $C/f.bin /dev/null $C/out-null
+grep -q "not an mtd char device" $OUT && ok "  message: not mtd" || bad "  message: not mtd"
+run "stock is a directory" 1 $SC $C/f.bin $C $C/out-dir
+run "missing factory" 1 $SC $C/nonexistent.bin $C/stock.bin $C/out-nf
+run "unwritable output dir -> I/O error" 3 $SC $C/f.bin $C/stock.bin $C/no/such/dir/out
+check "  nothing created" "[ ! -e $C/no ]"
+run "usage: missing args" 2 $SC $C/f.bin $C/stock.bin
+run "usage: --check-stock with 2 args" 2 $SC --check-stock $C/stock.bin $C/f.bin
+run "usage: unknown option" 2 $SC --write $C/f.bin $C/stock.bin $C/x
+check "stock fixture never modified" "cmp -s $C/stock.bin <($FX stock /dev/stdout)"
+
+echo "=== slotcompose -> slotwrite -> bootflag (file mode, fake partitions)"
+$FX devset $C/dev --stock $C/stock.bin
+CP="--proc-mtd $C/dev/proc_mtd"
+run "slotcompose reads slot A from the fake mtd2" 0 $SC $C/f.bin $C/dev/mtd2 $C/slotb.bin
+check "  == compose with the stock file" "cmp -s $C/slotb.bin $C/f-stock.c"
+run "slotwrite dry run accepts the composed image" 0 $SWC $C/dev/mtd4 image1 $C/slotb.bin --ubi-at 0x700000 $CP
+run "slotwrite --write" 0 $SWC $C/dev/mtd4 image1 $C/slotb.bin --ubi-at 0x700000 $CP --write
+grep -q "VERIFY OK" $OUT && ok "  VERIFY OK" || bad "  VERIFY OK"
+run "bootflag's slot B check accepts it (oneshot dry run)" 0 $BFC oneshot-slot1 $CP --dev-dir $C/dev
+grep -q "slot B check: .* OK" $OUT && ok "  slot B check OK" || bad "  slot B check OK"
+check "  flags untouched by the dry run" '[ "$(word $C/dev/mtd10 1)" = 0 ]'
+
+echo "=== slotcompose: real images (local only, never committed)"
+REALF=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
+REALS=${BK:-$TOP/backups/mtd-2026-12-01}/mtd2_linux.bin
+if [ -f "$REALF" ] && [ -f "$REALS" ]; then
+	run "compose the real factory.bin with the real slot A dump" 0 $SC $REALF $REALS $C/real.c
+	$PYC $REALF $REALS $C/real.py >/dev/null 2>&1
+	check "  == compose-slot.py (no end marker in OpenWrt's LZMA)" "[ -s $C/real.py ] && cmp -s $C/real.c $C/real.py"
+	rm -f $C/real.c $C/real.py
+else
+	echo "SKIP real images: no built factory.bin or no slot A backup"
+fi
+rm -rf "${C:?}/dev"
+
+if [ -z "${FLASHTEST_SOURCED:-}" ]; then
+	echo
+	echo "RESULT: $PASS passed, $FAIL failed  (logs: $T/log)"
+	[ "$FAIL" = 0 ]
+fi

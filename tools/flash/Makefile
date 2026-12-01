@@ -1,4 +1,4 @@
-# Build slotwrite + bootflag.
+# Build slotwrite, bootflag, kernelwrite and slotcompose.
 #   make            -> static mipsel binaries in build/mipsel/ (for the stock firmware)
 #   make host       -> native binaries in build/host/ (for test.sh)
 #   make test       -> host build + ./test.sh
@@ -12,7 +12,7 @@ export STAGING_DIR
 CFLAGS_COMMON := -std=gnu11 -Wall -Wextra -Wno-sign-compare -D_FILE_OFFSET_BITS=64
 SRCS_COMMON   := common.c
 HDRS          := common.h
-PROGS         := slotwrite bootflag kernelwrite
+PROGS         := slotwrite bootflag kernelwrite slotcompose
 
 all: mipsel
 mipsel: $(addprefix build/mipsel/,$(PROGS))
@@ -25,6 +25,15 @@ build/mipsel/%: %.c $(SRCS_COMMON) $(HDRS)
 build/host/%: %.c $(SRCS_COMMON) $(HDRS)
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS_COMMON) -O2 -g -fsanitize=address,undefined -o $@ $< $(SRCS_COMMON)
+
+# slotcompose also needs the LZMA decoder
+build/mipsel/slotcompose: slotcompose.c lzmadec.c lzmadec.h $(SRCS_COMMON) $(HDRS)
+	@mkdir -p $(@D)
+	$(CROSS_CC) $(CFLAGS_COMMON) -Os -static -s -o $@ slotcompose.c lzmadec.c $(SRCS_COMMON)
+
+build/host/slotcompose: slotcompose.c lzmadec.c lzmadec.h $(SRCS_COMMON) $(HDRS)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS_COMMON) -O2 -g -fsanitize=address,undefined -o $@ slotcompose.c lzmadec.c $(SRCS_COMMON)
 
 # bootflag for the OpenWrt image (files overlay; not committed, rebuilt here)
 files: build/mipsel/bootflag build/mipsel/kernelwrite

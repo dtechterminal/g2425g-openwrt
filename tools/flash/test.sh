@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host tests for slotwrite / bootflag using file-backed fake partitions.
+# Host tests for slotwrite / bootflag / kernelwrite using file-backed fake
+# partitions, plus slotcompose (test-compose.sh, synthetic inputs only).
 #
 #   FLASHTEST_DIR=/path/to/scratch ./test.sh
 #
@@ -340,6 +341,15 @@ echo "=== kernelwrite (sysupgrade kernel region)"
 KW=$HERE/build/host/kernelwrite
 SU=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin
 REF=$TOP/images/g2425g-slotb-test-bootram.trx	# compose-slot.py output of the same build
+FAC=${SU%-sysupgrade.bin}-factory.bin
+# prefer composing the reference from the factory.bin of the same build
+# (its HDR2 part is the sysupgrade kernel), so a stale images/ copy cannot
+# make the comparison fail
+if [ -f "$SU" ] && [ -f "$FAC" ] && \
+   tar xOf "$SU" sysupgrade-nokia_g-2425g/kernel 2>/dev/null | cmp -s - <(head -c "$(tar xOf "$SU" sysupgrade-nokia_g-2425g/kernel | wc -c)" "$FAC") && \
+   python3 -I "$TOP/tools/compose-slot.py" "$FAC" "$BK/mtd2_linux.bin" "$T/img/ref-slotb.trx" >/dev/null 2>&1; then
+	REF=$T/img/ref-slotb.trx
+fi
 if [ -f "$SU" ] && [ -f "$REF" ]; then
 	KD=$T/devK; mkdir -p $KD
 	{ cat "$PM"; printf 'mtd15: 01b00000 00020000 "ubi"\n'; } > $T/pm_owrt
@@ -381,6 +391,10 @@ import sys; r=open(sys.argv[1],'rb').read(); sys.stdout.buffer.write(r+b'\xff'*(
 else
 	echo "SKIP kernelwrite: no built sysupgrade.bin / composed reference image"
 fi
+
+# slotcompose (synthetic fixtures; also runs standalone in CI)
+FLASHTEST_SOURCED=1
+. "$HERE/test-compose.sh"
 
 check "backups/ unchanged (SHA256SUMS)" "(cd $BK && sha256sum --quiet -c SHA256SUMS)"
 
