@@ -17,7 +17,8 @@
 #   sh install-asterisk.sh /tmp/apks
 #
 # A sysupgrade removes installed packages (only config is kept), so run
-# it again after each upgrade. The phone service itself is g2425g-voice
+# it again after each upgrade (or build Asterisk into your own image with
+# configs/local.diffconfig, README section 7). The phone service itself is g2425g-voice
 # (in the image): it runs Asterisk, so the stock asterisk service stays
 # disabled here.
 set -eu
@@ -37,6 +38,13 @@ uci commit asterisk
 
 [ -x /etc/init.d/en75xx-fxs-perms ] && /etc/init.d/en75xx-fxs-perms start
 
-echo "Installed. Start the phone service with:"
-echo "  uci set g2425g-voice.main.enabled=1; uci commit g2425g-voice; /etc/init.d/g2425g-voice restart"
+# the service saw "no-asterisk" at boot; restart it so it picks Asterisk up
+# (it runs only with g2425g-voice.main.enabled=1)
+/etc/init.d/g2425g-voice enabled || /etc/init.d/g2425g-voice enable
 /etc/init.d/g2425g-voice restart >/dev/null 2>&1 || true
+if [ "$(uci -q get g2425g-voice.main.enabled)" = 1 ]; then
+	echo "Installed; g2425g-voice restarted (/etc/init.d/g2425g-voice show)."
+else
+	echo "Installed. Turn the phone service on with:"
+	echo "  uci set g2425g-voice.main.enabled=1; uci commit g2425g-voice"
+fi

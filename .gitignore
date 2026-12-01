@@ -14,6 +14,8 @@ configs/files/usr/sbin/g2425g-kernelwrite
 configs/files/etc/dropbear/authorized_keys
 
 # local-only notes and build coordination
+# optional local package list, appended to the diffconfig by local builds only
+configs/local.diffconfig
 HANDOFF.md
 handoff/
 .build.lock

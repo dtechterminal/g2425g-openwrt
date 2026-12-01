@@ -256,13 +256,15 @@ ln -s ../configs/files files
 cp ../configs/feeds.conf feeds.conf      # feeds pinned to the tested revisions
 ./scripts/feeds update -a && ./scripts/feeds install -a
 for p in ../packages/*; do ln -s "../$p" package/; done
-cp ../configs/g2425g-test.diffconfig .config && make defconfig
+cat ../configs/g2425g-test.diffconfig $(ls ../configs/local.diffconfig 2>/dev/null) > .config && make defconfig
 make -j"$(nproc)" toolchain/install      # the flash tools need the toolchain
 cd ..
 
 make -C tools/flash all files test         # cross-builds the tools, runs the host tests
 make -C openwrt -j"$(nproc)"
 ```
+
+`configs/local.diffconfig` (gitignored, optional) is a local package list appended to the config; CI never reads it.
 
 This gives you:
 - `openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin`, for the first install;
