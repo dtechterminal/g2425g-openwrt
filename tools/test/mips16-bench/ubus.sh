@@ -9,7 +9,7 @@ D=/tmp/m16b
 ROUNDS=${1:-5} N=${2:-2000}
 PIDS=
 cleanup() { for p in $PIDS; do kill $p 2>/dev/null; done; sleep 1; for p in $PIDS; do kill -9 $p 2>/dev/null; done; rm -rf $D; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 echo "accel-mips16: private ubusd benchmark on /tmp/m16b from /tmp" > /dev/kmsg
 cd $D || exit 1
 ticks() { awk '{print $14+$15}' /proc/$1/stat 2>/dev/null || echo 0; }
@@ -17,11 +17,11 @@ stack() { # 16|32
 	S=$D/ubus-$1.sock
 	if [ $1 = 16 ]; then
 		/sbin/ubusd -s $S & U=$!
-		sleep 0.5
+		sleep 1
 		nice -n 5 ucode ubus-srv.uc $S & V=$!
 	else
 		LD_LIBRARY_PATH=$D/m32 $D/m32/ubusd -s $S & U=$!
-		sleep 0.5
+		sleep 1
 		LD_LIBRARY_PATH=$D/m32 nice -n 5 $D/m32/ucode -L "$D/m32/umod/*.so" ubus-srv.uc $S & V=$!
 	fi
 	PIDS="$PIDS $U $V"

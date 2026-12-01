@@ -9,7 +9,7 @@
 D=/tmp/m16b
 ROUNDS=${ROUNDS:-3}
 FRAMES=${FRAMES:-1500}	# 1500 frames = 30 s of audio
-trap 'rm -rf $D' EXIT INT TERM
+trap 'rm -rf $D' EXIT INT TERM HUP
 cd $D || exit 1
 echo "accel-mips16: ucode + opencore-amr benchmark from /tmp (no system files touched)" > /dev/kmsg
 t() { # label, cmd...: print user+sys seconds via busybox time

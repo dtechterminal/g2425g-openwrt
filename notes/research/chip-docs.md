@@ -490,15 +490,16 @@ still fine.
 
 ## 10. MIPS16 off for hot userspace (plan #4): what was done
 
-Status: **partial. Built; ucode and opencore-amr measured on the box from `/tmp`; uhttpd not settled;
-ubus/libubox/rpcd/zlib not measured; first in an image with the combined accel-batch build
+Status: **partial. Built; ucode, opencore-amr, uhttpd (static and LuCI), the ubus path and zlib
+measured on the box from `/tmp` (the last four on 2026-12-01, §10.1, before the accel-batch flash);
+rpcd and Asterisk transcoding not measured; first in an image with the combined accel-batch build
 (`accel-batch.md`).** Persistent box state was not changed. The first harness left its two private
 uhttpd instances running after it exited (its own log shows them); the box has rebooted since, so their
-removal can no longer be checked.
+removal can no longer be checked. The §10.1 runs left nothing behind (checked).
 
 **Reproducing.** The scripts behind every number below are in `tools/test/mips16-bench/` (README there:
 staging from `build_dir`, the box runner, the timing method of each row). The ubus benchmark there
-(`ubus.sh`, a private `ubusd` on a `/tmp` socket) is written but has not run.
+(`ubus.sh`, a private `ubusd` on a `/tmp` socket) and the zlib one (`zlib.sh` + `zbench.c`) ran in §10.1.
 
 **How it is switched off.** OpenWrt's own per-package switch is `PKG_BUILD_FLAGS:=no-mips16` (the old
 `PKG_USE_MIPS16:=0` is gone). `include/package.mk` adds `-mips16 -minterlink-mips16` to a package's CFLAGS
@@ -538,7 +539,7 @@ binaries run from `/tmp` with `LD_LIBRARY_PATH`):
 | ucode JSON: 100× `sprintf('%J')` + `json()` of a 200-client document | 2.953 s | 2.343 s | -21% (-10% with only `libucode` swapped; `json-c` gives the rest) |
 | AMR-NB encode, MR122, per 20 ms frame (1500 frames) | 2294 µs | 1107 µs | **-52%** |
 | AMR-NB decode, per 20 ms frame | 468 µs | 228 µs | **-51%** |
-| uhttpd static file, 500 GETs per round, server ticks (3 rounds) | `luci.js` 211/195/203 (mean 203); `index.html` 102/119/97 (mean 106) | `luci.js` 165/206/210 (mean 194); `index.html` 121/119/123 (mean 121) | **not settled**: 87-89% of server CPU is kernel time; three rounds cannot separate a difference this size, and MIPS32 may be slightly worse (user ticks 104 vs 135 over all runs). The 10-round `uh.sh static 10` rerun is still to do |
+| uhttpd static file, 500 GETs per round, server ticks (first 3 rounds) | `luci.js` 211/195/203 (mean 203); `index.html` 102/119/97 (mean 106) | `luci.js` 165/206/210 (mean 194); `index.html` 121/119/123 (mean 121) | superseded by the 10-round run in §10.1: no difference |
 
 The AMR output is bit-identical (same checksum over 1500 encoded+decoded frames). One AMR call
 (encode + decode every 20 ms) goes from 13.8% to 6.7% of one VPE. The AMR benchmark is a 50-line C
@@ -546,12 +547,9 @@ program linked against `libopencore-amrnb` (`Encoder_Interface_Encode`/`Decoder_
 synthetic speech-like PCM); the ucode one is a script with the four cases above.
 
 **Not measured:** Asterisk transcoding (G.711 ↔ slin): the FXS line is in use, so Asterisk was not
-touched. LuCI page rendering through `uhttpd-mod-ucode`: a private second uhttpd with the LuCI handler
-on a loopback port did not serve requests. The MIPS16 instance's main process disappeared and left a
-stuck request child; the MIPS32 one hung on the first `/cgi-bin/luci/` request. That run lacked the real
-instance's `-u /ubus -r` options, but the cause is **not established**; `uh.sh luci` (real options,
-stderr captured) is written and has not run. So that path is covered only by the ucode VM numbers above.
-ubusd, libubus, libubox and zlib were built but not benchmarked. **rpcd cannot be tested from `/tmp`:**
+touched. LuCI page rendering: the first attempt (a private uhttpd without the real `-u /ubus -r`
+options) hung, cause not established; with the real options (`uh.sh luci`) it works, see §10.1.
+**rpcd cannot be tested from `/tmp`:**
 a second rpcd started without `RPC_HANGUP` calls `rpc_uci_purge_savedirs()` and would wipe the real
 rpcd's unsaved LuCI changes. It stays in the list; only an image boot tests it (`accel-batch.md`).
 `asterisk-codec-amr` carries the flag but has never been built (it is not enabled, see `ims-voice.md`).
@@ -583,3 +581,95 @@ shared and paged from squashfs; not measured.
 
 Build note: the shared `.config` now carries the `CONFIG_PKG_NO_MIPS16` line and `libopencore-amrnb/wb=m`
 (both already in the tracked diffconfig), and `bin/packages` holds the MIPS32 apks of these packages.
+
+### 10.1 Pre-flash run: uhttpd, ubus, zlib (2026-12-01, last chance against the MIPS16 image)
+
+Run on r38665+16 (one boot, boot_id unchanged across all runs, 17:49-18:10 UTC), box lock held for each
+run, other agents' tests between runs. **MIPS16** = the installed binaries and libraries; their md5s
+match the saved pre-switch MIPS16 build trees, so both sides are the same source versions and differ
+only in `-mips16`. **MIPS32** = the accel-batch (r38665+31) `build_dir` files, `stage.sh` → `/tmp/m16b`,
+`LD_LIBRARY_PATH`. Every run interleaves the two builds and alternates the order each round. Scripts:
+`tools/test/mips16-bench/` (`uh.sh`, `ubus.sh`, `zlib.sh` + `zbench.c`). Spread is the sample
+standard deviation over rounds.
+
+**uhttpd, static files** (`uh.sh static 10`: two private instances on 127.0.0.1:18016/18032, 500
+sequential HTTP/1.0 GETs per path per round; server CPU in 10 ms ticks; n = 10 rounds):
+
+| Path | MIPS16 ticks, mean ± sd (min-max) | MIPS32 ticks | Paired difference (MIPS32 − MIPS16) |
+|---|---|---|---|
+| `luci.js` (29.6 KB) | 185.5 ± 13.8 (171-204) | 186.4 ± 9.8 (174-202) | +0.9 ± 18.1, t = 0.16: **none** (+0.5%) |
+| `index.html` (857 B) | 114.0 ± 8.4 (101-126) | 111.7 ± 10.1 (100-125) | −2.3 ± 11.2, t = −0.65: **none** (−2%) |
+
+Over the whole run the two servers used utime 414 vs 412 ticks and stime 2595 vs 2579: 86% of the
+server's CPU is kernel time (accept, sendfile, close), and the user part did not change. Client wall
+time was the same as well (2522 vs 2531 ms per 500 × `luci.js`). **Settled: MIPS32 gives no measurable
+gain for static serving.**
+
+**uhttpd + LuCI** (`N=5 uh.sh luci 4`: the real instance's options, `-r -u /ubus`, the
+`uhttpd-mod-ucode` handler; 5 GETs of `/cgi-bin/luci/` per round, which is the rendered login page,
+8,185 B, served with status 403 as LuCI does for the sysauth page; server ticks including the reaped
+request children; n = 4 rounds):
+
+| | MIPS16 | MIPS32 | Change |
+|---|---|---|---|
+| Server CPU per 5 pages | 53.0 ± 0.8 ticks (52-54) | 44.8 ± 0.5 ticks (44-45) | **−15.6%** (106 → 90 ms per page) |
+| Client wall time per 5 pages | 549 ms | 463 ms | −16% |
+
+The earlier hang did not occur; both instances served every request and exited cleanly. On the MIPS32
+side uhttpd, `uhttpd_ucode.so`, `uhttpd_ubus.so`, libucode, json-c, libubox and libubus were all
+MIPS32 together, so this row cannot say how much is uhttpd's own code. The static run says very
+little of it is. The ucode modules LuCI loads (`fs`, `uci`, `ubus`, ...) came from `/usr/lib/ucode`
+(MIPS16), and the ubus calls went to the real MIPS16 ubusd and rpcd, so the image should do somewhat
+better.
+
+**ubus path** (`ubus.sh 5 2000`: a private ubusd on `/tmp/m16b/ubus-NN.sock`, a ucode echo server and a
+ucode client; 2000 calls with a 20-entry, ~2 KB document per round; CPU ms from `/proc/<pid>/stat`
+(server, ubusd) and `time -p` (client); 2000/2000 good replies in every round; the MIPS32 server and
+ubusd were checked to map only the `/tmp/m16b/m32` libraries; n = 5 rounds):
+
+| Process (what it exercises) | MIPS16 ms, mean ± sd (min-max) | MIPS32 ms | Change |
+|---|---|---|---|
+| client: ucode + `ubus.so` + libubus + blobmsg_json + json-c, builds the document and decodes the reply | 3410 ± 49 (3350-3469) | 2802 ± 24 (2770-2830) | **−17.8%** |
+| ubusd (libubox, blob routing, socket I/O) | 772 ± 78 (690-860) | 766 ± 40 (710-810) | −0.8%: **none** |
+| echo server: ucode + uloop, blob ↔ ucode both ways | 2994 ± 57 (2910-3070) | 2910 ± 39 (2870-2960) | −2.8% |
+| all three | 7176 ± 129 (7090-7399) | 6478 ± 36 (6450-6540) | **−9.7%** |
+
+ubusd itself does not gain: its work is mostly syscalls. The gain is in the processes that turn blobs
+into script values and back (libucode, json-c, libubus/blobmsg). The ubus and libubox source packages
+cannot be separated from that in this test; ubusd is part of the ubus package.
+
+**zlib-ng** (`zlib.sh 5`: one `zbench` binary, `compress2()`/`uncompress()` CPU time only,
+`CLOCK_PROCESS_CPUTIME_ID`; inputs `luci.js` and the installed `libucode.so` (166 KB ELF); compressed
+streams byte-identical between builds, every round trip ok; n = 5 rounds; seconds):
+
+| Case | MIPS16 compress | MIPS32 compress | Change | MIPS16 decompress | MIPS32 decompress | Change |
+|---|---|---|---|---|---|---|
+| `luci.js`, level 6, 100× | 1.450 ± 0.010 | 0.922 ± 0.005 | **−36%** | 0.285 ± 0.001 | 0.154 ± 0.001 | **−46%** |
+| `luci.js`, level 1, 200× | 1.812 ± 0.040 | 1.168 ± 0.012 | **−36%** | 0.613 ± 0.009 | 0.329 ± 0.003 | **−46%** |
+| ELF, level 6, 20× | 2.365 ± 0.017 | 1.456 ± 0.021 | **−38%** | 0.372 ± 0.001 | 0.203 ± 0.002 | **−45%** |
+| ELF, level 1, 40× | 3.258 ± 0.016 | 1.967 ± 0.004 | **−40%** | 0.781 ± 0.007 | 0.421 ± 0.002 | **−46%** |
+
+In throughput: inflate 8.4-10.4 → 15.7-19.4 MB/s, deflate level 6 1.4-2.1 → 2.3-3.2 MB/s. Users of
+libz on the running box: nlbwmon, collectd and asterisk (from `/proc/*/maps`), plus apk when it
+installs packages.
+
+### 10.2 Keep or revert, per package in `CONFIG_PKG_NO_MIPS16`
+
+The list is in `configs/g2425g-test.diffconfig`. Flash cost is from the size table above (squashfs-xz,
+the package's own files).
+
+| Source package | Measured gain | Flash cost | Decision |
+|---|---|---|---|
+| ucode | VM −45%, arrays −41%, JSON −21%; LuCI page −16% together with the RPC libraries | +12.0 KB | **keep MIPS32** |
+| json-c | about half the JSON −21% (§10); part of the ubus client −18% | +1.2 KB | **keep** |
+| libubox | part of the ubus client −18% (blobmsg ↔ JSON, blob code); ubusd does not gain | +1.5 KB | **keep** |
+| ubus | libubus is part of the client −18%; ubusd itself −0.8% (no gain) | +1.0 KB | **keep**: the cost is 1 KB, and ubusd cannot be split from libubus in this list (one source package) |
+| zlib | compress −36% to −40%, decompress −45% to −46% | +1.2 KB | **keep** |
+| uhttpd | static serving: none (±2%, 86% kernel time); the LuCI −16% cannot be attributed to uhttpd's own code | +0.7 KB (raw +17 KB) | **keep, neutral**: no measured gain, but reverting saves 0.7 KB of flash and would need a rebuild of an image that is ready to flash. `uhttpd_ucode.so`, on every LuCI request, is in the same source package |
+| rpcd | **not measured** (a second rpcd purges the real one's UCI savedirs) | +1.2 KB | **unchanged** (MIPS32); test it in the image (`accel-batch.md` §3 step 3) |
+| asterisk | not measured here (transcoding untested; the AMR gain is in `opencore-amr`, a separate package) | +45.2 KB | **unchanged** |
+
+**No package goes back to MIPS16, so the diffconfig is unchanged and no rebuild is needed for this:**
+the accel-batch image (r38665+31) can be flashed as built. Not measured: RAM (larger text of
+the long-running processes: uhttpd, ubusd, rpcd, asterisk); compare MemAvailable in the soak
+(`accel-batch.md` §3 step 7).

@@ -46,7 +46,7 @@ estimated, not measured.
 |---|---|---|---|---|---|
 | 1 | Software flow offloading (Cortex Off / Software / Hardware toggle) | toggle yes; default **staged** (not in image) | partial | 1400 B NAT hairpin: ~115 → 66-70 µs of CPU per packet (~1.7x). 64 B: no per-packet gain against an already-batched full path (`hw-accel.md` §14) | fw4's flowtable with every zone device and the `.sta*` hooks has never loaded on an EN7528 (`fw4-check.sh` not run); `ucitest.sh`; the uci-defaults script; the Cortex UI on the box; the fraglist-GRO explanation (`ethtool -k`); Wi-Fi; WAN/GPON |
 | 3 | IGMP/MLD snooping with the box as querier | mt7530 patch 730 yes; toggle yes (opt-in); default **staged** | partial | known-group traffic stays off the CPU: eth0 RX +70 (background only) with a lan1 entry, against +2062 for an unknown group (`hw-accel.md` §12) | patch 730 on hardware (gate 1: 239.7.7.7 rerun); IPv6 ND/mDNS across LAN and Wi-Fi (gate 2, needs a Wi-Fi client); IPTV; several ports. With snooping off (the default) patch 730 is never called |
-| 4 | MIPS16 off for hot userspace | yes (`CONFIG_PKG_NO_MIPS16`) | partial | ucode VM -45%, arrays -41%, JSON -21%; AMR-NB encode -52%, decode -51%; +66 KB squashfs (`chip-docs.md` §10) | uhttpd static (3 rounds, not settled); LuCI through `uhttpd-mod-ucode`; ubusd/libubus/libubox (`ubus.sh` not run); rpcd (cannot be tested from `/tmp`); zlib; Asterisk transcoding; RAM |
+| 4 | MIPS16 off for hot userspace | yes (`CONFIG_PKG_NO_MIPS16`) | partial | ucode VM -45%, arrays -41%, JSON -21%; AMR-NB encode -52%, decode -51%; LuCI login page through uhttpd -16%; ubus client -18% (ubusd 0%); zlib -36 to -46%; uhttpd static 0% (settled, 10 rounds); +66 KB squashfs (`chip-docs.md` §10, §10.1). Every listed package stays MIPS32 (`chip-docs.md` §10.2) | rpcd (cannot be tested from `/tmp`); Asterisk transcoding; RAM |
 | 5 | Faster `csum_partial` (maddu) | yes (already in the kernel since the 6.18 base, pending-6.18/344) | done-tested | 1460 B: 1.65x hot, 2.99x cold; 0 mismatches in 4.96M cases on the box. ~3.5% of one CPU per 100 Mbit/s of TCP receive [E] | no before/after iperf3 (would need a kernel without it); KUnit only in QEMU |
 | 8 | QDMA hardware QoS (tc ETS + HTB offload, econet-eth patch 110) | yes, **off** (`hw-tc-offload` off); `ethtool` + `sch_ets` now in the image | done-tested (hand-loaded) | 20 Mbit/s cap held within 6%; strict priority vs FIFO and WRR 3:1/1:3 shown; ping under load 2.3 ms with an fq_codel leaf (47 ms with pfifo). No CPU saving for box traffic at 20 Mbit/s (`hw-accel.md` §15) | forwarded traffic; two real LAN clients (head-of-line); GDM2/PON; PPE-forwarded flows; the boot-time path (264 TX queues); memory cost while off (~100 KB [E]) |
 | 9 | Profiling (perf + 1004K PMU, GIC patch 131) | patches 130/131 yes, inert without `PERF_EVENTS`; perf itself only in the debug image | partial | counters measured: 2 per VPE, overflow sets the owning VPE's GIC PERFCTR pending (`chip-docs.md` §9) | PERFCTR interrupt delivery to a handler (`irq_test=1` not run); everything that needs the debug image. 131 has never booted, here or in the debug image |
@@ -62,9 +62,9 @@ cortex-speedtest 67 + CLI end-to-end, g2425g-cwmp 233, g2425g-ims 38, g2425g-voi
 ## 3. After flashing: order of checks
 
 Before flashing, two things:
-- Run what can only be measured against the current MIPS16 image: `tools/test/mips16-bench`
-  `uh.sh static 10`, `uh.sh luci 2` and `ubus.sh 5 2000` (README there). After the flash the installed
-  binaries are MIPS32, so the MIPS16 side of the comparison is gone.
+- ~~Run what can only be measured against the current MIPS16 image~~ **done 2026-12-01**
+  (`chip-docs.md` §10.1: `uh.sh static 10`, `uh.sh luci 4`, `ubus.sh 5 2000`, `zlib.sh 5`). No
+  package goes back to MIPS16, so the image does not need a rebuild for this (`chip-docs.md` §10.2).
 - Save a rollback image. The running r38665+16 sysupgrade file was **not kept**: this build replaced
   `bin/`. Keep `sysupgrade -b` of the config, and have a known-good image ready (§4).
 
