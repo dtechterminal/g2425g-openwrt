@@ -82,9 +82,16 @@ ioctl STOP; close                   ───────► shutdown(SHUT_RDWR)
   structs.
 - **Fallback**: `uci cortex-speedtest.engine.mode` = `auto` (default) | `kernel` | `userspace`. `auto` loads
   the module on demand (`modprobe cortex_speedtest`, mknod from sysfs if hotplug has not made the node) and
-  falls back to the userspace loop when it is absent or refuses the sockets (refusal happens before start,
-  so the sockets are untouched). `kernel` makes a missing module a failed test. The result records
-  `engine` (`kernel` / `userspace` / `mixed`) and `engines: {down, up}`; history and the dashboard show it.
+  falls back to the userspace loop when it is absent or refuses the sockets. A refused STREAM or a failed
+  START leaves the sockets as handed over (no shutdown, no timeouts set) and the session idle, so the
+  fallback runs on the same connections. (The first version, f741028, had one gap: if `kthread_create`
+  failed for a later stream, START had already set the timeouts and its error path shut **all** sockets
+  down, so the fallback would have found dead connections. Fixed: threads are created, not woken, before
+  any socket is touched, and a failure stops only those threads. Checked by reading the code and by a host
+  test with a fake driver whose START fails; a real `kthread_create` failure was not provoked on the box.)
+  `kernel` makes a missing module a failed test. The status and each history record carry `engine`
+  (`kernel` / `userspace` / `mixed`) and `engines: {down, up}` (history has carried `engines` only since
+  the fix commit; f741028 wrote `engine` alone); the dashboard and the history table show `engine`.
 - The kmod is **not autoloaded** (no `AUTOLOAD`): it costs nothing until a test runs.
 
 Ioctl encoding: type `0xCE`, nr 1 STREAM (write, text), 2 START (write, text), 3 STOP (none), 4 STATS (read,
@@ -157,10 +164,11 @@ GPON WAN (dark), the kmod installed from an image apk (only hand-loaded).
 
 ## 4. Tests
 
-`packages/cortex-speedtest/tests/run.sh` (host, no root): 65 library checks plus CLI end-to-end runs.
+`packages/cortex-speedtest/tests/run.sh` (host, no root): 67 library checks plus CLI end-to-end runs (the
+CLI run also checks that the history record carries `engines`).
 New: a fake driver with the module's interface (same framing as the kernel threads) drives
 `transfer_kernel()` for both directions, cancel, a refused socket (fallback, socket still usable, session
-closed), a non-device path (ENOTTY → fallback), lost stats (error, no hang); the fake server now checks the
+closed), a failed START (same), a non-device path (ENOTTY → fallback), lost stats (error, no hang); the fake server now checks the
 upload framing (exact length, trailing newline, next line must be a command) and reports counters via
 `STATS`; the CLI must fall back to userspace under `auto` and fail under `--engine kernel` when the device
 is missing.
