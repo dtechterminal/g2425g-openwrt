@@ -17,3 +17,7 @@ configs/files/etc/dropbear/authorized_keys
 HANDOFF.md
 handoff/
 .build.lock
+/.box.lock
+
+# owner-local branding (e.g. a vendor logo): trademarked, never in public builds
+configs/files/www/luci-static/cortex-custom/
