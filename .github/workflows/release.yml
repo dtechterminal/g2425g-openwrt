@@ -1,6 +1,9 @@
 # Build the G-2425G OpenWrt release.
-#   tag v*             -> build, test and publish a GitHub release
+#   tag v*             -> build, test and publish a GitHub release, marked
+#                         as the latest release (the one boxes update to)
 #   workflow_dispatch  -> build and test; the bundle is a workflow artifact
+#   workflow_dispatch with promote=TAG -> no build: mark that existing
+#                         release as the latest (and not a pre-release)
 # All build logic is in ci/build.sh, which runs the same way on a PC.
 name: release
 
@@ -8,6 +11,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      promote:
+        description: 'Existing release tag to mark as the latest release (skips the build)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -19,11 +27,29 @@ concurrency:
 env:
   OPENWRT_DIR: ${{ github.workspace }}/openwrt
   FLAVOUR: release
+  CCACHE: '1'
   # keep in step with OPENWRT_BASE in ci/build.sh (cache keys only)
   OPENWRT_BASE: 43276866f7fd98951943de8110351b317e382f82
 
 jobs:
+  promote:
+    if: github.event_name == 'workflow_dispatch' && inputs.promote != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # gh release edit
+    steps:
+      - name: Mark the release as the latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.promote }}
+        run: |
+          case "$TAG" in v[0-9]*) ;; *) echo "not a release tag: $TAG"; exit 1;; esac
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,url
+
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.promote == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     permissions:
@@ -61,7 +87,10 @@ jobs:
         run: |
           {
             echo "config=$(sha256sum "$OPENWRT_DIR/.config" | cut -c1-16)"
-            echo "patches=$(cat openwrt-patches/*.patch | sha256sum | cut -c1-16)"
+            # host tools + toolchain: only what they are built from, so a
+            # package or kernel-patch change reuses them (ci/build.sh tckey)
+            echo "tc=$(ci/build.sh tckey)"
+            echo "run=${{ github.run_id }}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore downloads
@@ -81,7 +110,16 @@ jobs:
           path: |
             openwrt/staging_dir/host
             openwrt/staging_dir/toolchain-*
-          key: tc-${{ env.OPENWRT_BASE }}-${{ steps.keys.outputs.patches }}-${{ steps.keys.outputs.config }}
+          key: tc2-${{ steps.keys.outputs.tc }}
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-${{ steps.keys.outputs.tc }}-${{ steps.keys.outputs.run }}
+          restore-keys: |
+            ccache-${{ steps.keys.outputs.tc }}-
+            ccache-
 
       - name: Mark the restored toolchain as up to date
         if: steps.tc.outputs.cache-hit == 'true'
@@ -108,10 +146,19 @@ jobs:
           path: |
             openwrt/staging_dir/host
             openwrt/staging_dir/toolchain-*
-          key: tc-${{ env.OPENWRT_BASE }}-${{ steps.keys.outputs.patches }}-${{ steps.keys.outputs.config }}
+          key: tc2-${{ steps.keys.outputs.tc }}
 
       - name: Build the image
-        run: ci/build.sh image
+        run: |
+          ci/build.sh image
+          "$OPENWRT_DIR"/staging_dir/host/bin/ccache -d "$OPENWRT_DIR/.ccache" -s 2>/dev/null || true
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-${{ steps.keys.outputs.tc }}-${{ steps.keys.outputs.run }}
 
       - name: Bundle and check
         run: ci/build.sh bundle
@@ -140,7 +187,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          gh release create "$TAG" --verify-tag --prerelease --title "OpenWrt for the Nokia G-2425G $TAG" \
+          gh release create "$TAG" --verify-tag --latest --title "OpenWrt for the Nokia G-2425G $TAG" \
             --notes-file release-notes.md \
             install.sh install-from-pc.sh slotcompose slotwrite bootflag SHA256SUMS \
             openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin \

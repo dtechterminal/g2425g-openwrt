@@ -14,6 +14,7 @@
 #            flash tools, the factory and sysupgrade images, SHA256SUMS and
 #            release-notes.md; checks the image before it is published
 #   readme   (only when named) put this release's one-liners in README.md
+#   tckey    (only when named) print the host-tools/toolchain cache key
 #
 # Environment
 #   OPENWRT_DIR  OpenWrt tree (default ./openwrt). Cloned if missing; an
@@ -26,6 +27,8 @@
 #                dtechterminal/g2425g-openwrt-port), for the download URLs
 #   DIST         output directory (default ./dist)
 #   JOBS         make -j (default: nproc)
+#   CCACHE       1: build with ccache (CONFIG_CCACHE, dir openwrt/.ccache);
+#                CI caches that directory between runs
 #   MAKE_WRAP    command prefixed to every OpenWrt make, e.g.
 #                "flock /path/.build.lock" when the tree is shared
 #   FORCE_FILES  1: replace an existing openwrt/files that this script did
@@ -141,6 +144,9 @@ prepare_files() {
 prepare_config() {
 	local c=$OPENWRT_DIR/.config
 	cp "$TOP/configs/g2425g-test.diffconfig" "$c"
+	if [ "${CCACHE:-0}" = 1 ]; then
+		printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> "$c"
+	fi
 	owmake defconfig >/dev/null
 	if [ "$FLAVOUR" = release ]; then
 		# Packages built as modules (=m) are not in the image; building them
@@ -166,6 +172,21 @@ stage_prepare() {
 	prepare_feeds
 	prepare_files
 	prepare_config
+}
+
+# Cache key for staging_dir/host + toolchain: only what the host tools and
+# the toolchain are built from (the OpenWrt base, our changes under tools/,
+# toolchain/, include/, scripts/, the kernel version files, and the
+# toolchain-related .config lines). Package or image changes keep the key.
+stage_tckey() {
+	[ -f "$OPENWRT_DIR/.config" ] || die "run the prepare stage first"
+	{
+		echo "$OPENWRT_BASE"
+		git -C "$OPENWRT_DIR" diff "$OPENWRT_BASE" HEAD -- tools toolchain include scripts rules.mk \
+			'target/linux/generic/kernel-*'
+		grep -E '^CONFIG_(GCC|BINUTILS|LIBC|MUSL|GDB|TOOLCHAIN|EXTERNAL_TOOLCHAIN|KERNEL_HEADERS|LINUX_|USE_|SSP|PKG_FORTIFY|PKG_CC|CCACHE|DEVEL|SOFT_FLOAT|CPU_TYPE|ARCH|TARGET_(ARCH|BOARD|SUBTARGET|SUFFIX|OPTIMIZATION|CFLAGS|mips|econet))' \
+			"$OPENWRT_DIR/.config" | sort
+	} | sha256sum | cut -c1-16
 }
 
 stage_toolchain() {
@@ -363,6 +384,7 @@ for s in "${stages[@]}"; do
 	image) stage_image ;;
 	bundle) stage_bundle ;;
 	readme) stage_readme ;;
+	tckey) stage_tckey ;;
 	*) die "unknown stage $s" ;;
 	esac
 done
