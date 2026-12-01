@@ -1,19 +1,67 @@
 {
-	"main": { "enabled": "1", "region": "uk", "sip_port": "5070", "rtp_start": "20000", "rtp_end": "20100" },
-	"lines": { "line0": { "enabled": "1", "outgoing_account": "sip1", "hotline": "*99", "hardware_dtmf": "1" } },
+	"main": {
+		"enabled": "1",
+		"region": "uk",
+		"sip_port": "5070",
+		"rtp_start": "20000",
+		"rtp_end": "20100"
+	},
+	"lines": {
+		"line0": {
+			"enabled": "1",
+			"outgoing_account": "sip1",
+			"hotline": "*99",
+			"hardware_dtmf": "1"
+		}
+	},
 	"accounts": {
 		"sip0": {
-			"enabled": "1", "registrar": "2001:db8::10", "registrar_port": "5080",
-			"user": "+15550100", "auth_user": "auth-0@example.invalid", "password": "fake-pw-0",
-			"transport": "tcp", "proxy": "proxy.example.invalid", "proxy_port": "5090",
-			"outbound_proxy": "192.0.2.7", "domain": "voice.example.invalid",
-			"codec": "g722 alaw", "dtmf_mode": "info", "expiry": "600", "line": "line0"
+			"enabled": "1",
+			"registrar": "2001:db8::10",
+			"registrar_port": "5080",
+			"user": "+15550100",
+			"auth_user": "auth-0@example.invalid",
+			"password": "fake-pw-0",
+			"transport": "tcp",
+			"proxy": "proxy.example.invalid",
+			"proxy_port": "5090",
+			"outbound_proxy": "192.0.2.7",
+			"domain": "voice.example.invalid",
+			"codec": "g722 alaw",
+			"dtmf_mode": "info",
+			"expiry": "600",
+			"line": "line0"
 		},
 		"sip1": {
-			"enabled": "1", "registrar": "tls.example.invalid", "user": "2000",
-			"password": "fake-pw-1", "transport": "tls", "dtmf_mode": "auto", "line": "",
+			"enabled": "1",
+			"registrar": "tls.example.invalid",
+			"user": "2000",
+			"password": "fake-pw-1",
+			"transport": "tls",
+			"dtmf_mode": "auto",
+			"line": "",
 			"display_name": "Office"
 		},
-		"sip2": { "enabled": "0", "registrar": "", "user": "" }
+		"sip2": {
+			"enabled": "0",
+			"registrar": "",
+			"user": ""
+		}
+	},
+	"_opts": {
+		"lan": {
+			"ip": "192.168.1.254",
+			"cidr": "192.168.1.0/24"
+		},
+		"wan": {
+			"ip": "198.51.100.2",
+			"cidr": "198.51.100.0/24"
+		}
+	},
+	"softphone": {
+		"enabled": "1",
+		"password": "fake-soft-pw",
+		"extension": "101",
+		"line_extension": "201"
 	}
 }

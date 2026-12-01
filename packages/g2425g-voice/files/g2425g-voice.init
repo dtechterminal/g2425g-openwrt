@@ -1,121 +1,249 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# G-2425G voice: render the Asterisk configuration from
-# /etc/config/g2425g-voice and point Asterisk at it.
+# G-2425G phone port: the FXS line plus Asterisk, driven by
+# /etc/config/g2425g-voice (SIP accounts, line settings, LAN softphone).
 #
-#   g2425g-voice.main.enabled=0 (default): nothing is generated, Asterisk
-#     keeps using /etc/asterisk as shipped or hand-edited.
-#   enabled=1, config_source=generated: files go to $ETCDIR (tmpfs, 0600)
-#     and asterisk.general.options gets "-C $ETCDIR/asterisk.conf".
-#   enabled=1, config_source=raw: the manual escape hatch; same as
-#     disabled for Asterisk (/etc/asterisk is used unchanged).
+# g2425g-voice.main.enabled=0 (default): nothing runs, no module is loaded,
+#   no generated config exists.
+# enabled=1: start_service renders the Asterisk config into $ETCDIR
+#   (tmpfs, 0600) and starts one procd instance, $RUN, which loads the
+#   FXS stack (/etc/init.d/g2425g-fxs load voice) if /dev/en75xx-fxs0 is
+#   not there yet, waits for the device, fixes its permissions and execs
+#   Asterisk with -C $ETCDIR/asterisk.conf. config_source=raw runs the
+#   same Asterisk on /etc/asterisk instead (hand-written config).
 #
-# This script never starts Asterisk on its own: that stays with
-# asterisk.general.enabled. It reloads (or restarts, when the config
-# directory changes) an Asterisk that is enabled.
+# It does not start when the DXS firmware is missing (logged once per
+# boot) or when Asterisk or chan_en75xx is not installed. The reason is in
+# $STATE_DIR/state.json, which rpcd's cortex.voice reports. It takes the
+# line over from the stock asterisk service (stops and disables it). The
+# FXS kernel stack is only loaded once the boot is marked healthy (see
+# $RUN). Disabling (main.enabled=0) unloads the FXS stack again once
+# Asterisk has exited; stop/restart leave it loaded.
 
 START=95
+STOP=05
 USE_PROCD=1
 
 GEN=/usr/libexec/g2425g-voice/generate
+RUN=/usr/libexec/g2425g-voice/run
 ETCDIR=/var/etc/g2425g-voice/asterisk
-AST_OPT="-C $ETCDIR/asterisk.conf"
-UCI_T=/var/run/g2425g-voice/uci-delta
+STATE_DIR=/var/run/g2425g-voice
+FW_DIR=/lib/firmware/airoha-voice
+FW_FILES="DXS_FW.bin DXS_BBD_IBB12.bin"
+FXS_DEV=/dev/en75xx-fxs0
+
+EXTRA_COMMANDS="show retry"
+EXTRA_HELP="	show	Service state, line state, registrations (no secrets)
+	retry	Clear the FXS crash-loop guard and start again"
 
 log() {
 	logger -t g2425g-voice "$*"
+}
+
+# once per boot and reason
+log_once() {
+	local key="$1"
+	shift
+	[ -e "$STATE_DIR/logged.$key" ] && return 0
+	touch "$STATE_DIR/logged.$key"
+	log "$*"
+}
+
+# state.json for cortex.voice: state, detail, time
+set_state() {
+	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" "$2" "$(date +%s)" > "$STATE_DIR/state.json.tmp" &&
+		mv "$STATE_DIR/state.json.tmp" "$STATE_DIR/state.json"
+}
+
+missing_firmware() {
+	local f
+	for f in $FW_FILES; do
+		[ -s "$FW_DIR/$f" ] || echo "$f"
+	done
+}
+
+fxs_dt_okay() {
+	local n=/proc/device-tree/dxs-fxs
+	[ -d "$n" ] || return 1
+	[ -f "$n/status" ] || return 0
+	[ "$(tr -d '\0' < "$n/status")" = okay ]
 }
 
 asterisk_running() {
 	[ -S /var/run/asterisk/asterisk.ctl ] && pidof asterisk >/dev/null 2>&1
 }
 
-asterisk_enabled() {
-	[ "$(uci -q get asterisk.general.enabled)" = 1 ]
+# Unload the FXS stack we loaded, once Asterisk has let go of the line.
+# Only when the service is disabled: a restart or reload keeps the stack
+# (unloading it under a running Asterisk that has the line open crashes
+# the kernel). Never unloads while any Asterisk runs.
+unload_fxs_later() {
+	[ -e "$STATE_DIR/fxs-loaded" ] || return 0
+	(
+		i=0
+		while pidof asterisk >/dev/null 2>&1 && [ $i -lt 30 ]; do
+			sleep 1
+			i=$((i + 1))
+		done
+		if pidof asterisk >/dev/null 2>&1; then
+			logger -t g2425g-voice "Asterisk still running: FXS stack left loaded"
+		elif [ "$(uci -q get g2425g-voice.main.enabled)" != 1 ]; then
+			rm -f "$STATE_DIR/fxs-loaded"
+			/etc/init.d/g2425g-fxs unload >/dev/null 2>&1
+			logger -t g2425g-voice "FXS stack unloaded"
+		fi
+	) >/dev/null 2>&1 &
 }
 
-# $1 = 1: make sure our -C option is in asterisk.general.options, 0: remove it.
-# Returns 0 if the option changed. Uses a private delta dir so that other
-# staged (uncommitted) asterisk changes are not committed with ours.
-set_asterisk_option() {
-	local cur new
+# g2425g-voice owns the line and port 5060. The stock asterisk service
+# (asterisk.general.enabled, used by the hand-made FXS test setup and
+# g2425g-fxs-test) is stopped and disabled, so it cannot hold the line or
+# 5060 and does not come back at boot. /etc/asterisk is left as it is
+# (config_source=raw uses it).
+take_over_asterisk() {
+	local running=0
 
-	[ -f /etc/config/asterisk ] || return 1
-
-	cur="$(uci -q get asterisk.general.options)"
-	new="$(echo " $cur " | sed "s# $AST_OPT # #g; s/^ *//; s/ *$//")"
-	[ "$1" = 1 ] && new="${new:+$new }$AST_OPT"
-	[ "$new" = "$cur" ] && return 1
-
-	mkdir -p "$UCI_T"
-	if [ -n "$new" ]; then
-		uci -q -t "$UCI_T" set asterisk.general.options="$new"
-	else
-		uci -q -t "$UCI_T" delete asterisk.general.options
+	pidof asterisk >/dev/null 2>&1 &&
+		ubus call service list '{"name":"asterisk"}' 2>/dev/null | grep -q '"running": true' && running=1
+	uci -q revert asterisk.general.enabled 2>/dev/null
+	if [ "$(uci -q get asterisk.general.enabled)" = 1 ]; then
+		uci -q set asterisk.general.enabled=0
+		uci -q commit asterisk
+		running=1
 	fi
-	uci -q -t "$UCI_T" commit asterisk
-	return 0
+	[ -x /etc/init.d/asterisk ] && /etc/init.d/asterisk enabled && /etc/init.d/asterisk disable && running=1
+	[ $running = 1 ] || return 0
+	/etc/init.d/asterisk stop >/dev/null 2>&1
+	log "took over the line from the stock asterisk service (now disabled, asterisk.general.enabled=0)"
 }
 
-apply() {
-	local out state changed warn opt_changed=0
+# render the config; leaves the generator's JSON summary in $STATE_DIR/render.json
+render() {
+	local out w
 
 	out="$($GEN 2>/dev/null)" || {
 		log "generator failed"
 		return 1
 	}
-
-	state="$(echo "$out" | jsonfilter -e '@.state')"
-	changed="$(echo "$out" | jsonfilter -e '@.changed[*]' | tr '\n' ' ')"
-	echo "$out" | jsonfilter -e '@.warnings[*]' | while read -r warn; do
-		log "warning: $warn"
+	echo "$out" > "$STATE_DIR/render.json"
+	echo "$out" | jsonfilter -e '@.warnings[*]' | while read -r w; do
+		log_once "w-$(echo "$w" | md5sum | cut -c1-8)" "warning: $w"
 	done
-
-	if [ "$state" = generated ]; then
-		set_asterisk_option 1 && opt_changed=1
-	else
-		set_asterisk_option 0 && opt_changed=1
-	fi
-
-	[ -n "$changed" ] || [ "$opt_changed" = 1 ] && \
-		log "config $state${changed:+, changed: $changed}"
-
-	if [ "$opt_changed" = 1 ]; then
-		if asterisk_enabled && { asterisk_running || [ "$state" = generated ]; }; then
-			log "restarting asterisk (config directory changed)"
-			/etc/init.d/asterisk restart
-		fi
-		return 0
-	fi
-
-	[ "$state" = generated ] && [ -n "$changed" ] && asterisk_running || return 0
-
-	asterisk -rx 'core reload' >/dev/null 2>&1
-	case " $changed " in
-	*" en75xx.conf "*)
-		# chan_en75xx has no reload; reload the module when no call is up
-		if asterisk -rx 'module show like chan_en75xx' 2>/dev/null | grep -q chan_en75xx; then
-			asterisk -rx 'module unload chan_en75xx.so' >/dev/null 2>&1 && \
-				asterisk -rx 'module load chan_en75xx.so' >/dev/null 2>&1
-		fi
-		;;
-	esac
-	log "asterisk reloaded"
+	return 0
 }
 
 start_service() {
-	apply
+	local state missing
+
+	mkdir -p "$STATE_DIR"
+	chmod 700 "$STATE_DIR"
+
+	render || { set_state failed "generator failed"; return 1; }
+	state="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.state')"
+
+	if [ "$state" = disabled ]; then
+		set_state disabled ""
+		rm -f /etc/g2425g-voice/fxs-load-attempt
+		unload_fxs_later
+		return 0
+	fi
+
+	if [ ! -x /usr/sbin/asterisk ] || [ ! -f /usr/lib/asterisk/modules/chan_en75xx.so ]; then
+		log_once no-asterisk "Asterisk or asterisk-chan-en75xx is not installed; not starting"
+		set_state no-asterisk "install asterisk, asterisk-pjsip, asterisk-chan-en75xx (notes/research/fxs.md)"
+		return 0
+	fi
+	take_over_asterisk
+	missing="$(missing_firmware | tr '\n' ' ' | sed 's/ $//')"
+	if [ -n "$missing" ]; then
+		log_once firmware "voice firmware missing in $FW_DIR: $missing; not starting"
+		set_state firmware-missing "$missing"
+		return 0
+	fi
+	if ! fxs_dt_okay; then
+		log_once dt "this image has the FXS device-tree nodes disabled; not starting"
+		set_state fxs-dt-disabled ""
+		return 0
+	fi
+
+	[ -c "$FXS_DEV" ] || set_state starting "loading the FXS stack"
+	procd_open_instance asterisk
+	if [ "$state" = generated ]; then
+		procd_set_param command "$RUN" "$ETCDIR/asterisk.conf"
+	else
+		procd_set_param command "$RUN"
+	fi
+	procd_set_param respawn 3600 10 5
+	procd_set_param stdout 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_stopped() {
+	set_state stopped ""
 }
 
 reload_service() {
-	apply
-}
+	local before after changed
 
-stop_service() {
-	:
+	before="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.lan_ip' -e '@.wan_ip' 2>/dev/null | tr '\n' ' ')"
+	start
+	asterisk_running || return 0
+	[ "$(jsonfilter -i "$STATE_DIR/render.json" -e '@.state')" = generated ] || return 0
+
+	after="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.lan_ip' -e '@.wan_ip' 2>/dev/null | tr '\n' ' ')"
+	changed="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.changed[*]' | tr '\n' ' ')"
+	[ -n "$changed" ] || [ "$before" != "$after" ] || return 0
+
+	# pjsip cannot rebind transports on reload: restart for a new address
+	if [ "$before" != "$after" ]; then
+		log "address changed: restarting Asterisk when idle"
+		asterisk -rx 'core restart when convenient' >/dev/null 2>&1
+		return 0
+	fi
+
+	asterisk -rx 'core reload' >/dev/null 2>&1
+	case " $changed " in
+	*" en75xx.conf "*|*" modules.conf "*)
+		# chan_en75xx has no reload: reload the module when the line is idle
+		if asterisk -rx 'core show channels count' 2>/dev/null | grep -q '^0 active channels'; then
+			asterisk -rx 'module unload chan_en75xx.so' >/dev/null 2>&1
+			asterisk -rx 'module load chan_en75xx.so' >/dev/null 2>&1
+		else
+			log "en75xx.conf changed during a call: applied at the next restart"
+		fi
+		;;
+	esac
+	log "configuration applied: $changed"
 }
 
 service_triggers() {
+	local lan wan
+
 	procd_add_reload_trigger g2425g-voice
+	lan="$(uci -q get g2425g-voice.main.lan_interface)"
+	wan="$(uci -q get g2425g-voice.main.wan_interface)"
+	procd_add_interface_trigger "interface.*" "${lan:-lan}" /etc/init.d/g2425g-voice reload
+	procd_add_interface_trigger "interface.*" "${wan:-wan}" /etc/init.d/g2425g-voice reload
+}
+
+retry() {
+	rm -f /etc/g2425g-voice/fxs-load-attempt
+	restart
+}
+
+show() {
+	[ -f "$STATE_DIR/state.json" ] && echo "service: $(cat "$STATE_DIR/state.json")"
+	[ -f "$STATE_DIR/render.json" ] && echo "config: $(cat "$STATE_DIR/render.json")"
+	echo "firmware missing: $(missing_firmware | tr '\n' ' ')"
+	ls "$FXS_DEV" 2>/dev/null
+	if asterisk_running; then
+		asterisk -rx 'en75xx show lines'
+		asterisk -rx 'pjsip show registrations'
+		asterisk -rx 'pjsip show contacts' | grep -e 'Contact:' -e 'Objects found'
+	else
+		echo "asterisk: not running"
+	fi
+	return 0
 }

@@ -315,8 +315,10 @@ backup/mtd2.bin slotb.bin`, which gives the same bytes as `slotcompose`, and upl
 ## Phone line: SIP account and TR-069
 
 The SIP account for the phone port lives in `/etc/config/g2425g-voice`;
-`/etc/init.d/g2425g-voice` turns it into Asterisk's config in tmpfs (it never
-touches `/etc/asterisk`). Many ISPs only hand the SIP password to their ACS,
+the `g2425g-voice` service turns it into Asterisk's config in tmpfs (it never
+touches `/etc/asterisk`) and, with `g2425g-voice.main.enabled=1`, loads the FXS
+drivers (once the boot is marked healthy) and runs Asterisk on the phone line. Owner
+steps: [notes/research/fxs.md §9.7](notes/research/fxs.md). Many ISPs only hand the SIP password to their ACS,
 so `g2425g-cwmp` (EasyCwmp with a G-2425G data model) can fetch it over TR-069.
 It has three modes in `g2425g-cwmp.main.mode`:
 

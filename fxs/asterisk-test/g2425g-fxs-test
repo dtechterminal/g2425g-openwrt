@@ -1,6 +1,8 @@
 #!/bin/sh
-# G-2425G FXS TEST helper: hand-made test setup, not the product voice model
-# (package g2425g-voice owns that). Installed by fxs/asterisk-test/install.sh.
+# G-2425G FXS DEBUG helper: hand-made test setup, not the product voice
+# service. The handset path belongs to the g2425g-voice service
+# (/etc/init.d/g2425g-voice, notes/research/fxs.md §9.6); this tool only
+# runs while that service is stopped. Installed by fxs/asterisk-test/install.sh.
 #
 #   g2425g-fxs-test start [hotline]   load the FXS stack, start Asterisk
 #   g2425g-fxs-test stop              stop Asterisk, unload the FXS stack
@@ -17,6 +19,10 @@ ast_cli() { asterisk -rx "$1" 2>/dev/null; }
 
 case "${1:-}" in
 start)
+	if ubus call service list '{"name":"g2425g-voice"}' 2>/dev/null | grep -q '"running": true'; then
+		echo "g2425g-voice owns the line; run /etc/init.d/g2425g-voice stop first" >&2
+		exit 1
+	fi
 	if ! /usr/sbin/g2425g-bootflag show 2>/dev/null | grep -qE "^  w0 commit +=  ?1 \("; then
 		echo "running slot is not committed yet; try again once boot is healthy" >&2
 		exit 1
@@ -44,6 +50,10 @@ start)
 	;;
 stop)
 	/etc/init.d/asterisk stop 2>/dev/null
+	i=0
+	while pidof asterisk >/dev/null && [ $i -lt 20 ]; do
+		sleep 1; i=$((i + 1))
+	done
 	uci -q revert asterisk
 	/etc/init.d/g2425g-fxs unload
 	echo "stopped; FXS stack unloaded"

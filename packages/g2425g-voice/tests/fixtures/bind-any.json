@@ -1,0 +1,27 @@
+{
+	"_opts": {
+		"lan": {
+			"ip": "192.168.1.254",
+			"cidr": "192.168.1.0/24"
+		}
+	},
+	"main": {
+		"enabled": "1",
+		"bind": "any",
+		"test_extensions": "0"
+	},
+	"lines": {
+		"line0": {
+			"enabled": "1",
+			"hotline": "600"
+		}
+	},
+	"accounts": {
+		"sip0": {
+			"enabled": "1",
+			"registrar": "sip.example.invalid",
+			"user": "1000",
+			"password": "fake-any-pw"
+		}
+	}
+}

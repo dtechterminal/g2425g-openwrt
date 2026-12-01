@@ -6,12 +6,14 @@
 // runs in the generator, the rpcd plugin, the TR-069 data model and the
 // host tests:
 //
-//   validate_main(m), validate_line(l), validate_account(a)
+//   validate_main(m), validate_line(l), validate_account(a), validate_softphone(s)
 //        -> { value: normalised object, errors: { field: message } }
 //   render(cfg, opts) -> { files: { name: text }, warnings: [ ... ] }
 //
 // cfg is the UCI package as plain objects:
-//   { main: {...}, lines: { line0: {...} }, accounts: { sip0: {...} } }
+//   { main: {...}, lines: { line0: {...} }, accounts: { sip0: {...} },
+//     softphone: {...} (section lan_softphone) }
+// opts.lan / opts.wan: { ip, cidr } of the LAN / WAN interface, or null
 //
 // Secrets: render() is the only function that puts a password into its
 // output (pjsip.conf). Nothing here logs; callers must not log that file.
@@ -39,6 +41,8 @@ export const TRANSPORTS = [ 'udp', 'tcp', 'tls' ];
 export const DTMF_MODES = [ 'rfc4733', 'inband', 'info', 'auto' ];
 export const SOURCES = [ 'manual', 'tr069' ];
 export const MAX_ACCOUNTS = 4;
+export const TEST_EXTENSIONS = [ '600', '601' ];
+export const FXS_DEVICE = '/dev/en75xx-fxs';
 
 /* Account fields whose provisioning source can be manual or tr069. */
 export const ACCOUNT_FIELDS = [
@@ -154,7 +158,9 @@ const CHECK = {
 	config_source: (v) => (v in [ 'generated', 'raw' ]) ? [ v, null ] : [ v, 'must be generated or raw' ],
 	sip_port: (v) => valid_port(v) ? [ '' + +v, null ] : [ v, 'must be a port number (1-65535)' ],
 	rtp_port: (v) => (match(v, /^[0-9]+$/) && +v >= 1024 && +v <= 65534) ? [ '' + +v, null ] : [ v, 'must be 1024-65534' ],
-	account_ref: (v) => (v == '' || match(v, /^[a-z][a-z0-9_]{0,15}$/)) ? [ v, null ] : [ v, 'not an account section name' ]
+	account_ref: (v) => (v == '' || match(v, /^[a-z][a-z0-9_]{0,15}$/)) ? [ v, null ] : [ v, 'not an account section name' ],
+	bind: (v) => (v in [ 'lan', 'any' ]) ? [ v, null ] : [ v, 'must be lan or any' ],
+	iface: (v) => match(v, /^[A-Za-z0-9_]{1,15}$/) ? [ v, null ] : [ v, 'must be a logical interface name' ]
 };
 
 const ACCOUNT_SPEC = {
@@ -194,7 +200,26 @@ const MAIN_SPEC = {
 	region: [ 'region', 'us' ],
 	sip_port: [ 'sip_port', '5060' ],
 	rtp_start: [ 'rtp_port', '10000' ],
-	rtp_end: [ 'rtp_port', '10200' ]
+	rtp_end: [ 'rtp_port', '10200' ],
+	/* lan: SIP and RTP bind to the LAN address (and, for accounts, the
+	 * WAN address); any: 0.0.0.0, firewall only */
+	bind: [ 'bind', 'lan' ],
+	lan_interface: [ 'iface', 'lan' ],
+	wan_interface: [ 'iface', 'wan' ],
+	/* 600 echo test, 601 test tone */
+	test_extensions: [ 'enabled', '1' ]
+};
+
+/* the LAN-only softphone account (section lan_softphone) */
+const SOFTPHONE_SPEC = {
+	enabled: [ 'enabled', '0' ],
+	username: [ 'user', 'softphone' ],
+	password: [ 'password', '' ],
+	/* what the handset dials to ring the softphone */
+	extension: [ 'number_opt', '100' ],
+	/* what the softphone dials to ring the handset */
+	line_extension: [ 'number_opt', '200' ],
+	line: [ 'line', 'line0' ]
 };
 
 function apply_spec(spec, obj, required) {
@@ -262,6 +287,18 @@ export function validate_main(m) {
 
 export function validate_line(l) {
 	return apply_spec(LINE_SPEC, l);
+}
+
+export function validate_softphone(sp) {
+	let r = apply_spec(SOFTPHONE_SPEC, sp);
+
+	if (r.value.extension != '' && r.value.extension == r.value.line_extension)
+		r.errors.line_extension = 'must differ from extension';
+	for (let k in [ 'extension', 'line_extension' ])
+		if (r.value[k] in TEST_EXTENSIONS)
+			r.errors[k] = `${r.value[k]} is the ${r.value[k] == '600' ? 'echo test' : 'test tone'}`;
+
+	return r;
 }
 
 /* An enabled account must be usable; a disabled one may be incomplete
@@ -364,27 +401,78 @@ export function render(cfg, opts) {
 		push(accounts, r.value);
 	}
 
+	/* ---- the LAN softphone ---- */
+	let sp = null;
+
+	if (cfg?.softphone != null) {
+		let r = validate_softphone(cfg.softphone);
+
+		if (r.value.enabled == '1') {
+			if (length(r.errors))
+				push(warnings, `lan_softphone: invalid (${join(', ', sort(keys(r.errors)))}), skipped`);
+			else if (r.value.password == '')
+				push(warnings, 'lan_softphone: no password yet, skipped');
+			else
+				sp = r.value;
+		}
+	}
+
+	/* ---- addresses: LAN for local endpoints, WAN for accounts ---- */
+	let any = (M.bind == 'any');
+	let lan_ip = opts?.lan?.ip;
+	let wan_ip = opts?.wan?.ip;
+
+	if (!any && !lan_ip) {
+		push(warnings, `no IPv4 address on interface ${M.lan_interface}: SIP binds to 127.0.0.1 only`);
+		lan_ip = '127.0.0.1';
+	}
+	if (!any && length(accounts) && !wan_ip)
+		push(warnings, `no IPv4 address on interface ${M.wan_interface}: accounts register from the LAN address`);
+
+	/* scope of an account: where its SIP and RTP bind */
+	let acc_ip = any ? null : (wan_ip ?? lan_ip);
+	let acc_scope = any ? '' : (wan_ip ? 'wan' : 'lan');
+	let tname = (scope, t) => 'transport' + (scope != '' ? `-${scope}` : '') + (t != 'udp' || scope == '' ? `-${t}` : '');
+
 	/* ---- pjsip.conf ---- */
 	let used = {};
 
+	if (!any || sp) used[tname(any ? '' : 'lan', 'udp')] = [ any ? '0.0.0.0' : lan_ip, 'udp' ];
 	for (let a in accounts)
-		used[a.transport] = true;
+		used[tname(acc_scope, a.transport)] = [ any ? '0.0.0.0' : acc_ip, a.transport ];
 
 	let p = header('pjsip.conf') + '\n[global]\ntype=global\nuser_agent=G-2425G OpenWrt\n';
 
-	for (let t in TRANSPORTS) {
-		if (!used[t]) continue;
-
+	for (let n in sort(keys(used))) {
+		let t = used[n][1];
 		let port = (t == 'tls') ? '' + (+M.sip_port + 1) : M.sip_port;
 
-		p += `\n[transport-${t}]\ntype=transport\nprotocol=${t}\nbind=0.0.0.0:${port}\n`;
+		p += `\n[${n}]\ntype=transport\nprotocol=${t}\nbind=${uri_host(used[n][0])}:${port}\n`;
 		if (t == 'tls')
 			p += 'method=tlsv1_2\nverify_server=yes\nca_list_path=/etc/ssl/certs\n';
+	}
+
+	/* LAN-only setups: refuse SIP from anywhere but the LAN */
+	if (!length(accounts) && !any && opts?.lan?.cidr)
+		p += `\n[lan-only]\ntype=acl\ndeny=0.0.0.0/0.0.0.0\npermit=${opts.lan.cidr}\n`;
+
+	let media = (ip) => ip ? `media_address=${ip}\nbind_rtp_to_media_address=yes\n` : '';
+
+	if (sp) {
+		let n = 'softphone';
+
+		p += `\n; LAN softphone (g2425g-voice.lan_softphone)\n`;
+		p += `[${n}]\ntype=endpoint\ntransport=${tname(any ? '' : 'lan', 'udp')}\ncontext=softphone\ndisallow=all\nallow=ulaw,alaw\n`;
+		p += `auth=${n}-auth\naors=${n}\n${media(any ? null : lan_ip)}direct_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\n`;
+		p += `dtmf_mode=rfc4733\ncallerid="Softphone" <${sp.extension != '' ? sp.extension : sp.username}>\n\n`;
+		p += `[${n}-auth]\ntype=auth\nauth_type=userpass\nusername=${esc(sp.username)}\npassword=${esc(sp.password)}\n\n`;
+		p += `[${n}]\ntype=aor\nmax_contacts=2\nremove_existing=yes\n`;
 	}
 
 	for (let a in accounts) {
 		let n = a.name;
 		let t = a.transport;
+		let tr = tname(acc_scope, t);
 		let rport = a.registrar_port != '' ? a.registrar_port : default_port(t);
 		let domain = a.domain != '' ? a.domain : a.registrar;
 		let contact_host = a.proxy != '' ? a.proxy : a.registrar;
@@ -402,9 +490,11 @@ export function render(cfg, opts) {
 			p += `password=${esc(a.password)}\n\n`;
 		}
 
-		p += `[${n}]\ntype=aor\ncontact=${esc(sip_uri(contact_host, contact_port, t))}\nqualify_frequency=0\n\n`;
+		/* OPTIONS every 30 s keep the conntrack entry of the registration
+		 * flow alive, so calls from the registrar get in with no open port */
+		p += `[${n}]\ntype=aor\ncontact=${esc(sip_uri(contact_host, contact_port, t))}\nqualify_frequency=30\n\n`;
 
-		p += `[${n}]\ntype=registration\ntransport=transport-${t}\n`;
+		p += `[${n}]\ntype=registration\ntransport=${tr}\n`;
 		p += `server_uri=${esc(sip_uri(a.registrar, rport, t))}\n`;
 		p += `client_uri=${esc(`sip:${a.user}@${uri_host(domain)}`)}\n`;
 		p += `contact_user=${esc(a.user)}\n`;
@@ -414,12 +504,13 @@ export function render(cfg, opts) {
 			p += `outbound_proxy=${esc(obp)}\n`;
 		p += `expiration=${a.expiry}\nretry_interval=60\nforbidden_retry_interval=600\nfatal_retry_interval=600\nmax_retries=10000\nline=yes\nendpoint=${n}\n\n`;
 
-		p += `[${n}]\ntype=endpoint\ntransport=transport-${t}\ncontext=from-${n}\ndisallow=all\nallow=${join(',', a.codec)}\n`;
+		p += `[${n}]\ntype=endpoint\ntransport=${tr}\ncontext=from-${n}\ndisallow=all\nallow=${join(',', a.codec)}\n`;
 		p += `aors=${n}\nfrom_user=${esc(a.user)}\nfrom_domain=${esc(uri_host(domain))}\n`;
 		if (a.password != '' || a.auth_user != '')
 			p += `outbound_auth=${n}-auth\n`;
 		if (obp != '')
 			p += `outbound_proxy=${esc(obp)}\n`;
+		p += media(acc_ip);
 		p += `dtmf_mode=${a.dtmf_mode}\ndirect_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\n\n`;
 
 		p += `[${n}]\ntype=identify\nendpoint=${n}\n`;
@@ -435,20 +526,38 @@ export function render(cfg, opts) {
 
 	/* ---- extensions.conf ---- */
 	let x = header('extensions.conf') + '\n[general]\nstatic=yes\nwriteprotect=yes\nclearglobalvars=yes\n';
+	let tests = (M.test_extensions == '1');
+	let test_ext = function() {
+		if (!tests) return '';
+		return 'exten => 600,1,NoOp(echo test)\n same => n,Answer()\n same => n,Wait(0.5)\n same => n,Echo()\n same => n,Hangup()\n' +
+			'exten => 601,1,NoOp(test tone 1004 Hz)\n same => n,Answer()\n same => n,PlayTones(1004)\n same => n,Wait(30)\n same => n,Hangup()\n';
+	};
+	let line_dev = (name) => `EN75XX/${substr(name, 4)}`;
+	let ring_line = (acc_line) => {
+		let l = (acc_line != '' ? acc_line : 'line0');
+
+		return (lines[l]?.enabled == '1') ? line_dev(l) : null;
+	};
 
 	for (let a in accounts) {
-		let ring = [];
-
-		if (a.line != '' && lines[a.line]?.enabled == '1')
-			push(ring, `EN75XX/${substr(a.line, 4)}`);
+		let ring = ring_line(a.line);
 
 		x += `\n; calls from account ${a.name}\n[from-${a.name}]\n`;
-		if (length(ring)) {
-			x += `exten => _[0-9a-zA-Z*#+].,1,Dial(${join('&', ring)},60)\n same => n,Hangup()\n`;
-			x += `exten => s,1,Dial(${join('&', ring)},60)\n same => n,Hangup()\n`;
+		if (ring) {
+			x += `exten => _[0-9a-zA-Z*#+].,1,Dial(${ring},60)\n same => n,Hangup()\n`;
+			x += `exten => s,1,Dial(${ring},60)\n same => n,Hangup()\n`;
 		}
 		else
 			x += 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
+	}
+
+	if (sp) {
+		let ring = ring_line(sp.line);
+
+		x += '\n; calls from the LAN softphone\n[softphone]\n';
+		if (ring && sp.line_extension != '')
+			x += `exten => ${sp.line_extension},1,Dial(${ring},30)\n same => n,Hangup()\n`;
+		x += test_ext();
 	}
 
 	for (let name in sort(keys(lines))) {
@@ -458,29 +567,28 @@ export function render(cfg, opts) {
 		if (l.outgoing_account != '')
 			acc = filter(accounts, (a) => a.name == l.outgoing_account)[0];
 		if (!acc)
-			acc = filter(accounts, (a) => a.line == name)[0];
+			acc = filter(accounts, (a) => (a.line != '' ? a.line : 'line0') == name)[0];
 
-		x += `\n; calls dialled on ${name} (EN75XX/${substr(name, 4)})\n[${name}-out]\n`;
+		x += `\n; calls dialled on ${name} (${line_dev(name)})\n[${name}-out]\n`;
+		x += test_ext();
 
-		if (!acc) {
-			x += 'exten => _[0-9*#+].,1,Hangup(1)\n';
-			if (l.hotline != '')
-				x += 'exten => s,1,Hangup(1)\n';
-			continue;
+		if (sp && sp.extension != '' && (sp.line == name))
+			x += `exten => ${sp.extension},1,Dial(PJSIP/softphone,30)\n same => n,Hangup()\n`;
+
+		if (acc) {
+			let callout = ` same => n,Set(CALLERID(num)=${acc.user})\n`;
+
+			if (acc.display_name != '')
+				callout += ` same => n,Set(CALLERID(name)=${acc.display_name})\n`;
+
+			x += `exten => _[0-9*#+].,1,NoOp(out via ${acc.name})\n${callout}`;
+			x += ` same => n,Dial(PJSIP/\${FILTER(0-9*#+,\${EXTEN})}@${acc.name},120)\n same => n,Hangup()\n`;
 		}
 
-		let callout = ` same => n,Set(CALLERID(num)=${acc.user})\n`;
-
-		if (acc.display_name != '')
-			callout += ` same => n,Set(CALLERID(name)=${acc.display_name})\n`;
-
-		x += `exten => _[0-9*#+].,1,NoOp(out via ${acc.name})\n${callout}`;
-		x += ` same => n,Dial(PJSIP/\${FILTER(0-9*#+,\${EXTEN})}@${acc.name},120)\n same => n,Hangup()\n`;
-
-		if (l.hotline != '') {
-			x += `exten => s,1,NoOp(hotline via ${acc.name})\n${callout}`;
-			x += ` same => n,Dial(PJSIP/${l.hotline}@${acc.name},120)\n same => n,Hangup()\n`;
-		}
+		/* hot line: off-hook dials this number at once, through the same
+		 * context (so 600 works as a no-digits handset test) */
+		if (l.hotline != '')
+			x += `exten => s,1,NoOp(hotline)\n same => n,Goto(${l.hotline},1)\n`;
 	}
 
 	x += custom_include('extensions.conf');
@@ -493,26 +601,37 @@ export function render(cfg, opts) {
 
 		if (l.enabled != '1') continue;
 
-		e += `\n[${name}]\ncontext=${name}-out\n`;
+		/* options proven on the G-2425G (notes/research/fxs.md §9.6):
+		 * software tones and DTMF; the DXS bridge loads without
+		 * hardware_tones and reports no digits out of band */
+		e += `\n[${name}]\ndevice=${FXS_DEVICE}${substr(name, 4)}\ncontext=${name}-out\n`;
 		if (l.callerid_name != '' || l.callerid_number != '')
 			e += `callerid="${l.callerid_name}" <${l.callerid_number}>\n`;
-		e += `hardware_dtmf=${l.hardware_dtmf == '1' ? 'yes' : 'no'}\n`;
-		if (l.hotline != '')
-			e += 'immediate=yes\nextension=s\n';
-		else
-			e += 'immediate=no\n';
+		e += `hardware_dtmf=${l.hardware_dtmf == '1' ? 'yes' : 'no'}\nhardware_tones=no\n`;
+		e += `immediate=${l.hotline != '' ? 'yes' : 'no'}\nextension=s\n`;
 	}
 
 	e += custom_include('en75xx.conf');
 
+	/* ---- modules.conf: autoload, minus listeners and unused parts ---- */
+	let mo = header('modules.conf') + '\n[modules]\nautoload=yes\n';
+
+	for (let m in [ 'res_hep.so', 'res_hep_pjsip.so', 'res_hep_rtcp.so', 'res_pjsip_phoneprov_provider.so',
+	                'res_http_websocket.so', 'res_pjsip_transport_websocket.so', 'res_ari.so', 'res_stasis.so' ])
+		mo += `noload=${m}\n`;
+	if (!length(accounts))
+		mo += 'noload=res_pjsip_outbound_registration.so\n';
+	mo += custom_include('modules.conf');
+
 	/* ---- rtp.conf ---- */
-	let r = header('rtp.conf') + `\n[general]\nrtpstart=${M.rtp_start}\nrtpend=${M.rtp_end}\n`;
+	let r = header('rtp.conf') + `\n[general]\nrtpstart=${M.rtp_start}\nrtpend=${M.rtp_end}\nstrictrtp=yes\n`;
 
 	let files = {
 		'pjsip.conf': p,
 		'extensions.conf': x,
 		'en75xx.conf': e,
-		'rtp.conf': r
+		'rtp.conf': r,
+		'modules.conf': mo
 	};
 
 	/* ---- indications.conf: the stock file with our default country ---- */
@@ -531,7 +650,9 @@ export function render(cfg, opts) {
 
 	/* ---- asterisk.conf: the stock file pointing at our etc dir ---- */
 	if (opts?.stock_asterisk != null && opts?.etcdir) {
-		let s = opts.stock_asterisk;
+		/* the stock "[directories](!)" is a template, i.e. ignored: make
+		 * it a real section or astetcdir has no effect */
+		let s = replace(opts.stock_asterisk, /^\[directories\] *\(!\)/, '[directories]');
 
 		if (match(s, /^astetcdir *=>[^\n]*/))
 			s = replace(s, /^astetcdir *=>[^\n]*/, `astetcdir => ${opts.etcdir}`);
@@ -541,7 +662,7 @@ export function render(cfg, opts) {
 		files['asterisk.conf'] = s;
 	}
 
-	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)) };
+	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null };
 }
 
 /* TR-104 POTS.Region (ISO 3166-1 alpha-2, upper case) <-> Asterisk zone */

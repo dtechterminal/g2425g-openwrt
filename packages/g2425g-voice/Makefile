@@ -1,14 +1,15 @@
 #
-# G-2425G voice configuration model: /etc/config/g2425g-voice, the
-# generator that renders Asterisk's pjsip/extensions/en75xx config from it
-# (into tmpfs, Asterisk started with -C), and the rpcd object cortex.voice
-# used by the Cortex UI. Off by default; see notes/research/voice-tr069.md.
+# G-2425G phone service: /etc/config/g2425g-voice, the generator that
+# renders Asterisk's pjsip/extensions/en75xx config from it (into tmpfs,
+# Asterisk started with -C), the procd service that loads the FXS stack and
+# runs Asterisk, and the rpcd object cortex.voice used by the Cortex UI.
+# Off by default; see notes/research/voice-tr069.md and fxs.md.
 #
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-voice
 PKG_VERSION:=1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -18,16 +19,17 @@ define Package/g2425g-voice
   SECTION:=utils
   CATEGORY:=Utilities
   SUBMENU:=Voice over IP
-  TITLE:=G-2425G SIP account model and Asterisk config generator
-  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +rpcd-mod-ucode +jsonfilter
+  TITLE:=G-2425G phone service (FXS line, SIP accounts, Asterisk config)
+  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +rpcd-mod-ucode +jsonfilter +g2425g-fxs
   PKGARCH:=all
 endef
 
 define Package/g2425g-voice/description
- /etc/config/g2425g-voice holds the SIP accounts and FXS line settings of
- the G-2425G phone port. /etc/init.d/g2425g-voice renders Asterisk's
- pjsip.conf, extensions.conf and en75xx.conf from it into tmpfs and points
- Asterisk at them; the rpcd object cortex.voice exposes status and
+ /etc/config/g2425g-voice holds the SIP accounts, FXS line settings and
+ an optional LAN softphone of the G-2425G phone port. The service
+ /etc/init.d/g2425g-voice loads the FXS stack, renders Asterisk's
+ pjsip.conf, extensions.conf, en75xx.conf and modules.conf into tmpfs and
+ runs Asterisk on them; the rpcd object cortex.voice exposes status and
  validated setters to the web UI. Does nothing until
  g2425g-voice.main.enabled=1; Asterisk itself is a separate package.
 endef
@@ -55,6 +57,7 @@ define Package/g2425g-voice/install
 	$(INSTALL_BIN) ./files/g2425g-voice.init $(1)/etc/init.d/g2425g-voice
 	$(INSTALL_DATA) ./files/voice.uc $(1)/usr/share/ucode/g2425g/voice.uc
 	$(INSTALL_BIN) ./files/voice-generate.uc $(1)/usr/libexec/g2425g-voice/generate
+	$(INSTALL_BIN) ./files/g2425g-voice.run $(1)/usr/libexec/g2425g-voice/run
 	$(INSTALL_DATA) ./files/cortex-voice.uc $(1)/usr/share/rpcd/ucode/cortex-voice.uc
 	$(INSTALL_DATA) ./files/cortex-voice.acl.json $(1)/usr/share/rpcd/acl.d/cortex-voice.json
 endef

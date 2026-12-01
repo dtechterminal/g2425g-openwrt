@@ -347,52 +347,64 @@ Tools: `test_loop=1` (patch 004: the DXS loops its PCM input back to its PCM out
 
 Ringing (allowed by the owner late in the session; nothing attached to the RJ11): `asterisk -rx "en75xx ring 0 on"` is accepted with no fault event. A SIP INVITE to 200 from the LAN gives `100 Trying`, `180 Ringing`, `Dial(EN75XX/0)` with the line in state `ringing`, then CANCEL, 487, and the line back to idle.
 
-### 9.6 Asterisk test config (hand-made, LAN only; not the product config)
-Package g2425g-voice generates the real configs from UCI (its default `enabled=0` leaves `/etc/asterisk` alone, so the two do not collide). This is only a bench setup. Files: `fxs/asterisk-test/` in this repo, installed by `fxs/asterisk-test/install.sh` (runs on the box) into `/etc/asterisk/` (root:asterisk 0640; originals kept as `*.orig`):
+### 9.6 Phone service: g2425g-voice (since 2026-12-01)
+The handset path is the **g2425g-voice** service. It replaces the hand-made bench setup below. `/etc/init.d/g2425g-voice` (procd) renders Asterisk's config from `/etc/config/g2425g-voice` (accounts, line, LAN softphone; generator and model in notes/research/voice-tr069.md) into `/var/etc/g2425g-voice/asterisk/` (tmpfs, 0600). It then starts one instance, `/usr/libexec/g2425g-voice/run`, which:
+1. **waits until the boot is marked healthy** before loading any FXS module. It waits for `/tmp/g2425g-boot-healthy` (written by g2425g-bootcount), or for a bootloader record that says committed with `boot_fail_num = 0`. It never loads while `/etc/g2425g-commit-pending` exists. Images without bootcount wait for 5 minutes of uptime instead. A crash in the FXS stack therefore cannot count as a failed boot. Status `waiting-for-healthy-boot`.
+2. loads the stack in order (`/etc/init.d/g2425g-fxs load voice`), waits for `/dev/en75xx-fxs0`, runs `en75xx-fxs-perms`;
+3. execs `asterisk -f -U asterisk -C /var/etc/g2425g-voice/asterisk/asterisk.conf`.
 
-| File | Content |
-|---|---|
-| `en75xx.conf` | `[line0] device=/dev/en75xx-fxs0, context=fxs-test, immediate=no, extension=s, hardware_dtmf=no, hardware_tones=no` (`g2425g-fxs-test start hotline` switches to `immediate=yes`) |
-| `extensions.conf` | `[fxs-test]` (dialled from the handset): `600` Answer + Echo, `100` Dial(PJSIP/softphone), `s` (hot line only) Ringing, Wait(3), Answer, Echo. `[softphone]`: `200` Dial(EN75XX/0,30), `600` Echo |
-| `/usr/sbin/g2425g-fxs-test` | `start [hotline]` / `stop` / `status`: loads the FXS stack (`g2425g-fxs load voice`), fixes device permissions, sets `asterisk.general.enabled=1` **uncommitted** and (re)starts Asterisk; `stop` undoes all of it. Nothing survives a reboot. |
-| `pjsip.conf` | one UDP transport bound to **192.168.1.254:5060**; ACL deny all, permit 192.168.1.0/24; endpoint/auth/aor `softphone` (ulaw/alaw, `media_address=192.168.1.254`, `bind_rtp_to_media_address=yes`, `direct_media=no`, rfc4733 DTMF). No trunk, no outbound registration. |
-| `rtp.conf` | RTP 10000-10100 |
-| `modules.conf` | autoload, plus noload for hep, outbound registration, phoneprov, http websocket |
-| `softphone.password` | generated on the box (0600; `sha256sum` of random bytes, busybox here has neither `base64` nor `od`); never leaves it |
+It runs at boot only when `g2425g-voice.main.enabled=1` (default 0), the DXS firmware is in `/lib/firmware/airoha-voice/`, Asterisk and asterisk-chan-en75xx are installed, and the FXS DT nodes are okay. Otherwise it logs the reason once and does not start. `cortex.voice status` reports it in `service.state` / `service.firmware_missing`. Disabling stops Asterisk and unloads the FXS stack again.
+
+**Handover from the bench setup.** On start, g2425g-voice stops and disables the stock `asterisk` service and sets `asterisk.general.enabled=0` (committed), so nothing else holds the line or UDP 5060 and nothing comes back at boot. `/etc/asterisk/` is left as it is. It is used only with `config_source=raw`. `g2425g-fxs-test` is now a debug tool: it refuses to start while g2425g-voice runs (`/etc/init.d/g2425g-voice stop` first).
+
+Generated config (LAN only by default):
+- **en75xx.conf**: `[line0] device=/dev/en75xx-fxs0, context=line0-out, hardware_dtmf=no, hardware_tones=no, immediate=no, extension=s`. `immediate=yes` when `line0.hotline` is set.
+- **pjsip.conf**: one UDP transport bound to the LAN address:5060.
+  - With no SIP account: ACL deny all, permit the LAN subnet, and no outbound registration module.
+  - Softphone endpoint `softphone` (when `lan_softphone.enabled=1`): ulaw/alaw, media address the LAN IP, rfc4733.
+  - SIP accounts: their own transport bound to the WAN address, outbound registration, `qualify_frequency=30` to keep the NAT/conntrack entry open. Nothing is opened inbound on the WAN.
+- **extensions.conf**:
+  - Handset (`line0-out`): `600` echo, `601` 1004 Hz tone, `100` the softphone, anything else through the line's outgoing account.
+  - Softphone: `200` rings the handset, plus 600 and 601.
+  - Calls in on any account ring EN75XX/0.
+- **rtp.conf**: 10000-10200 with `strictrtp=yes`. **modules.conf**: autoload, noload for hep, phoneprov, http websocket, ARI/Stasis.
 
 chan_en75xx options that matter on this board:
-- `immediate=no` (default here): dial tone from Asterisk's indications, digits detected in software from the line audio (needs the §9.5 byte-order fix). A line with no digits within 16 s gets congestion and hangs up (`FIRST_DIGIT_TIMEOUT`). `immediate=yes` + `extension=s` gives a hot line that does not depend on DTMF detection.
-- `hardware_tones` only helps if `en75xx-slic-dxs` is loaded with `hardware_tones=1`. It is off by default, so dial/ring tones are software (Asterisk indications) through PCM.
+- `immediate=no` (default): dial tone comes from Asterisk's indications, and digits are detected in software from the line audio (this needs the §9.5 byte-order fix). A line with no digit within 16 s gets congestion and hangs up (`FIRST_DIGIT_TIMEOUT`); after a partial number it waits 8 s. A hot line (`hotline=600`, so `immediate=yes` + `extension=s`) does not depend on DTMF detection.
+- `hardware_tones=no`: dial/ring tones are software (Asterisk indications) through PCM.
 - `hardware_dtmf=no`: the bridge reports no digits out of band.
-- Asterisk runs as user `asterisk`. `/dev/en75xx-fxs0` is created root-only (0600); `/etc/init.d/en75xx-fxs-perms start` (or its hotplug hook) makes it root:asterisk 0660. Load the voice stack before starting Asterisk, or chan_en75xx stays "Not Running" until Asterisk restarts. That is why Asterisk is not a boot service here: `g2425g-fxs-test start` does both, in order.
-- Not in this build: `app_milliwatt`/`PlayTones` and `res_clioriginate` (`channel originate`). `en75xx ring <line> on|off` rings a line directly from the CLI.
+- Asterisk runs as user `asterisk`. `/dev/en75xx-fxs0` is created root-only; `en75xx-fxs-perms` makes it root:asterisk 0660. The stack must be loaded before Asterisk starts, which the run wrapper does.
+- `en75xx ring <line> on|off` rings a line directly from the CLI. chan_en75xx has no reload: the service reloads the module when en75xx.conf changes and the line is idle.
 
-Packages installed (from the local build, `apk add --allow-untrusted`): asterisk, asterisk-pjsip, -res-pjproject, -res-sorcery, -res-http-websocket, -res-rtp-asterisk, -bridge-simple, -codec-ulaw, -codec-alaw, asterisk-chan-en75xx, libpj*, plus the dependencies missing from the image: libcap, libedit, libncurses6, terminfo, libopenssl3, libatomic1, libsqlite3-0, libstdcpp6, libxml2-16. Overlay use: about 7 MB of 12.7 MB. A sysupgrade wipes them (only config is kept), so install again after each flash.
+Packages: Asterisk is **not in the image** (=m). Copy the apks from the same build to the box and run `fxs/tools/install-asterisk.sh /tmp/apks` there. The packages are asterisk, asterisk-pjsip, -res-pjproject, -res-sorcery, -res-http-websocket, -res-rtp-asterisk, -bridge-simple, -codec-ulaw, -codec-alaw, -app-playtones, asterisk-chan-en75xx and libpj*, plus the dependencies missing from the image: libcap, libedit, libncurses6, terminfo, libopenssl3, libatomic1, libsqlite3-0, libstdcpp6, libxml2-16. Together they take about 5.3 MB of apks and about 7 MB of the 12.5 MB overlay. A sysupgrade removes them (only config is kept), so install them again after each flash. g2425g-voice then starts by itself.
 
-Verified with the service started by hand (UCI enable left uncommitted): the only listening socket is `udp 192.168.1.254:5060` (asterisk); `res_pjsip_acl` running; AMI disabled, no HTTP/websocket listener, no outbound registration. Stopped again, `asterisk.general.enabled` = 0, no `/etc/rc.d` link.
-
-Re-verified on the 08:36 UTC image (FXS r5, g2425g-fxs r3): listener `udp 192.168.1.254:5060` only; a digest REGISTER from the LAN as `softphone` gets 401, then 200 OK.
+The old bench files (`fxs/asterisk-test/`: hand-made `/etc/asterisk/*.conf`, `softphone.password`, `g2425g-fxs-test`) remain for low-level debugging only.
 
 ### 9.7 How to test, and the owner's handset test
-Everything is by hand. After a reboot nothing FXS-related runs.
-
 ```
 ssh root@192.168.1.254
-g2425g-fxs-test start          # load DXS stack (voice), then Asterisk; ~15 s
-g2425g-fxs-test status         # line 0 on-hook/idle, Asterisk running
-g2425g-fxs-test stop           # Asterisk off, modules unloaded, UCI delta reverted
+/etc/init.d/g2425g-voice show       # service state, line, registrations (no secrets)
+asterisk -rx "en75xx show lines"    # line 0: Hook on, State idle, Context line0-out
+logread -e g2425g-voice
+```
+Turn it on (if it is off) and enable the LAN softphone:
+```
+uci set g2425g-voice.main.enabled=1
+uci set g2425g-voice.lan_softphone.enabled=1
+uci commit g2425g-voice              # procd starts it; the line is ready ~15 s later
+uci get g2425g-voice.lan_softphone.password   # generated on first enable, never logged
 ```
 
 Owner handset test (analog phone on the box's RJ11 phone port):
-1. If `g2425g-fxs-test status` says Asterisk is stopped, run `g2425g-fxs-test start`.
-2. Lift the handset: dial tone. Dial **600**: your own voice comes back (echo test).
-3. If no dial tone, or dialling does nothing: `g2425g-fxs-test start hotline`, then lift the handset. You hear about 3 s of ringback, then your voice is echoed back, with no digits needed.
-4. Softphone (any SIP app on the LAN): server `192.168.1.254`, UDP 5060, user `softphone`, password from `cat /etc/asterisk/softphone.password`. Dial **200**: the handset rings; answer it and talk. Dial **600** from the softphone to check the softphone alone. From the handset, **100** calls the softphone.
-5. Done: `g2425g-fxs-test stop`.
+1. `/etc/init.d/g2425g-voice show`. The service should say `"state":"running"` and line 0 should be idle. If it says `waiting-for-healthy-boot`, wait: after a reboot or flash the line comes up only once the boot has been marked healthy (about 1-2 min, or until the post-upgrade commit is done).
+2. Lift the handset: dial tone. Dial **600**: your own voice comes back (echo test). Dial **601**: a steady 1004 Hz tone.
+3. If there is no dial tone, or dialling does nothing, set a hot line: `uci set g2425g-voice.line0.hotline=600; uci commit g2425g-voice`. Lift the handset and you hear your voice echoed without dialling. Undo with `uci set g2425g-voice.line0.hotline=''; uci commit g2425g-voice`.
+4. Softphone (any SIP app on the LAN): server `192.168.1.254`, UDP 5060, user `softphone`, password from `uci get g2425g-voice.lan_softphone.password`. Dial **200**: the handset rings; answer it and talk. Dial **600** from the softphone to check the softphone alone. From the handset, **100** calls the softphone.
+5. Off again: `uci set g2425g-voice.main.enabled=0; uci commit g2425g-voice` (Asterisk stops, FXS modules unloaded).
 
-What to report back: dial tone yes/no; whether the echo sounds clean or garbled (garbled means byte order, §9.5); whether the handset rings on 200; and `dmesg | grep -i -e dxs -e en75xx | tail` plus `asterisk -rx "en75xx show lines"` if anything fails.
+What to report back: dial tone yes/no; whether the echo sounds clean or garbled (garbled means byte order, §9.5); whether the handset rings on 200. If anything fails, also send `dmesg | grep -i -e dxs -e en75xx | tail`, `/etc/init.d/g2425g-voice show` and `logread -e g2425g-voice`.
 
-Lower-level: `/etc/init.d/g2425g-fxs load MODE` (identify … voice) / `unload` / `info`; loop test: load by hand as in §9.5 with `test_loop=1`, then `en75xx-looptest /dev/en75xx-fxs0 4 1000`.
+Lower-level (with the service stopped: `/etc/init.d/g2425g-voice stop`): `/etc/init.d/g2425g-fxs load MODE` (identify … voice) / `unload` / `info`; the bench setup `g2425g-fxs-test start|stop|status` (fxs/asterisk-test/); loop test: load by hand as in §9.5 with `test_loop=1`, then `en75xx-looptest /dev/en75xx-fxs0 4 1000`.
 
 ### 9.8 Box resets during this session
 - ~08:01 UTC: intentional, the first trial sysupgrade (FXS DT image), committed fine.

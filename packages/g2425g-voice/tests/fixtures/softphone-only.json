@@ -1,0 +1,28 @@
+{
+	"_opts": {
+		"lan": {
+			"ip": "192.168.1.254",
+			"cidr": "192.168.1.0/24"
+		}
+	},
+	"main": {
+		"enabled": "1",
+		"region": "in"
+	},
+	"lines": {
+		"line0": {
+			"enabled": "1"
+		}
+	},
+	"softphone": {
+		"enabled": "1",
+		"password": "fake-soft-pw"
+	},
+	"accounts": {
+		"sip0": {
+			"enabled": "0",
+			"instance": "1",
+			"source": "tr069"
+		}
+	}
+}

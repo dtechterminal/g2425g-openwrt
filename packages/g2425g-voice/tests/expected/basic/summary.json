@@ -6,5 +6,6 @@
 		"line0"
 	],
 	"warnings": [
+		"no IPv4 address on interface wan: accounts register from the LAN address"
 	]
 }

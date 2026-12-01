@@ -1,12 +1,36 @@
 {
-	"main": { "enabled": "1", "region": "in" },
-	"lines": { "line0": { "enabled": "1", "callerid_name": "Home", "callerid_number": "1000" } },
+	"main": {
+		"enabled": "1",
+		"region": "in"
+	},
+	"lines": {
+		"line0": {
+			"enabled": "1",
+			"callerid_name": "Home",
+			"callerid_number": "1000"
+		}
+	},
 	"accounts": {
 		"sip0": {
-			"enabled": "1", "instance": "1", "source": "tr069",
-			"registrar": "sip.example.invalid", "user": "1000", "auth_user": "1000",
-			"password": "fake;pass\\word", "display_name": "Home Phone",
-			"codec": [ "alaw", "ulaw" ], "line": "line0"
+			"enabled": "1",
+			"instance": "1",
+			"source": "tr069",
+			"registrar": "sip.example.invalid",
+			"user": "1000",
+			"auth_user": "1000",
+			"password": "fake;pass\\word",
+			"display_name": "Home Phone",
+			"codec": [
+				"alaw",
+				"ulaw"
+			],
+			"line": "line0"
+		}
+	},
+	"_opts": {
+		"lan": {
+			"ip": "192.168.1.254",
+			"cidr": "192.168.1.0/24"
 		}
 	}
 }

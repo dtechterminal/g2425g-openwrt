@@ -10,6 +10,9 @@
 //   del_account{ id, commit? }
 //   set_voice  { enabled?, config_source?, region?, ..., commit? }
 //   set_line   { id?, <fields>?, commit? }
+//   set_service{ enabled, commit? }      g2425g-voice.main.enabled
+//   set_softphone { enabled?, username?, extension?, line_extension?,
+//                   regenerate_password?, commit? }
 //   inform     {}              ask the running CWMP client for an Inform
 //
 // Writes go through rpcd's own "uci" object with the caller's
@@ -34,6 +37,9 @@ const VCONF = 'g2425g-voice';
 const CCONF = 'g2425g-cwmp';
 const STATE = '/var/run/g2425g-cwmp';
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
+const VSTATE = '/var/run/g2425g-voice';
+const DXS_FW_DIR = '/lib/firmware/airoha-voice';
+const DXS_FW = [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
 const MODES = [ 'off', 'voice-only', 'full' ];
 const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
 	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
@@ -94,6 +100,22 @@ function registrations() {
 	return out;
 }
 
+/* "en75xx show lines": "<n>  /dev/en75xx-fxs<n>  <slic>  on|off  <state>  <context>" */
+function fxs_lines() {
+	let out = {};
+	let p = popen('/usr/sbin/asterisk -rx "en75xx show lines" 2>/dev/null');
+
+	for (let l in split(p?.read('all') ?? '', '\n')) {
+		let m = match(l, /^([0-9]+) +[^ ]+ +[^ ]+ +(on|off) +([a-z]+)/);
+
+		if (m) out[m[1]] = { hook: m[2] == 'off' ? 'off-hook' : 'on-hook', state: m[3] };
+	}
+
+	p?.close();
+
+	return out;
+}
+
 function pid_running(name) {
 	let p = popen(`pidof ${name} 2>/dev/null`);
 	let r = p ? trim(p.read('all') ?? '') : '';
@@ -139,6 +161,41 @@ function status() {
 		out.voice.rtp_end = m.rtp_end;
 	}
 
+	/* the procd service (/etc/init.d/g2425g-voice) */
+	let svc = ubus.call('service', 'list', { name: VCONF })?.[VCONF];
+	let st = read_json(`${VSTATE}/state.json`);
+	let rj = read_json(`${VSTATE}/render.json`);
+
+	out.service = {
+		installed: access('/etc/init.d/g2425g-voice') ? true : false,
+		enabled: out.voice.enabled ?? false,
+		running: svc?.instances?.asterisk?.running ? true : false,
+		state: st?.state ?? (out.voice.enabled ? 'unknown' : 'disabled'),
+		detail: st?.detail || null,
+		since: st?.time ?? null,
+		firmware_missing: filter(DXS_FW, (f) => !((stat(`${DXS_FW_DIR}/${f}`)?.size ?? 0) > 0)),
+		line_device: access('/dev/en75xx-fxs0') ? true : false,
+		lan_ip: rj?.lan_ip ?? null,
+		wan_ip: rj?.wan_ip ?? null,
+		warnings: rj?.warnings ?? []
+	};
+
+	/* LAN softphone: everything but the password */
+	let spc = c.get_all(VCONF, 'lan_softphone');
+	let sp = voice.validate_softphone(spc ?? {}).value;
+
+	out.softphone = {
+		configured: spc != null,
+		enabled: sp.enabled == '1',
+		username: sp.username,
+		password_set: (spc?.password ?? '') != '',
+		extension: sp.extension,
+		line_extension: sp.line_extension,
+		server: rj?.lan_ip ?? null,
+		port: +(out.voice.sip_port ?? 5060),
+		transport: 'udp'
+	};
+
 	out.voice.generated = access(`${ETCDIR}/pjsip.conf`) ? true : false;
 	out.voice.asterisk = {
 		installed: access('/usr/sbin/asterisk') ? true : false,
@@ -147,10 +204,10 @@ function status() {
 		uses_generated: false
 	};
 
-	if (c.load('asterisk')) {
+	/* asterisk.enabled: the stock asterisk service (conflicts with ours) */
+	if (c.load('asterisk'))
 		out.voice.asterisk.enabled = c.get('asterisk', 'general', 'enabled') == '1';
-		out.voice.asterisk.uses_generated = index(c.get('asterisk', 'general', 'options') ?? '', `-C ${ETCDIR}/asterisk.conf`) >= 0;
-	}
+	out.voice.asterisk.uses_generated = out.service.running && rj?.state == 'generated';
 
 	out.voice.asterisk.running = access('/var/run/asterisk/asterisk.ctl') && pid_running('asterisk') ? true : false;
 
@@ -159,11 +216,15 @@ function status() {
 	for (let name, a in sections(c, VCONF, 'account'))
 		push(out.accounts, account_out(name, a, reg));
 
+	let fxs = out.voice.asterisk.running ? fxs_lines() : {};
+
 	for (let name, l in sections(c, VCONF, 'line')) {
 		let o = voice.validate_line(l).value;
 
 		o.id = name;
 		o.device = `EN75XX/${substr(name, 4)}`;
+		o.hook = fxs[substr(name, 4)]?.hook ?? null;
+		o.state = fxs[substr(name, 4)]?.state ?? null;
 		push(out.lines, o);
 	}
 
@@ -487,6 +548,53 @@ function del_account(req) {
 	return run_calls(req, [ [ 'uci', 'delete', { config: VCONF, section: id } ], ...commit_calls(req, VCONF) ]);
 }
 
+function set_service(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+	if (type(a.enabled) != 'bool' && !(a.enabled in [ 0, 1, '0', '1' ]))
+		return err('enabled must be true or false', { enabled: 'invalid' });
+
+	let values = { enabled: to_str(type(a.enabled) == 'bool' ? a.enabled : (+a.enabled == 1)) };
+
+	return run_calls(req, [ ...section_calls(VCONF, 'main', 'voice', c.get(VCONF, 'main') != null, values), ...commit_calls(req, VCONF) ]);
+}
+
+function set_softphone(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+	let values = {};
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+
+	for (let k in [ 'enabled', 'username', 'extension', 'line_extension' ])
+		if (a[k] != null) values[k] = to_str(a[k]);
+
+	let cur = c.get_all(VCONF, 'lan_softphone') ?? {};
+	let v = voice.validate_softphone({ ...cur, ...values });
+	let errors = {};
+
+	for (let k, e in v.errors)
+		if (values[k] != null || k == 'line_extension') errors[k] = e;
+	if (length(errors))
+		return err('invalid softphone settings', errors);
+
+	for (let k, val in values)
+		values[k] = v.value[k];
+
+	/* the service generates a new one on the next start/reload */
+	if (a.regenerate_password && (cur.password ?? '') != '')
+		values.password = '';
+
+	if (!length(values))
+		return err('nothing to change');
+
+	return run_calls(req, [ ...section_calls(VCONF, 'lan_softphone', 'softphone', c.get(VCONF, 'lan_softphone') != null, values), ...commit_calls(req, VCONF) ]);
+}
+
 function set_voice(req) {
 	let c = cursor();
 	let a = req.args ?? {};
@@ -495,7 +603,7 @@ function set_voice(req) {
 	if (!c.load(VCONF))
 		return err('package g2425g-voice is not installed');
 
-	for (let k in [ 'enabled', 'config_source', 'region', 'sip_port', 'rtp_start', 'rtp_end' ])
+	for (let k in [ 'enabled', 'config_source', 'region', 'sip_port', 'rtp_start', 'rtp_end', 'bind', 'test_extensions', 'lan_interface', 'wan_interface' ])
 		if (a[k] != null) values[k] = to_str(a[k]);
 
 	let v = voice.validate_main({ ...(c.get_all(VCONF, 'main') ?? {}), ...values });
@@ -580,8 +688,19 @@ const methods = {
 	del_account: { args: { id: 'id', commit: false }, call: del_account },
 
 	set_voice: {
-		args: { enabled: false, config_source: 'generated', region: 'us', sip_port: 5060, rtp_start: 10000, rtp_end: 10200, commit: false },
+		args: { enabled: false, config_source: 'generated', region: 'us', sip_port: 5060, rtp_start: 10000, rtp_end: 10200,
+			bind: 'lan', test_extensions: false, lan_interface: 'lan', wan_interface: 'wan', commit: false },
 		call: set_voice
+	},
+
+	set_service: {
+		args: { enabled: false, commit: false },
+		call: set_service
+	},
+
+	set_softphone: {
+		args: { enabled: false, username: 'user', extension: '100', line_extension: '200', regenerate_password: false, commit: false },
+		call: set_softphone
 	},
 
 	set_line: {

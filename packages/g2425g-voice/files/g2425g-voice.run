@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# /usr/libexec/g2425g-voice/run [ASTERISK_CONF]: the procd instance of
+# /etc/init.d/g2425g-voice. Loads the FXS stack in order if the line
+# device is not there yet (/etc/init.d/g2425g-fxs load voice: lec, pcm with
+# rx_byteswap=1, voice, isi-spi, drv_tapi_dxs, slic-dxs), waits for
+# /dev/en75xx-fxs0, gives it to the asterisk group, then execs Asterisk in
+# the foreground (-C ASTERISK_CONF when given, else /etc/asterisk).
+
+STATE_DIR=/var/run/g2425g-voice
+DEV=/dev/en75xx-fxs0
+
+set_state() {
+	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" "$2" "$(date +%s)" > "$STATE_DIR/state.json.tmp" &&
+		mv "$STATE_DIR/state.json.tmp" "$STATE_DIR/state.json"
+}
+
+# Boot safety: a kernel crash in the FXS stack before bootcount has marked
+# the boot healthy counts as a failed boot (enough of them and the
+# bootloader falls back to stock). Load nothing until then:
+#  - /tmp/g2425g-boot-healthy (written by g2425g-bootcount), or the
+#    bootloader record says committed (w0 commit = 1) with boot_fail_num
+#    cleared (w4 = 0; the bootloader adds 1 on every boot), and
+#  - no /etc/g2425g-commit-pending (trial boot after a sysupgrade).
+#  - Without bootcount/bootflag (other images): 5 minutes of uptime.
+boot_healthy() {
+	local rec
+
+	[ -e /etc/g2425g-commit-pending ] && return 1
+	[ -e /tmp/g2425g-boot-healthy ] && return 0
+	if [ -x /usr/sbin/g2425g-bootflag ] && [ -x /etc/init.d/g2425g-bootcount ]; then
+		rec="$(/usr/sbin/g2425g-bootflag show 2>/dev/null)" || return 1
+		echo "$rec" | grep -qE "^  w0 commit +=  ?1 \(" &&
+			echo "$rec" | grep -qE "^  w4 boot_fail_num +=  ?0 \("
+		return
+	fi
+	[ "$(cut -d. -f1 /proc/uptime)" -ge 300 ]
+}
+
+mkdir -p "$STATE_DIR"
+
+if [ ! -c "$DEV" ] && ! boot_healthy; then
+	set_state waiting-for-healthy-boot "the FXS stack loads once bootcount has marked this boot healthy"
+	logger -t g2425g-voice "waiting for the boot to be marked healthy before loading the FXS stack"
+	while ! boot_healthy; do
+		sleep 10
+	done
+	logger -t g2425g-voice "boot is healthy"
+fi
+
+# Crash-loop guard: this marker (on flash) is set before loading and
+# removed after 60 s of running. If it is still there, the last load did not
+# survive (kernel crash/reset): do not try again until the service is
+# disabled and re-enabled, or "/etc/init.d/g2425g-voice retry".
+ATTEMPT=/etc/g2425g-voice/fxs-load-attempt
+
+if [ ! -c "$DEV" ] && [ -e "$ATTEMPT" ]; then
+	set_state fxs-crash-suspected "the last FXS load did not survive; check dmesg/pstore, then /etc/init.d/g2425g-voice retry"
+	logger -t g2425g-voice "the last FXS stack load did not survive (reset?): not loading again; /etc/init.d/g2425g-voice retry to try once more"
+	while :; do sleep 3600; done
+fi
+
+if [ ! -c "$DEV" ]; then
+	set_state starting "loading the FXS stack"
+	date > "$ATTEMPT"
+	sync
+	if ! /etc/init.d/g2425g-fxs load voice >/dev/null 2>&1; then
+		set_state fxs-failed "g2425g-fxs load voice failed (logread -e g2425g-fxs)"
+		logger -t g2425g-voice "loading the FXS stack failed; see logread -e g2425g-fxs and dmesg"
+		/etc/init.d/g2425g-fxs unload >/dev/null 2>&1
+		sleep 10
+		exit 1
+	fi
+	touch "$STATE_DIR/fxs-loaded"
+fi
+
+i=0
+while [ ! -c "$DEV" ] && [ $i -lt 30 ]; do
+	sleep 1
+	i=$((i + 1))
+done
+if [ ! -c "$DEV" ]; then
+	set_state fxs-failed "$DEV did not appear"
+	logger -t g2425g-voice "$DEV did not appear after loading the FXS stack"
+	sleep 10
+	exit 1
+fi
+
+if [ -x /etc/init.d/en75xx-fxs-perms ]; then
+	/etc/init.d/en75xx-fxs-perms start >/dev/null 2>&1
+else
+	chgrp asterisk "$DEV" && chmod 0660 "$DEV"
+fi
+
+for d in /var/log/asterisk /var/log/asterisk/cdr-csv /var/run/asterisk /var/spool/asterisk \
+	/var/lib/asterisk /var/lib/asterisk/astdb; do
+	[ -d "$d" ] && continue
+	mkdir -m 0750 -p "$d"
+	chown asterisk:asterisk "$d"
+done
+
+set_state running ""
+[ -e "$ATTEMPT" ] && ( sleep 60; rm -f "$ATTEMPT"; sync ) >/dev/null 2>&1 &
+logger -t g2425g-voice "line $DEV ready, starting Asterisk${1:+ (generated config)}"
+exec /usr/sbin/asterisk -f -U asterisk ${1:+-C "$1"}

@@ -5,11 +5,16 @@
 //
 // Renders the Asterisk configuration for the G-2425G phone port from
 // /etc/config/g2425g-voice into ETCDIR (tmpfs):
-//   pjsip.conf extensions.conf en75xx.conf rtp.conf (generated)
+//   pjsip.conf extensions.conf en75xx.conf rtp.conf modules.conf (generated)
 //   indications.conf asterisk.conf               (stock file, one line changed)
-//   every other /etc/asterisk/* entry             (symlink to the stock file)
-// Asterisk is pointed at ETCDIR with "-C ETCDIR/asterisk.conf" by
-// /etc/init.d/g2425g-voice. /etc/asterisk itself is never written.
+//   every other /etc/asterisk/*.conf              (symlink to the stock file)
+// /etc/init.d/g2425g-voice runs Asterisk with "-C ETCDIR/asterisk.conf".
+// /etc/asterisk itself is never written.
+//
+// SIP binds to the address of g2425g-voice.main.lan_interface (accounts:
+// main.wan_interface when it has one), read from netifd at each run.
+// Enabling lan_softphone without a password generates one (UCI, 0600);
+// it is never printed or logged.
 //
 // Generated files are 0600, owned by the asterisk user when it exists.
 // Prints one JSON object (state, accounts, changed files, warnings); it
@@ -20,15 +25,18 @@
 
 import * as fs from 'fs';
 import { cursor } from 'uci';
+import * as ubusmod from 'ubus';
 import * as voice from 'g2425g.voice';
 
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const STOCK = '/etc/asterisk';
-const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'indications.conf', 'asterisk.conf' ];
+const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'indications.conf', 'asterisk.conf' ];
+const CONF = 'g2425g-voice';
+const DELTA = '/var/run/g2425g-voice/uci-delta';
 
 function load() {
 	let c = cursor();
-	let cfg = { main: {}, lines: {}, accounts: {} };
+	let cfg = { main: {}, lines: {}, accounts: {}, softphone: null };
 
 	c.load('g2425g-voice');
 	c.foreach('g2425g-voice', null, function(s) {
@@ -44,6 +52,8 @@ function load() {
 			cfg.lines[s['.name']] = o;
 		else if (s['.type'] == 'account')
 			cfg.accounts[s['.name']] = o;
+		else if (s['.type'] == 'softphone' && s['.name'] == 'lan_softphone')
+			cfg.softphone = o;
 	});
 
 	return cfg;
@@ -58,6 +68,41 @@ function asterisk_ids() {
 	}
 
 	return null;
+}
+
+/* { ip, cidr } of a netifd interface, or null */
+function iface_addr(conn, name) {
+	let st = conn?.call(`network.interface.${name}`, 'status');
+	let a = st?.up ? st['ipv4-address']?.[0] : null;
+
+	if (!a?.address) return null;
+
+	let o = map(split(a.address, '.'), (x) => +x);
+	let bits = +a.mask;
+	let net = [];
+
+	for (let i = 0; i < 4; i++) {
+		let b = bits - i * 8;
+		let m = b >= 8 ? 255 : (b <= 0 ? 0 : (0xff << (8 - b)) & 0xff);
+
+		push(net, o[i] & m);
+	}
+
+	return { ip: a.address, cidr: `${join('.', net)}/${bits}` };
+}
+
+/* 20 characters from /dev/urandom, no look-alikes */
+function random_password() {
+	const A = 'abcdefghijkmnpqrstuvwxyzACDEFGHJKLMNPQRTUVWXYZ2346789';
+	let f = fs.open('/dev/urandom', 'r');
+	let b = f.read(20);
+	let s = '';
+
+	f.close();
+	for (let i = 0; i < length(b); i++)
+		s += substr(A, ord(b, i) % length(A), 1);
+
+	return s;
 }
 
 function rm_tree(dir) {
@@ -87,7 +132,7 @@ function write_secret(path, text, ids) {
 let check = (ARGV[0] == '--check');
 let cfg = load();
 let main = voice.validate_main(cfg.main);
-let out = { state: null, etcdir: ETCDIR, accounts: [], changed: [], warnings: [] };
+let out = { state: null, etcdir: ETCDIR, accounts: [], softphone: false, changed: [], warnings: [] };
 
 if (main.value.enabled != '1' || main.value.config_source == 'raw') {
 	out.state = (main.value.enabled != '1') ? 'disabled' : 'raw';
@@ -101,7 +146,30 @@ if (main.value.enabled != '1' || main.value.config_source == 'raw') {
 	exit(0);
 }
 
+/* first enable of the LAN softphone: generate its password */
+if (!check && cfg.softphone && voice.bool(cfg.softphone.enabled) && (cfg.softphone.password ?? '') == '') {
+	fs.mkdir('/var/run/g2425g-voice', 0700);
+	fs.mkdir(DELTA, 0700);
+
+	let c = cursor(null, DELTA);
+	let pw = random_password();
+
+	c.load(CONF);
+	c.set(CONF, 'lan_softphone', 'password', pw);
+	c.commit(CONF);
+	fs.chmod(`/etc/config/${CONF}`, 0600);
+	cfg.softphone.password = pw;
+	system([ 'logger', '-t', 'g2425g-voice', 'generated the LAN softphone password (uci get g2425g-voice.lan_softphone.password)' ]);
+}
+
+let conn = ubusmod.connect();
+let lan = iface_addr(conn, main.value.lan_interface);
+let wan = iface_addr(conn, main.value.wan_interface);
+
+conn?.disconnect();
+
 let r = voice.render(cfg, {
+	lan, wan,
 	stock_indications: fs.readfile(`${STOCK}/indications.conf`),
 	stock_asterisk: fs.readfile(`${STOCK}/asterisk.conf`),
 	etcdir: ETCDIR
@@ -109,6 +177,9 @@ let r = voice.render(cfg, {
 
 out.state = 'generated';
 out.accounts = r.accounts;
+out.softphone = r.softphone;
+out.lan_ip = lan?.ip;
+out.wan_ip = wan?.ip;
 out.warnings = r.warnings;
 
 if (check) {
@@ -143,6 +214,8 @@ for (let name, text in r.files) {
 
 /* every stock file we do not generate: symlink */
 let stock = fs.lsdir(STOCK) ?? [];
+
+stock = filter(stock, (n) => match(n, /\.conf$/));
 
 for (let n in stock) {
 	if (n in GENERATED || !(r.files[n] == null)) continue;

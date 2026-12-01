@@ -32,6 +32,7 @@ start_service() {
 					mkdir -p $save
 					if $bf commit-slot1 --write --save-dir $save >/tmp/bootcount.log 2>&1; then
 						rm -f /etc/g2425g-commit-pending
+						touch /tmp/g2425g-boot-healthy
 						logger -t bootcount "upgrade healthy, slot B committed again: $(tail -n 1 /tmp/bootcount.log)"
 						# the trial boot armed the test deadman; no longer needed
 						[ -f /tmp/deadman.pid ] && kill $(cat /tmp/deadman.pid) 2>/dev/null
@@ -39,6 +40,9 @@ start_service() {
 						logger -t bootcount "committing slot B FAILED, see /tmp/bootcount.log; next boot is stock"
 					fi
 				elif $bf clear-fail-count --write >/tmp/bootcount.log 2>&1; then
+					# services that must not risk the boot wait for this
+					# (g2425g-voice loads the FXS kernel stack after it)
+					[ -e /etc/g2425g-commit-pending ] || touch /tmp/g2425g-boot-healthy
 					logger -t bootcount "boot marked healthy: $(tail -n 1 /tmp/bootcount.log)"
 				else
 					logger -t bootcount "clearing boot_fail_num FAILED, see /tmp/bootcount.log"

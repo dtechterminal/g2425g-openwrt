@@ -27,7 +27,7 @@ for (let f in sort(fs.lsdir(`${dir}/fixtures`))) {
 
 	let name = m[1];
 	let cfg = json(fs.readfile(`${dir}/fixtures/${f}`));
-	let r = voice.render(cfg, stock);
+	let r = voice.render(cfg, { ...stock, ...(cfg._opts ?? {}) });
 	let out = { ...r.files, 'summary.json': sprintf('%.J\n', { accounts: r.accounts, lines: r.lines, warnings: r.warnings }) };
 	let edir = `${dir}/expected/${name}`;
 
@@ -55,6 +55,51 @@ ok(length(inv.accounts) == 1 && inv.accounts[0] == 'sip3', 'only the valid enabl
 let b = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), stock).files['pjsip.conf'];
 ok(index(b, 'password=fake\\;pass\\word\n') >= 0, 'password escaping');
 ok(index(voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), stock).files['extensions.conf'], 'fake') < 0, 'password in dialplan');
+
+/* FXS line, binding, softphone (fixtures with _opts) */
+function fx(name) {
+	let cfg = json(fs.readfile(`${dir}/fixtures/${name}.json`));
+
+	return voice.render(cfg, { ...stock, ...(cfg._opts ?? {}) });
+}
+
+let sp = fx('softphone-only');
+ok(index(sp.files['en75xx.conf'], 'device=/dev/en75xx-fxs0\ncontext=line0-out\n') >= 0, 'en75xx: device and context');
+ok(index(sp.files['en75xx.conf'], 'hardware_tones=no\n') >= 0 && index(sp.files['en75xx.conf'], 'immediate=no\nextension=s\n') >= 0, 'en75xx: proven options');
+ok(index(sp.files['pjsip.conf'], '[transport-lan]\ntype=transport\nprotocol=udp\nbind=192.168.1.254:5060\n') >= 0, 'softphone-only: SIP bound to the LAN address');
+ok(index(sp.files['pjsip.conf'], 'permit=192.168.1.0/24') >= 0, 'softphone-only: LAN ACL');
+ok(index(sp.files['pjsip.conf'], 'type=registration') < 0, 'softphone-only: no registration');
+let ac = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), { ...stock, etcdir: "/var/etc/g2425g-voice/asterisk" }).files["asterisk.conf"];
+ok(match(ac, /^\[directories\]\n/) && !match(ac, /\(!\)/), "asterisk.conf: [directories] is a real section, not a template");
+ok(index(ac, "astetcdir => /var/etc/g2425g-voice/asterisk\n") >= 0 && index(ac, "astetcdir => /etc/asterisk") < 0, "asterisk.conf: astetcdir points at the generated dir");
+ok(index(sp.files['modules.conf'], 'noload=res_pjsip_outbound_registration.so') >= 0, 'softphone-only: outbound registration not loaded');
+ok(index(sp.files['extensions.conf'], 'exten => 200,1,Dial(EN75XX/0,30)') >= 0, 'softphone dials 200 to ring the handset');
+ok(index(sp.files['extensions.conf'], 'exten => 100,1,Dial(PJSIP/softphone,30)') >= 0, 'handset dials 100 to ring the softphone');
+ok(index(sp.files['extensions.conf'], 'exten => 600,1') >= 0 && index(sp.files['extensions.conf'], 'PlayTones(1004)') >= 0, 'echo and tone test extensions');
+ok(index(sp.files['extensions.conf'], 'fake-soft-pw') < 0 && index(sp.files['en75xx.conf'], 'fake') < 0, 'softphone password only in pjsip.conf');
+ok(sp.softphone == true, 'softphone rendered');
+
+let adv = fx('advanced');
+ok(index(adv.files['pjsip.conf'], 'bind=198.51.100.2:5060') < 0 && index(adv.files['pjsip.conf'], '[transport-wan-tcp]\ntype=transport\nprotocol=tcp\nbind=198.51.100.2:5070\n') >= 0, 'accounts bind to the WAN address');
+ok(index(adv.files['pjsip.conf'], 'media_address=198.51.100.2\nbind_rtp_to_media_address=yes') >= 0, 'account RTP on the WAN address');
+ok(index(adv.files['pjsip.conf'], 'type=acl') < 0, 'no LAN ACL when accounts exist');
+ok(index(adv.files['pjsip.conf'], 'bind=0.0.0.0') < 0, 'nothing binds to 0.0.0.0 with bind=lan');
+ok(index(adv.files['extensions.conf'], 'exten => 201,1,Dial(EN75XX/0,30)') >= 0 && index(adv.files['extensions.conf'], 'exten => 101,1,Dial(PJSIP/softphone,30)') >= 0, 'softphone extensions configurable');
+
+let bas = fx('basic');
+ok(index(bas.files['pjsip.conf'], 'transport-wan') < 0 && length(filter(bas.warnings, (w) => match(w, /no IPv4 address on interface wan/))) == 1, 'no WAN: accounts on the LAN transport, with a warning');
+ok(index(bas.files['extensions.conf'], '[from-sip0]\nexten => _[0-9a-zA-Z*#+].,1,Dial(EN75XX/0,60)') >= 0, 'inbound rings EN75XX/0');
+
+let anyr = fx('bind-any');
+ok(index(anyr.files['pjsip.conf'], 'bind=0.0.0.0:5060') >= 0 && index(anyr.files['pjsip.conf'], 'media_address') < 0, 'bind=any');
+ok(index(anyr.files['extensions.conf'], 'exten => 600,') < 0, 'test extensions can be turned off');
+ok(index(anyr.files['en75xx.conf'], 'immediate=yes\n') >= 0 && index(anyr.files['extensions.conf'], 'exten => s,1,NoOp(hotline)\n same => n,Goto(600,1)') >= 0, 'hot line');
+
+let nolan = voice.render({ main: { enabled: '1' }, lines: { line0: { enabled: '1' } } }, stock);
+ok(index(nolan.files['pjsip.conf'], 'bind=127.0.0.1:5060') >= 0, 'no LAN address: loopback only');
+
+ok(length(voice.validate_softphone({ extension: '600' }).errors) == 1, 'softphone extension cannot be 600');
+ok(length(voice.validate_softphone({ extension: '100', line_extension: '100' }).errors) == 1, 'softphone extensions must differ');
 
 /* field checks */
 const cases = [
