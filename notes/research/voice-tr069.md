@@ -472,6 +472,7 @@ to the box's LAN address, through the `lan_source` rule. Results
 | | LAN softphone (`tests/sip_probe.py`): REGISTER 401 → 200 (wrong password 401 → 401); INVITE 200 → 100, 180 (handset rings), CANCEL → 487; 600 → 200 (echo), BYE 200; 601 → 200 (PlayTones), BYE 200 |
 | | `set_service {enabled:false, commit:true}` → Asterisk stopped, FXS stack unloaded; with the init script disabled and the service unregistered, `set_service {enabled:true, commit:true}` enables and starts it (line up in 2 s) |
 | | `cortex.voice status`: `service {state: running, firmware_missing: [], line_device: true, lan_ip}`, `softphone {password_set: true, …}`, `lines[0] {hook: on-hook, state: idle}`, account `registration {state: unregistered}` |
+| sysupgrade (2026-12-01 13:11 UTC, image r38665+16 with Asterisk built in via configs/local.diffconfig, config kept, `main.enabled=1`) | logread: 13:12:26 `g2425g-voice: waiting for the boot to be marked healthy` → 13:14:04 `bootcount: upgrade healthy, slot B committed again` → 13:14:11 `boot is healthy`, FXS stack loaded (stage voice passed) → 13:14:12 Asterisk started. w0 commit 1, w4 0; no Call Trace/Oops/BUG/soft lockup; softphone REGISTER 200, 200 → 180/487, 600 and 601 → 200; overlay 7.7 MB free of 8.3 (rootfs 11.8 MB) |
 | full mode: Download firmware | 9001 (`allow_firmware_download=0`) |
 | full mode: SPV `PeriodicInformInterval=7200` | accepted, client config re-rendered and reloaded, one session only (patch 007 removed a stray Inform without EventCode) |
 | full mode: SPV on an unmodelled object | 9003 with 9005 |
