@@ -136,3 +136,16 @@ SSIDs, hostnames, client device names, and ISP or speed-test server names. What 
 - the only email is the author's own, in patch headers;
 - "Ookla"/"speedtest.net" appear as protocol names only. No server sponsor is named anywhere, including
   the new speed-test rows.
+
+## 6. Box state after the batch (read-only check, 2026-12-01 17:35 UTC)
+
+Running image unchanged (r38665+16), up 64 min (the last boot, about 16:31 UTC, most likely the power cycle that ended
+the 21:05-22:00 IST outage after the Wi-Fi HW NAT swap; not attributed from pstore. Nothing has rebooted it since). No test modules loaded (`cortex_speedtest`,
+`csumbench`, `pmu_probe`, `sch_ets` all absent; nothing extra in `/lib/modules` or `/etc/modules.d`),
+econet_eth on default parameters (`en75_ppe=N`, `rx_ppe_hash=N`). `tc`: `mq`/`fq_codel` on eth0,
+`noqueue` elsewhere, no filters. `nft`: only `inet fw4`, no flowtable. br-lan: snooping 0, querier 0,
+IGMP v2, MLD v1; no bridge-port flags changed. uci: `flow_offloading`, `igmp_snooping` and
+`cortex-speedtest.engine.mode` unset, speed-test schedule `0`, root crontab empty. No iperf3, soak, extra
+uhttpd or guard `sleep`; `/tmp` holds no test files. The speed-test files are back at the r38665+16 md5s and
+the history has 5 lines. `ubus call cortex.voice status`: service running, line0 (EN75XX/0) idle on-hook;
+dmesg has no WARNING, BUG, Oops, lockup or stall.
