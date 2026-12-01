@@ -28,6 +28,7 @@ its own if OpenWrt keeps failing to boot.
 | LEDs | mapped in the device tree; the Wi-Fi LEDs aren't yet checked by eye |
 | GPON / fibre WAN | ❌ research only, see [notes/research/gpon.md](notes/research/gpon.md) |
 | FXS phone port (PEF32001) | 🧪 packaged, disabled by default, never run, see [notes/research/fxs.md](notes/research/fxs.md) |
+| SIP account from the ISP over TR-069 | 🧪 packaged, **off by default**, tested against a local ACS simulator only, see [notes/research/voice-tr069.md](notes/research/voice-tr069.md) |
 | USB | not tested |
 
 There is no Wi-Fi 6: neither radio supports 802.11ax.
@@ -37,7 +38,7 @@ There is no Wi-Fi 6: neither radio supports 802.11ax.
 | Path | What |
 |---|---|
 | `openwrt-patches/` | The OpenWrt tree changes (`git format-patch`), plus build instructions in its README |
-| `packages/` | Extra OpenWrt packages: `luci-theme-cortex`, `luci-app-cortex` (UniFi-style UI), the FXS stack |
+| `packages/` | Extra OpenWrt packages: `luci-theme-cortex`, `luci-app-cortex` (UniFi-style UI), the FXS stack, the voice config and TR-069 client (`g2425g-voice`, `g2425g-cwmp`, `easycwmp`) |
 | `configs/` | Build config (`g2425g-test.diffconfig`, pinned `feeds.conf`) and the files overlay (first-boot defaults, early SSH, boot-count/commit logic, the slot backend for the web UI) |
 | `tools/flash/` | `slotcompose`, `slotwrite`, `bootflag`, `kernelwrite`: small static C tools that build and write slot B and the boot flag, with a host test suite |
 | `tools/compose-slot.py` | The PC-side twin of `slotcompose`: slot-B image = OpenWrt factory image + the bootram trailer from *your* slot A |
@@ -309,6 +310,34 @@ backup/mtd2.bin slotb.bin`, which gives the same bytes as `slotcompose`, and upl
 `slotb.bin`.
 
 
+
+## Phone line: SIP account and TR-069
+
+The SIP account for the phone port lives in `/etc/config/g2425g-voice`;
+`/etc/init.d/g2425g-voice` turns it into Asterisk's config in tmpfs (it never
+touches `/etc/asterisk`). Many ISPs only hand the SIP password to their ACS,
+so `g2425g-cwmp` (EasyCwmp with a G-2425G data model) can fetch it over TR-069.
+It has three modes in `g2425g-cwmp.main.mode`:
+
+- `off` (default): nothing runs, nothing listens, no firewall rule.
+- `voice-only`: the ACS may read the device info and read and write only the
+  voice service. Firmware download, reboot, factory reset and every other
+  write are refused and logged.
+- `full`: standard TR-069, but firmware download is still refused unless
+  `main.allow_firmware_download=1` (an ISP image would not boot from slot B).
+
+```
+uci set g2425g-cwmp.acs.url='https://acs.isp.example/...'   # plus acs.username/password if needed
+uci set g2425g-cwmp.main.mode='voice-only'
+uci set g2425g-voice.main.enabled='1'
+uci commit && /etc/init.d/g2425g-cwmp restart
+```
+
+To turn it off, set `mode` back to `off` and restart; `/etc/init.d/g2425g-cwmp show`
+confirms that nothing listens on 7547. For a SIP account you enter yourself, leave
+TR-069 off. The parameter mapping (InternetGatewayDevice and Device roots), the policy
+table, the web UI API and the test procedure are in
+[notes/research/voice-tr069.md](notes/research/voice-tr069.md).
 
 ## Recovery
 
