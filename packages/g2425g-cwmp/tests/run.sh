@@ -14,6 +14,12 @@ if grep -noE '\{[0-9]*,?[0-9]+\}' "$here"/../files/*.uc "$root"/packages/g2425g-
 fi
 mods=$(mktemp -d)
 trap 'rm -rf "$mods"' EXIT
+# ucode regex has no \s, \d or \w inside [...]: "[^\s]" means "not s"
+# (an https URL check once rejected every URL with an "s" in it)
+if grep -nE '\[[^]]*\\[sdwSDW]' "$here"/../files/*.uc; then
+	echo "ucode regex: use explicit classes ([ \\t\\r\\n], [0-9]) inside [...]" >&2
+	exit 1
+fi
 mkdir -p "$mods/g2425g"
 ln -s "$root/packages/g2425g-voice/files/voice.uc" "$mods/g2425g/voice.uc"
 ln -s "$here/../files/cwmp.uc" "$mods/g2425g/cwmp.uc"

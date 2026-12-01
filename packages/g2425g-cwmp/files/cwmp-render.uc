@@ -72,7 +72,7 @@ if (g('acs', 'discovery', 'manual') == 'dhcp') {
 	if (d != '') url = d;
 }
 
-if (!match(url, /^https?:\/\/[^\s"<>]+$/)) {
+if (!match(url, /^https?:\/\/[^ \t\r\n"<>]+$/)) {
 	summary.reason = 'no ACS URL (set g2425g-cwmp.acs.url or use DHCP discovery)';
 	print(summary, '\n');
 	exit(0);

@@ -401,7 +401,7 @@ function mgmt_params(R, sys) {
 		s.set_cwmp(sec, opt, r);
 		return null;
 	};
-	let url_ok = (v) => (length(v) <= 500 && match(v, /^https?:\/\/[^\s"<>]+$/)) ? v : null;
+	let url_ok = (v) => (length(v) <= 500 && match(v, /^https?:\/\/[^ \t\r\n"<>]+$/)) ? v : null;
 	let txt_ok = (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? v : null;
 	let P = `${R}ManagementServer.`;
 	let o = {};

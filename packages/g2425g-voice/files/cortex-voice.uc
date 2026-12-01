@@ -307,8 +307,8 @@ function set_mode(req) {
 }
 
 const ACS_FIELDS = {
-	url: (v) => (v == '' || (length(v) <= 500 && match(v, /^https?:\/\/[^\s"<>]+$/))) ? null : 'must be an http:// or https:// URL',
-	username: (v) => (length(v) <= 256 && !match(v, /[\s"<>]/)) ? null : 'invalid',
+	url: (v) => (v == '' || (length(v) <= 500 && match(v, /^https?:\/\/[^ \t\r\n"<>]+$/))) ? null : 'must be an http:// or https:// URL',
+	username: (v) => (length(v) <= 256 && !match(v, /[ \t\r\n"<>]/)) ? null : 'invalid',
 	password: (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII, up to 256 characters',
 	periodic_enable: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
 	periodic_interval: (v) => (match(v, /^[0-9]+$/) && +v >= 60 && +v <= 604800) ? null : 'must be 60-604800 seconds',
