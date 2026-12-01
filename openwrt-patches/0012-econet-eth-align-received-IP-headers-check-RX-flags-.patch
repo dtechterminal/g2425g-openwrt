@@ -1,0 +1,193 @@
+From 90aeffab1afa0624a7e4240fbfa143033d08e1e7 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 16:50:10 +0530
+Subject: [PATCH 12/12] econet-eth: align received IP headers, check RX flags,
+ drop the PPE hash
+
+The QDMA wrote received frames at offset 0 with no headroom, so the IP
+header behind the Ethernet header and the MTK tag was 2-byte aligned and
+every header load trapped into the MIPS unaligned-access emulator
+(~400k traps/s at 94 Mbit/s on the G-2425G). Reserve NET_SKB_PAD and set
+the QDMA RX 2-byte offset as the stock driver does.
+
+Only trust the RX descriptor's checksum flags, and stop using the
+(constant, PPE off) ppe_entry as the skb hash, which put every flow on
+the same RPS CPU.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...101-qdma-rx-ip-align-csum-flags-hash.patch | 162 ++++++++++++++++++
+ 1 file changed, 162 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch
+
+diff --git a/package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch b/package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch
+new file mode 100644
+index 0000000000..f46f7838ed
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch
+@@ -0,0 +1,162 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: align received IP headers, check RX flags, drop the PPE hash
++
++RX buffers had no headroom and the QDMA wrote the frame at offset 0, so
++the IP header behind the 14-byte Ethernet header and the 4-byte MTK tag
++was only 2-byte aligned. On MIPS every 32-bit header load then traps
++into the unaligned-access emulator: on EN7528 (Nokia G-2425G) that was
++~400k traps/s, about 50 per packet, at 94 Mbit/s of TCP, and one CPU
++sat at 100% softirq. Reserve NET_SKB_PAD of headroom and set the QDMA
++RX_2B_OFFSET bit, as the stock EcoNet driver does (stock QDMA_CFG
++0x94180075 has bit 31 set).
++
++Mark a frame CHECKSUM_UNNECESSARY only when the descriptor says IPv4
++(not a fragment) or IPv6 and no L4 checksum failure; otherwise leave
++it to the stack. With the PPE off the EN7528 leaves those parser flags
++at zero (RX msg word 1 reads 0x000f8000: sport 1, CPU reason only), so
++for now every frame is checksummed in software; at 94 Mbit/s that cost
++was within the measurement noise. rx_csum_mode=0 restores the old
++"trust everything" behaviour. rx_desc_dump=N logs the next N RX
++descriptors, which is how the flag layout was checked.
++
++The descriptor's ppe_entry is a constant while the PPE is off, so using
++it as the skb hash put every flow on the same RPS CPU. Leave the hash to
++the stack unless rx_ppe_hash=1.
++
++---
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -16,6 +16,48 @@
++ #include "qdma_regs.h"
++ #include "econet_eth.h"
++ 
+++/* RX buffer layout. NET_SKB_PAD of headroom lets the stack push headers
+++ * (bridge, VLAN, tunnels) without reallocating the skb, and the QDMA writes
+++ * the frame 2 bytes into the buffer (QDMA_CFG RX_2B_OFFSET, which the stock
+++ * EcoNet driver also sets). That puts the IP header after the 14-byte
+++ * Ethernet header (plus the 4-byte MTK special tag, which DSA strips by
+++ * moving the MAC addresses) on a 4-byte boundary. Without the offset every
+++ * 32-bit load from the IP/TCP headers traps into the MIPS unaligned-access
+++ * emulator: about 50 traps per received packet on EN7528, enough to
+++ * saturate a CPU at 100 Mbit/s.
+++ */
+++#define EN75_RX_HEADROOM	NET_SKB_PAD
+++#define EN75_RX_HW_OFFSET	2
+++
+++/* 1: trust the RX descriptor's parser flags (IPv4/IPv6, not an IPv4
+++ * fragment, no L4 checksum failure) before telling the stack that the
+++ * checksum was verified. 0: the old behaviour, every frame is marked
+++ * CHECKSUM_UNNECESSARY.
+++ */
+++static unsigned int rx_csum_mode = 1;
+++module_param(rx_csum_mode, uint, 0644);
+++MODULE_PARM_DESC(rx_csum_mode, "RX checksum: 1 = use descriptor flags (default), 0 = mark every frame verified");
+++
+++/* The descriptor's ppe_entry is a FOE hash only while the PPE runs. With the
+++ * PPE off it is a constant, and using it as the skb hash sends every flow to
+++ * the same RPS CPU. Off by default; the stack computes a flow hash instead.
+++ */
+++static bool rx_ppe_hash;
+++module_param(rx_ppe_hash, bool, 0644);
+++MODULE_PARM_DESC(rx_ppe_hash, "Use the PPE entry as the RX skb hash (only meaningful with the PPE on)");
+++
+++/* Diagnostic: print the raw RX descriptor message words of the next N frames. */
+++static int rx_desc_dump;
+++module_param(rx_desc_dump, int, 0644);
+++MODULE_PARM_DESC(rx_desc_dump, "Log the RX descriptor message words of the next N frames (diagnostic)");
+++
+++static unsigned long rx_csum_hw;
+++module_param(rx_csum_hw, ulong, 0444);
+++MODULE_PARM_DESC(rx_csum_hw, "RX frames marked checksum-verified (diagnostic)");
+++static unsigned long rx_csum_sw;
+++module_param(rx_csum_sw, ulong, 0444);
+++MODULE_PARM_DESC(rx_csum_sw, "RX frames left for software checksum (diagnostic)");
+++
++ /* The non-dma part of RX packet descriptor */
++ struct en75_q_rx_ent {
++ 	void				*buf;
++@@ -134,8 +176,10 @@
++ 
++ 		WARN_ON_ONCE(e->dma_addr);
++ 		e->buf = page_address(page) + offset;
++-		e->dma_addr = page_pool_get_dma_addr(page) + offset;
++-		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size);
+++		e->dma_addr = page_pool_get_dma_addr(page) + offset +
+++			      EN75_RX_HEADROOM;
+++		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size) -
+++			     EN75_RX_HEADROOM - EN75_RX_HW_OFFSET;
++ 
++ 		WRITE_ONCE(pdesc->info, ((struct desc_info) {
++ 			.word = FIELD_PREP(DESC_INFO_PKT_LEN_MASK, e->dma_len)
++@@ -174,7 +218,7 @@
++ 	memcpy(&desc, &q->desc[cpu_i], sizeof(desc));
++ 
++ 	dma_sync_single_for_cpu(q->qdma->dev, e->dma_addr,
++-				SKB_WITH_OVERHEAD(q->buf_size), dir);
+++				EN75_RX_HW_OFFSET + e->dma_len, dir);
++ 	
++ 	/* Not needed but a couple of WARN_ON_ONCE() check this later */
++ 	e->dma_addr = 0;
++@@ -183,7 +227,7 @@
++ 	WRITE_ONCE(q->desc[cpu_i].pkt_addr, 0);
++ 
++ 	len = get_desc_info_pkt_len(&desc.info);
++-	if (!len || len > SKB_WITH_OVERHEAD(q->buf_size))
+++	if (!len || len > e->dma_len)
++ 		goto return_page;
++ 
++ 	if (WARN_ON_ONCE(is_desc_info_nls(&desc.info)))
++@@ -193,13 +237,31 @@
++ 	if (!skb)
++ 		goto return_page;
++ 
+++	if (unlikely(rx_desc_dump > 0)) {
+++		rx_desc_dump--;
+++		pr_info("econet-eth rx: len=%d msg %08x %08x %08x %08x data %*ph\n",
+++			len, desc.msg.raw[0], desc.msg.raw[1], desc.msg.raw[2],
+++			desc.msg.raw[3], 40, (u8 *)e->buf + EN75_RX_HEADROOM);
+++	}
+++
+++	skb_reserve(skb, EN75_RX_HEADROOM + EN75_RX_HW_OFFSET);
++ 	__skb_put(skb, len);
++ 	skb_mark_for_recycle(skb);
++-	skb->ip_summed = CHECKSUM_UNNECESSARY;
++ 
++-	hash = get_erx_ppe_entry(&desc.msg.erx);
++-	skb_set_hash(skb, jhash_1word(hash, 0),
++-		     PKT_HASH_TYPE_L4);
+++	if (!rx_csum_mode ||
+++	    ((is_erx_ip6(&desc.msg.erx) ||
+++	      (is_erx_ip4(&desc.msg.erx) && !is_erx_ip4f(&desc.msg.erx))) &&
+++	     !is_erx_l4f(&desc.msg.erx))) {
+++		skb->ip_summed = CHECKSUM_UNNECESSARY;
+++		rx_csum_hw++;
+++	} else {
+++		rx_csum_sw++;
+++	}
+++
+++	if (rx_ppe_hash) {
+++		hash = get_erx_ppe_entry(&desc.msg.erx);
+++		skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
+++	}
++ 
++ 	/* TODO: When we begin supporting the PPE, we will handle
++ 	 *       PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED here. */
++@@ -923,6 +985,7 @@
++ 	}
++ 
++ 	qcfg = (struct qregs_qcfg) { 0 };
+++	set_qregs_qcfg_rx_2b_offset(&qcfg, true);
++ 	set_qregs_qcfg_msg_word_swap(&qcfg, true);
++ 	set_qregs_qcfg_dscp_byte_swap(&qcfg, qdma->soc->dscp_byte_swap);
++ 	set_qregs_qcfg_payload_byte_sw(&qcfg, true);
++@@ -1001,7 +1064,8 @@
++ 		if (WARN_ON_ONCE(!e->dma_addr))
++ 			continue;
++ 
++-		dma_sync_single_for_cpu(q->qdma->dev, e->dma_addr, e->dma_len,
+++		dma_sync_single_for_cpu(q->qdma->dev, e->dma_addr,
+++					EN75_RX_HW_OFFSET + e->dma_len,
++ 					page_pool_get_dma_dir(q->page_pool));
++ 		page_pool_put_full_page(q->page_pool, page, false);
++ 	}
+-- 
+2.56.1
+
