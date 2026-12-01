@@ -559,3 +559,27 @@ No PLOAM password, serial or BOSA value is read by any of these modules.
 - `halted` and `halt_reason`.
 
 It only reads sysfs/debugfs files and never returns per-unit identity. The ACL is `cortex-gpon` (read: `cortex.gpon status`).
+
+### 12.8 Stage 1 with the PON pads and the stock optics control write (owner OK, 2026-12-01)
+
+The owner allowed switching pads 17-20 to the PON function, GPIO18 included, and stock's volatile optics runtime writes.
+Tried in this order, with the laser still held off by GPIO21:
+1. **PHY with `pon_pinmux=1`:** chip-SCU 0x15c bit 21 is set and pins 17-20 belong to `pon-phy`. The PHY still reports
+   LOS (XPON_STA 0x5e0 bit 0 = 1). PHYSTA1 stays in state 3 ("waiting for fibre").
+2. **RX_SD polarity:** XPON_SETTING 0x138 changed from 0x14f to 0x10f, then restored. LOS just follows the polarity bit
+   (0x5e0 goes to 0), but PHYSTA1 never leaves state 3: no CDR lock and no frame sync. So the RX_SD pad is static, and
+   with stock's polarity it means "no signal".
+3. **UX3320 0x6E:** stock `ux3320_chip_init()` writes 0x02, 0x42, 0x02, its only write to the volatile status/control
+   byte. Everything else stock writes is already on the chip (12.3), apart from the runtime-rewritten modulation LUT
+   (TX only). The driver now has one opt-in write, `rx_ctrl` = 0x42 (stock value, soft TX disable kept on). After it,
+   0x6E reads 0xC0: bit 1 is read-only, and nothing changed. The RX power ADC (0x68/0x69) is still exactly 0.
+
+**Verdict: no light on the fibre.**
+- The RX power ADC is 0.
+- RX_SD is inactive.
+- The PHY gets no CDR lock with either polarity.
+- The UX3320 RX_LOS bit (0x6E bit 1) reads 0 throughout, so it does not indicate signal on this part. The earlier
+  "LOS = 0 on stock" reading was probably this bit and is not evidence of a live fibre.
+
+Stage 2 (TX) was therefore not started. Leftovers until the next reboot: the pad mux bit and the soft TX disable bit.
+Next: check the fibre/connector and that the OLT port is live, then repeat 12.8 steps 1-3.

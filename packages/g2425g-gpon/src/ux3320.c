@@ -45,6 +45,8 @@
 #define UX3320_SOFT_TX_DISABLE		BIT(6)
 #define UX3320_TX_DISABLE		BIT(7)
 #define UX3320_CHIP_ID			0xf5
+/* stock ux3320_chip_init() writes 0x6e = 0x02, 0x42, 0x02 */
+#define UX3320_RX_CTRL_STOCK		0x42
 #define UX3320_CHIP_ID_SIZE		8
 #define UX3320_ID_BANK			3
 
@@ -71,7 +73,14 @@ static int ux3320_write(struct ux3320 *priv, u8 reg, u8 val)
 	u8 buf[] = { reg, val };
 	int ret;
 
-	if (WARN_ON_ONCE(reg != UX3320_PAGE_SELECT))
+	/*
+	 * Bank select, plus one stock runtime value for the volatile
+	 * status/control byte: 0x42 = bit 1 (set by stock init) with the soft
+	 * TX disable (bit 6) kept on. Nothing else, ever: no calibration, no
+	 * LUT, no NVM.
+	 */
+	if (WARN_ON_ONCE(reg != UX3320_PAGE_SELECT &&
+			 !(reg == UX3320_STATUS && val == UX3320_RX_CTRL_STOCK)))
 		return -EPERM;
 
 	ret = i2c_master_send(priv->client, buf, sizeof(buf));
@@ -279,7 +288,32 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(status);
 
+/* echo 1 > rx_ctrl: write 0x42 to 0x6e (stock runtime value, soft TX disable on) */
+static ssize_t rx_ctrl_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct ux3320 *priv = i2c_get_clientdata(to_i2c_client(dev));
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+	if (!on)
+		return -EINVAL;
+	mutex_lock(&priv->lock);
+	ret = ux3320_write(priv, UX3320_STATUS, UX3320_RX_CTRL_STOCK);
+	mutex_unlock(&priv->lock);
+	if (ret)
+		return ret;
+	dev_info(dev, "A2 0x6e <- %#x (stock runtime value, soft TX disable kept)\n",
+		 UX3320_RX_CTRL_STOCK);
+	return count;
+}
+static DEVICE_ATTR_WO(rx_ctrl);
+
 static struct attribute *ux3320_attrs[] = {
+	&dev_attr_rx_ctrl.attr,
 	&dev_attr_status.attr,
 	NULL,
 };
