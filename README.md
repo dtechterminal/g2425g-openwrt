@@ -336,6 +336,22 @@ The Cortex UI is inspired by the layout and interaction style of UniFi Network. 
 contains no Ubiquiti code, assets, icons or trademarks, and this project is not affiliated
 with Ubiquiti or Nokia.
 
+## Notice
+
+Nokia and the Nokia logo are trademarks of Nokia Corporation. This project is not
+affiliated with or endorsed by Nokia; the logo is used only to identify the hardware it
+runs on. The file is
+`packages/luci-theme-cortex/htdocs/luci-static/cortex/brand-logo.svg`, the 2023 wordmark
+from Wikimedia Commons: <https://commons.wikimedia.org/wiki/File:Nokia_2023.svg> (listed
+there as public-domain text, but trademarked). A logo uploaded under Settings › System ›
+Appearance replaces it on that router.
+
+OpenWrt logo © OpenWrt project, CC BY-SA 4.0, source:
+<https://commons.wikimedia.org/wiki/File:OpenWrt_Logo.svg>. The login page shows it
+(`packages/luci-theme-cortex/htdocs/luci-static/cortex/openwrt-logo.svg`, Inkscape metadata
+removed) in the "White & Blue" colourway of OpenWrt's
+[logo usage guidelines](https://openwrt.org/_media/docs/guide-graphic-designer/openwrt-logo-usage-guidelines.pdf).
+
 ## License
 
 GPL-2.0-only, the same as OpenWrt, unless a file or package says otherwise. Packages that
