@@ -35,6 +35,7 @@ RES=$OUT/$LABEL-$(date +%Y%m%d-%H%M%S)
 log() { echo "$*" | tee -a $RES.log >&2; }
 box() { $BOX_SSH "$@"; }
 
+umask 077
 T=$(mktemp -d /tmp/vpnbench-pc.XXXXXX); chmod 700 $T
 NSPID= COPID= ENCPID=
 cleanup() {
@@ -109,7 +110,7 @@ pc_ns_up() {
 	command -v pasta >/dev/null || { log "SKIP PC<->box: pasta not found (pc-tools.sh)"; return 1; }
 	unshare -rn sleep 7200 & NSPID=$!
 	sleep 0.3
-	pasta --config-net -q $NSPID || { log "SKIP PC<->box: pasta failed"; return 1; }
+	pasta --config-net -q $NSPID 2>/dev/null || { log "SKIP PC<->box: pasta failed"; return 1; }
 	for i in $(seq 20); do nsx ip -4 -o addr | grep -qv ' lo ' && break; sleep 0.2; done
 	nsx ip link add vbtest type wireguard 2>/dev/null && nsx ip link del vbtest ||
 		{ log "SKIP PC<->box: no WireGuard in a user netns on this PC"; return 1; }
@@ -117,6 +118,26 @@ pc_ns_up() {
 	PCIP=$(ip -4 -o route get $BOX | sed -n 's/.* src \([^ ]*\).*/\1/p')
 }
 pc_ns_down() { [ -n "$NSPID" ] && kill $NSPID 2>/dev/null; wait $NSPID 2>/dev/null; NSPID=; }
+
+# UDP stepping, same rule as box-bench.sh udp_steps(): up from 70% of the TCP
+# rate while loss <= 1% and >= 90% arrives; down (50 35 20 10%) if 70% fails.
+pc_udp_step() { # tunnel dir streams tcp pct -> return 1 to stop stepping up
+	local rate=$(($4 * $5 / 100)) r v
+	[ $rate -ge 1 ] || rate=1
+	r=$(pc_iperf $2 $3 udp $rate); set -- "$@" $r
+	v=$(awk -v m=$6 -v l=$7 -v r=$rate -v b=$best 'BEGIN { print (l <= 1) ? "pass" : "fail", (m < 0.9 * r) ? "sat" : "-", (l <= 1 && m > b) ? "best" : "-" }')
+	log "# pc $1 $2 udp P$3 offered $rate: $6 Mbit/s, loss $7% -> $v"
+	case $v in pass*best) pass="$6 $7"; best=$6; cp $T/s1 $T/p1; cp $T/s2 $T/p2 ;; esac
+	case $v in fail*|*sat*) return 1 ;; esac
+}
+pc_udp_steps() { # tunnel dir streams tcp
+	local pct
+	pass= best=0
+	for pct in 70 85 100 110 120 140; do pc_udp_step "$@" $pct || break; done
+	[ -z "$pass" ] && for pct in 50 35 20 10; do pc_udp_step "$@" $pct; [ -n "$pass" ] && break; done
+	if [ -n "$pass" ]; then cp $T/p1 $T/s1; cp $T/p2 $T/s2; set -- "$@" $pass; pc_result "pc $1 $2 udp" $3 $5 $6
+	else pc_result "pc $1 $2 udp" $3 0 100; fi
+}
 
 pc_case() { # tunnel
 	local t=$1 ok=1
@@ -169,24 +190,13 @@ pc_case() { # tunnel
 	esac
 	if [ $ok = 1 ] && nsx ping -c 3 -W 2 -I $NET_PC.2 $NET_PC.1 >/dev/null 2>&1; then
 		log "== PC<->box $t (lan1; rx = PC->box, box decrypts; tx = box->PC, box encrypts)"
-		local d p tcp pct rate pass r
+		local d p tcp r
 		for d in rx tx; do
 			for p in 1 4; do
 				r=$(pc_iperf $d $p tcp); set -- $r
 				pc_result "pc $t $d tcp" $p $1 -
 				tcp=${1%.*}; [ "$tcp" -gt 4 ] || tcp=4
-				pass=
-				for pct in 70 85 100 110 120 down 50 35 20 10; do
-					[ $pct = down ] && { [ -n "$pass" ] && break; continue; }
-					rate=$((tcp * pct / 100))
-					set -- $(pc_iperf $d $p udp $rate)
-					ok=$(awk -v m=$1 -v l=$2 -v r=$rate 'BEGIN { print (l <= 1 && m >= 0.9 * r) ? 1 : 0 }')
-					log "# pc $t $d udp P$p offered $rate: $1 Mbit/s, loss $2% -> $([ $ok = 1 ] && echo pass || echo fail)"
-					if [ $ok = 1 ]; then pass="$1 $2"; cp $T/s1 $T/p1; cp $T/s2 $T/p2; [ $pct -lt 70 ] && break
-					elif [ $pct -ge 70 ] && [ -n "$pass" ]; then break; fi
-				done
-				if [ -n "$pass" ]; then cp $T/p1 $T/s1; cp $T/p2 $T/s2; set -- $pass; pc_result "pc $t $d udp" $p $1 $2
-				else pc_result "pc $t $d udp" $p 0 100; fi
+				pc_udp_steps $t $d $p $tcp
 			done
 		done
 	else

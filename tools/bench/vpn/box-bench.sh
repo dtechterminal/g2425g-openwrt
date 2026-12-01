@@ -32,6 +32,8 @@ umask 077
 T=
 cleanup() {
 	set +e
+	trap '' PIPE HUP INT TERM	# finish even when the ssh session is gone
+	exec >/dev/null 2>&1
 	for p in ${T:+$T/*.pid}; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done
 	for ns in vbA vbB vbP; do
 		ip netns pids $ns 2>/dev/null | xargs -r kill 2>/dev/null
@@ -105,38 +107,48 @@ result() { # case streams mbps loss
 	echo "RESULT|$1|$2|$3|$4|$5|$6|$7|$8|$9|${10}|${11}|${12}"
 }
 
-# TCP 1 and 4 streams, then UDP stepping up from 70% of the TCP rate until
-# loss > 1% (or under 90% of the offered rate arrives); reports the last
-# rate that passed. If 70% already fails it steps down instead.
+# TCP 1 and 4 streams, then UDP: offered rate steps up from 70% of the TCP
+# rate; a step passes with loss <= 1%. Stepping stops at the first loss > 1%
+# or once less than 90% of the offered rate arrives (sender or path
+# saturated); the highest passing received rate is reported. If 70% already
+# loses > 1%, it steps down (50 35 20 10%) to the first passing rate.
+udp_steps() { # label client-ns server-ip streams tcp-mbps -> sets $T/s1 $T/s2, prints "mbps loss"
+	pass= best=0
+	for pct in 70 85 100 115 130 150 175 200 250 300; do
+		udp_step "$@" $pct || break
+	done
+	if [ -z "$pass" ]; then
+		for pct in 50 35 20 10; do udp_step "$@" $pct; [ -n "$pass" ] && break; done
+	fi
+	if [ -n "$pass" ]; then cp $T/p1 $T/s1; cp $T/p2 $T/s2; echo "$pass"; else echo "0 100"; fi
+}
+# one step; returns 1 when stepping up should stop (loss > 1% or saturated)
+udp_step() { # label ns srv streams tcp pct
+	rate=$(($5 * $6 / 100)); [ $rate -ge 1 ] || rate=1
+	set -- "$1" "$2" "$3" "$4" "$5" "$6" $(run_iperf $2 $3 $4 udp $rate)
+	v=$(awk -v m=$7 -v l=$8 -v r=$rate -v b=$best 'BEGIN { print (l <= 1) ? "pass" : "fail", (m < 0.9 * r) ? "sat" : "-", (l <= 1 && m > b) ? "best" : "-" }')
+	echo "# $1 udp P$4 offered $rate: $7 Mbit/s, loss $8% -> $v" >&2
+	case $v in pass*best) pass="$7 $8"; best=$7; cp $T/s1 $T/p1; cp $T/s2 $T/p2 ;; esac
+	case $v in fail*|*sat*) return 1 ;; esac
+	return 0
+}
+
 matrix() { # label client-ns server-ns server-ip
 	label=$1 ns=$2 sns=$3 srv=$4
 	ip netns exec $sns iperf3 -s -D -B $srv -I $T/iperf-$sns.pid || die "iperf3 server"
 	sleep 1
 	for p in 1 4; do
 		set -- $(run_iperf $ns $srv $p tcp); result "$label tcp" $p $1 -
-		tcp=${1%.*}
-		[ "$tcp" -gt 4 ] || tcp=4
-		pass=
-		for pct in 70 85 100 115 130 150 175 200 250 300 down 50 35 20 10; do
-			[ $pct = down ] && { [ -n "$pass" ] && break; continue; }
-			rate=$((tcp * pct / 100))
-			set -- $(run_iperf $ns $srv $p udp $rate)
-			ok=$(awk -v m=$1 -v l=$2 -v r=$rate 'BEGIN { print (l <= 1 && m >= 0.9 * r) ? 1 : 0 }')
-			echo "# $label udp P$p offered $rate: $1 Mbit/s, loss $2% -> $([ $ok = 1 ] && echo pass || echo fail)" >&2
-			if [ $ok = 1 ]; then pass="$1 $2"; cp $T/s1 $T/p1; cp $T/s2 $T/p2
-				[ $pct -lt 70 ] && break
-			elif [ $pct -ge 70 ] && [ -n "$pass" ]; then break; fi
-		done
-		if [ -n "$pass" ]; then cp $T/p1 $T/s1; cp $T/p2 $T/s2; set -- $pass
-			result "$label udp" $p $1 $2
-		else result "$label udp" $p 0 100; fi
+		tcp=${1%.*}; [ "$tcp" -gt 4 ] || tcp=4
+		set -- $(udp_steps "$label" $ns $srv $p $tcp)
+		result "$label udp" $p $1 $2
 	done
 	kill "$(cat $T/iperf-$sns.pid)" 2>/dev/null; rm -f $T/iperf-$sns.pid
 }
 
 # -- tunnels -------------------------------------------------------------
 genkey() { wg genkey > $T/$1.key && wg pubkey < $T/$1.key > $T/$1.pub; }
-hexkey() { head -c $1 /dev/urandom | od -An -v -tx1 | tr -d ' \n'; }
+hexkey() { tr -dc 0-9a-f < /dev/urandom | head -c $(($1 * 2)); }	# busybox has no od
 
 mk_ns() { for ns; do ip netns add $ns && ip -n $ns link set lo up || die "netns $ns"; done; }
 
@@ -234,7 +246,7 @@ mode_check() {
 		[ -f "$f" ] && echo "eip93 DT node: $(tr -d '\0' < $f)"
 	done
 	echo "eip93 driver: $(lsmod | awk '$1 ~ /eip93/ { print $1 }')"
-	grep -B1 -A3 'driver.*eip93' /proc/crypto 2>/dev/null | grep -E '^(name|driver|priority)' | paste - - - | sed 's/^/crypto: /'
+	grep -B1 -A3 'driver.*eip93' /proc/crypto 2>/dev/null | grep -E '^(name|driver|priority)' | awk '{ printf "%s%s", $0, (NR % 3 ? "  " : "\n") }' | sed 's/^/crypto: /'
 }
 
 mode_only() {

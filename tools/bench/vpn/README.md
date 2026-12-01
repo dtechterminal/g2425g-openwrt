@@ -7,7 +7,7 @@ Three methods, from no network at all to the real wire:
 
 | method | what runs where | needs on the box |
 |---|---|---|
-| **cryptobench** (`box-bench.sh crypto`) | kernel threads pinned to 1, 2 or 4 CPUs encrypt 1438 B packets in place: ChaCha20-Poly1305 through the library call WireGuard uses, and `authenc(hmac(sha1\|sha256),cbc(aes))` as ESP uses it. Crypto only, no stack. | `cryptobench.ko` built from the same tree as the running kernel; the authenc/cbc/sha kmods |
+| **cryptobench** (`box-bench.sh crypto`) | kernel threads pinned to 1, 2 or 4 CPUs encrypt 1424 B packets in place (a 1400 B inner packet padded to the block size, as both ESP and WireGuard do): ChaCha20-Poly1305 through the library call WireGuard uses, and `authenc(hmac(sha1\|sha256),cbc(aes))` as ESP uses it. Crypto only, no stack. | `cryptobench.ko` built from the same tree as the running kernel; the authenc/cbc/sha kmods |
 | **box-only** (`box-bench.sh only <tunnel>`) | two network namespaces on the box with a tunnel between them, iperf3 client in one, server in the other. **The box does both ends**: both encrypt and decrypt, both TCP stacks and both iperf3 processes. | iperf3; for IPsec an image with `CONFIG_XFRM` (kmod-ipsec4) and kmod-veth |
 | **PC↔box** (`run-all.sh -p ...`) | tunnel from a user namespace on the PC (no root) to a namespace on the box over lan1; `rx` = PC→box (box decrypts), `tx` = box→PC (box encrypts). | as above, plus `encapsock` for IPsec |
 
@@ -16,9 +16,12 @@ MTU 1420), `wg`, `ipsec-sha1` (ESP AES-CBC-128 + HMAC-SHA1-96), `ipsec-sha256`
 (AES-CBC-128 + HMAC-SHA256-128). IPsec uses static `ip xfrm` SAs, no IKE
 daemon.
 
-Each case: TCP with 1 and 4 streams, then UDP (1360 B datagrams) stepping up
-from 70% of the TCP rate until loss > 1% or less than 90% of the offered
-rate arrives; the last rate that passed is reported. CPU is per-CPU
+Each case: TCP with 1 and 4 streams, then UDP (1360 B datagrams): the offered
+rate steps up from 70% of the TCP rate. A step passes with loss ≤ 1%. Stepping
+stops at the first loss > 1%, or once less than 90% of the offered rate arrives
+(sender or path saturated), and the highest passing received rate is reported.
+If 70% already loses, the rate steps down (50/35/20/10%) instead. One iperf3
+UDP sender on the box tops out near 150 Mbit/s. CPU is per-CPU
 `/proc/stat` on the box over the middle of each 10 s run (2 s omitted at
 the start, 1 s spare at each end).
 
@@ -78,7 +81,7 @@ expected, because the IPsec baseline is the cryptobench rows.
 
 ## Run: after (combined image)
 
-The image must be built with (see `vpn-bench.md` §5):
+The image must be built with (see `vpn-bench.md` §6):
 `kmod-ipsec4` (selecting it makes the kernel `CONFIG_XFRM=y`; that cannot be
 added later as a module), `kmod-crypto-echainiv` (ESP's IV generator for CBC),
 `kmod-veth`, `kmod-crypto-hw-eip93`, and the RPS/econet_eth changes. ip-full

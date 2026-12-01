@@ -17,6 +17,8 @@ O=$(cd "$W/../../../openwrt" && pwd)
 BOX_SSH=${BOX_SSH:-"ssh -o BatchMode=yes root@192.168.1.254"}
 S=/tmp/vpnbench-pkgs
 box() { $BOX_SSH "$@"; }
+# busybox has no diff: print lines only in $1 as '-', only in $2 as '+'
+D='ldiff() { awk '"'"'NR==FNR{a[$0]=1;next} {b[$0]=1} !($0 in a){print "+ " $0} END{for(k in a) if(!(k in b)) print "- " k}'"'"' "$1" "$2"; }'
 
 find_apk() { # exact package name -> newest matching file
 	ls -t $O/bin/packages/*/*/"$1"-[0-9]*.apk $O/bin/targets/*/*/packages/"$1"-[0-9]*.apk 2>/dev/null |
@@ -39,7 +41,7 @@ install)
 	box "cat $S/added.txt 2>/dev/null | sort -u | tr '\n' ' '; echo '<- added'"
 	;;
 remove)
-	box "set -e; [ -f $S/apk-before.txt ] || { echo 'nothing recorded'; exit 0; }
+	box "$D; set -e; [ -f $S/apk-before.txt ] || { echo 'nothing recorded'; exit 0; }
 	     added=\$(sort -u $S/added.txt 2>/dev/null | tr '\n' ' ')
 	     # unload only modules these packages ship, that were not loaded before and are unused
 	     mods=\$(for p in \$added; do apk info -L \$p 2>/dev/null; done | sed -n 's|.*/\\([^/]*\\)\\.ko\$|\\1|p' | tr - _)
@@ -53,14 +55,15 @@ remove)
 	     apk list -I | sort > $S/apk-after.txt
 	     lsmod | awk 'NR>1{print \$1}' | sort > $S/lsmod-after.txt
 	     if cmp -s $S/apk-before.txt $S/apk-after.txt; then echo 'apk list -I: same as before'
-	     else echo 'apk list -I differs:'; diff $S/apk-before.txt $S/apk-after.txt || true; exit 1; fi
+	     else echo 'apk list -I differs:'; ldiff $S/apk-before.txt $S/apk-after.txt; exit 1; fi
 	     if cmp -s $S/lsmod-before.txt $S/lsmod-after.txt; then echo 'lsmod: same set as before'
-	     else echo 'lsmod differs (in use or loaded by someone else):'; diff $S/lsmod-before.txt $S/lsmod-after.txt || true; fi
+	     else echo 'lsmod differs (in use or loaded by someone else):'; ldiff $S/lsmod-before.txt $S/lsmod-after.txt; fi
 	     rm -rf $S"
 	;;
 status)
-	box "[ -f $S/apk-before.txt ] || { echo 'no install recorded'; exit 0; }
-	     apk list -I | sort | diff $S/apk-before.txt - ; lsmod | awk 'NR>1{print \$1}' | sort | diff $S/lsmod-before.txt - ; true"
+	box "$D; [ -f $S/apk-before.txt ] || { echo 'no install recorded'; exit 0; }
+	     apk list -I | sort > $S/apk-now.txt; lsmod | awk 'NR>1{print \$1}' | sort > $S/lsmod-now.txt
+	     ldiff $S/apk-before.txt $S/apk-now.txt; ldiff $S/lsmod-before.txt $S/lsmod-now.txt"
 	;;
 *) sed -n '2,14p' "$0"; exit 1 ;;
 esac

@@ -33,7 +33,9 @@
 
 static char *alg = "wg";
 module_param(alg, charp, 0);
-static unsigned int size = 1438;	/* ESP payload of a 1400 B inner packet */
+/* 1424: a 1400 B inner packet as ESP encrypts it (+2 B trailer, padded to
+ * the AES block) and as WireGuard does (padded to 16) */
+static unsigned int size = 1424;
 module_param(size, uint, 0);
 static unsigned int secs = 4;
 module_param(secs, uint, 0);
@@ -193,7 +195,7 @@ static int run_wg(struct bench_thread *t, u64 end)
 	u64 nonce = 0;
 	u8 *buf;
 
-	strscpy(t->drv, "chacha20poly1305-lib (WireGuard)");
+	strscpy(t->drv, "chacha20poly1305-lib");
 	buf = kmalloc(size + CHACHA20POLY1305_AUTHTAG_SIZE, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
@@ -269,7 +271,7 @@ static int __init cryptobench_init(void)
 
 	for (i = 0; i < n; i++) {
 		struct bench_thread *t = &th[i];
-		u64 mbps = t->ns ? div64_u64(t->bytes * 1000, t->ns) : 0;	/* MB/s ×1000 */
+		u64 mbps = t->ns ? div64_u64(t->bytes * 1000000, t->ns) : 0;	/* MB/s ×1000 */
 
 		if (t->err) {
 			pr_info("cryptobench: cpu %d error %d (%s)\n", t->cpu, t->err, alg);
