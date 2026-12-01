@@ -134,9 +134,9 @@ irqbalance would only move it around).
 | Change | Where | Revert |
 |---|---|---|
 | econet-eth patch 101 (alignment, flag-checked RX csum, no PPE hash) | openwrt `package/kernel/econet-eth/patches/101-…`, exported as openwrt-patches/0012 | drop the patch; at runtime `rx_csum_mode=0` / `rx_ppe_hash=1` |
-| econet-eth patch 103 (TX ring-full UAF fix, softirq NAPI) | openwrt `package/kernel/econet-eth/patches/103-…`, exported as openwrt-patches/0016 | drop the patch. Threaded NAPI back at runtime: load with `napi_threaded=1` (not recommended on PREEMPT_NONE) |
+| econet-eth patch 103 (TX ring-full UAF fix, softirq NAPI; 3 clean repro runs) | openwrt `package/kernel/econet-eth/patches/103-…`, exported as openwrt-patches/0016 | drop the patch. Threaded NAPI back at runtime: load with `napi_threaded=1` (not recommended on PREEMPT_NONE) |
 | econet-eth patch 102 (PPE flowtable offload, TX csum) | openwrt `package/kernel/econet-eth/patches/102-…`, exported as openwrt-patches/0014 | drop the patch; at runtime: PPE is off unless loaded with `en75_ppe=1`; `ethtool -K eth0 tx off` |
-| On the box now | image driver (patches 100-102; 103 is not in an image yet); iperf3, libiperf3, libatomic1 and ethtool installed for the owner test plan; `iperf3 -s` running | `apk del iperf3 libiperf3 libatomic1 ethtool` |
+| On the box now | image driver (patches 100-102; 103 is not in an image yet); iperf3, libiperf3, libatomic1 and ethtool installed for the owner test plan; no listener running (start `iperf3 -s` only for a test) | `apk del iperf3 libiperf3 libatomic1 ethtool` |
 | Board RPS hook | `configs/files/usr/libexec/platform/packet-steering.sh`; also copied to the box | delete the file, `/etc/init.d/packet_steering reload` |
 | iperf3, libiperf3, ethtool | box overlay | `apk del iperf3 libiperf3 ethtool` |
 
@@ -377,6 +377,8 @@ lockups. Repro: CPU-path NAT hairpin, 1400 B offered at 84k pps, lan1 at 100 Mbi
 | fixed-1 | UAF fix only, threaded NAPI | survived 55 s; 100% forwarded at the 8.5k pps wire rate; **947 qdisc requeues** (the ring-full path ran cleanly); `tx_dropped` 0 |
 | fixed-2 | same | **soft lockup** 26 s in (the threaded-NAPI trace above); box rebooted by itself |
 | fixed-3 | final patch 103 (UAF fix + softirq NAPI) | **survived 55 s**; 100% forwarded at 8.5k pps; CPU0 86% softirq; 3 requeues; switch drops 0; box answered SSH throughout |
+| confirm-1 | final patch 103 | 1400 B at 84k pps offered for **~375 s** (the sender overran the planned 120 s under PAUSE): no soft-lockup or RCU-stall messages, SSH 0.3-2 s per call throughout, 3510 ring-full requeues, switch drops 0, no reboot |
+| confirm-2 | final patch 103 | **mixed** 64 B (60k pps offered) + 1400 B (84k pps offered) flows, PAUSE on, 120 s: CPU0 100% softirq (saturated), 92% forwarded (the rest dropped under saturation), SSH a steady 0.5 s per call, no lockup or stall messages, no reboot |
 
 Softirq NAPI is also cheaper. Box TCP RX went from 144 to 119 cpu%/100Mb (probably from no kthread wake-up per
 batch); TX stayed at 81. The trade-off is that RX processing stays on the IRQ CPU (CPU0) instead of
