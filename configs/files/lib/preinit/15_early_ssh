@@ -10,13 +10,24 @@
 #
 # Key-only: root's key comes from /etc/dropbear/authorized_keys; password
 # logins are disabled (-s). The procd-managed dropbear runs on port 2222.
+#
+# Only in the "dev" flavour, i.e. when the image carries a key (see
+# /lib/g2425g/flavour.sh). Release images have no key, so they start no SSH
+# here and the normal dropbear takes port 22. Never start a dropbear with
+# password logins from preinit: it only sees the ROM's /etc/shadow, where
+# root has no password, and would keep accepting a blank password forever.
 
 early_ssh() {
 	local key=/tmp/early_ssh_ed25519_host_key
 
 	# dead-man switch: reboots (-> stock) unless /tmp/keepalive is touched
-	# every 10 minutes; only on one-shot trial boots, see /sbin/g2425g-deadman
+	# every 10 (dev) or 15 (release) minutes; only on one-shot trial boots,
+	# see /sbin/g2425g-deadman
 	start-stop-daemon -S -b -x /sbin/g2425g-deadman
+
+	. /lib/g2425g/flavour.sh
+	[ "$(g2425g_flavour)" = dev ] || return 0
+	touch /tmp/early_ssh.enabled	# rc.local restarts it only then
 
 	[ -s "$key" ] || dropbearkey -t ed25519 -f "$key" </dev/null >/dev/null 2>&1
 	[ -s "$key" ] || dropbearkey -t rsa -s 2048 -f "$key" </dev/null >/dev/null 2>&1

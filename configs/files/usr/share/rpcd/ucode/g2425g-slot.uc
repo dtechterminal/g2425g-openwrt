@@ -1,0 +1,182 @@
+// rpcd ucode plugin: object "g2425g.slot" (Nokia G-2425G boot slots).
+//
+//   status                     -> { available, state, record{...}, deadman{...} }
+//   keep      { dry_run }      -> { ok, output, save_dir }   commit-slot1
+//   revert    { dry_run }      -> { ok, output, save_dir, rebooting }
+//                                 commit-slot0, then reboot into stock
+//   keepalive                  -> { ok, deadman{...} }       touch /tmp/keepalive
+//
+// state: "trial"     running slot B, the next boot is stock unless kept
+//        "committed" running slot B, OpenWrt is the default
+//        "unknown"   anything else
+//
+// Every change goes through /usr/sbin/g2425g-bootflag, which checks its own
+// preconditions (slot B valid, stock still valid, records consistent) and
+// saves the old flag blocks first. dry_run runs it without --write: it
+// prints the planned change, touches no flash and never reboots.
+'use strict';
+
+import { popen, readfile, writefile, access, unlink, mkdir } from 'fs';
+
+const BF = '/usr/sbin/g2425g-bootflag';
+const SAVE = '/root/g2425g-flag-save';
+const WORDS = [ 'commit', 'next_active', 'image0_is_valid', 'image1_is_valid',
+		'boot_fail_num', 'active' ];
+
+function run(cmd) {
+	const p = popen(cmd + ' 2>&1', 'r');
+
+	if (!p)
+		return { rc: -1, out: 'cannot run ' + cmd };
+
+	const out = p.read('all');
+	const rc = p.close();
+
+	return { rc, out: trim(out ?? '') };
+}
+
+function record() {
+	const r = run(BF + ' show');
+	const w = {};
+
+	if (r.rc != 0)
+		return null;
+
+	// the flag partition is printed first, flagback second
+	for (let line in split(r.out, '\n')) {
+		const m = match(line, /^  w([0-5]) +[a-z0-9_]+ += (\d+) \(/);
+
+		if (m && w[WORDS[+m[1]]] == null)
+			w[WORDS[+m[1]]] = +m[2];
+	}
+
+	w.records_match = !!match(r.out, /records \(0x00-0x7b\): MATCH/);
+
+	return length(w) == 7 ? w : null;
+}
+
+function deadman() {
+	const pid = +trim(readfile('/tmp/deadman.pid') ?? '');
+	const st = split(trim(readfile('/tmp/deadman.state') ?? ''), ' ');
+	const armed = pid > 0 && !!access('/proc/' + pid + '/cmdline');
+	const now = time();
+	const last = +st[0], limit = +st[1];
+
+	return {
+		armed,
+		now,
+		window: limit || null,
+		remaining: (armed && last && limit) ? max(0, last + limit - now) : null
+	};
+}
+
+function state(w) {
+	if (!w || w.active != 1)
+		return 'unknown';
+	if (w.commit == 1 && w.next_active == 1)
+		return 'committed';
+	if (w.commit == 0)
+		return 'trial';
+	return 'unknown';
+}
+
+function status() {
+	if (!access(BF, 'x'))
+		return { available: false };
+
+	const w = record();
+
+	return {
+		available: !!w,
+		state: state(w),
+		record: w,
+		deadman: deadman()
+	};
+}
+
+function save_dir(what) {
+	const d = trim(run('date +%Y%m%d-%H%M%S').out);
+
+	mkdir(SAVE, 0700);
+	return SAVE + '/' + d + '-' + what;
+}
+
+function stop_deadman() {
+	const pid = +trim(readfile('/tmp/deadman.pid') ?? '');
+
+	if (pid > 0)
+		system('kill ' + pid + ' 2>/dev/null');
+	unlink('/tmp/deadman.pid');
+	unlink('/tmp/deadman.state');
+}
+
+function change(cmd, what, dry) {
+	if (dry) {
+		const r = run(BF + ' ' + cmd);
+		return { ok: r.rc == 0, dry_run: true, output: r.out };
+	}
+
+	const dir = save_dir(what);
+
+	if (!mkdir(dir, 0700))
+		return { ok: false, output: 'cannot create ' + dir };
+
+	const r = run(BF + ' ' + cmd + ' --write --save-dir ' + dir);
+
+	system('logger -t g2425g-slot "' + cmd + ': ' + (r.rc == 0 ? 'done' : 'FAILED rc ' + r.rc) + '"');
+
+	return { ok: r.rc == 0, dry_run: false, output: r.out, save_dir: dir };
+}
+
+const methods = {
+	status: {
+		call: function() {
+			return status();
+		}
+	},
+
+	keep: {
+		args: { dry_run: true },
+		call: function(req) {
+			const res = change('commit-slot1', 'keep', req.args?.dry_run !== false);
+
+			if (res.ok && !res.dry_run) {
+				// OpenWrt is now the default: the trial's dead-man is done,
+				// and bootcount has nothing left to commit
+				stop_deadman();
+				unlink('/etc/g2425g-commit-pending');
+			}
+
+			res.status = status();
+			return res;
+		}
+	},
+
+	revert: {
+		args: { dry_run: true },
+		call: function(req) {
+			const res = change('commit-slot0', 'revert', req.args?.dry_run !== false);
+
+			res.rebooting = false;
+			if (res.ok && !res.dry_run) {
+				system('start-stop-daemon -S -b -x /bin/sh -- -c "sleep 3; exec /sbin/reboot"');
+				res.rebooting = true;
+			}
+
+			return res;
+		}
+	},
+
+	keepalive: {
+		call: function() {
+			const d = deadman();
+
+			if (d.armed)
+				writefile('/tmp/keepalive', '');
+
+			return { ok: d.armed, deadman: d };
+		}
+	}
+};
+
+return { 'g2425g.slot': methods };

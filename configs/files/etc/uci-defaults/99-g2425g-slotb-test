@@ -1,16 +1,30 @@
 #!/bin/sh
-# G-2425G slot-B test image defaults (test image only, not for upstream).
-# The box sits on the owner's home LAN (192.168.1.0/24, router .1) in place
-# of the stock firmware, so: static .254 with .1 as gateway and DNS (needed
-# to answer clients outside the /24, e.g. over the router's WireGuard), no
-# DHCP/RA server, Wi-Fi off, SSH by key only: early preinit dropbear on :22
-# (lib/preinit/15_early_ssh), procd-managed dropbear on :2222.
+# G-2425G slot-B image defaults (not for upstream). Two flavours, fixed at
+# build time by whether the image carries an SSH key (/lib/g2425g/flavour.sh):
+#
+# dev (the author's builds, with configs/files/etc/dropbear/authorized_keys):
+#   The box sits on the owner's home LAN (192.168.1.0/24, router .1) in place
+#   of the stock firmware, so: static .254 with .1 as gateway and DNS (needed
+#   to answer clients outside the /24, e.g. over the router's WireGuard), no
+#   DHCP/RA server, Wi-Fi off, SSH by key only: early preinit dropbear on :22
+#   (lib/preinit/15_early_ssh), procd-managed dropbear on :2222.
+#
+# release (CI images, no key): like the stock Nokia LAN side, so a PC cabled
+#   straight to a LAN port gets an address: static 192.168.1.254/24 with the
+#   DHCP server on (dnsmasq stays quiet if it sees another DHCP server on
+#   the LAN), IPv6 RA/DHCPv6 as stock OpenWrt, Wi-Fi configured but off,
+#   the normal dropbear on :22 with password logins. Root has no password
+#   until one is set (LuCI asks for one).
 #
 # Applied once: uci-defaults also run after every sysupgrade, after the kept
 # config is restored, and must not undo what the owner changed since.
 
 [ "$(uci -q get system.@system[0].g2425g_defaults)" = 1 ] && exit 0
 
+. /lib/g2425g/flavour.sh
+flavour=$(g2425g_flavour)
+
+if [ "$flavour" = dev ]; then
 uci -q batch <<UCI
 set network.lan.proto='static'
 set network.lan.ipaddr='192.168.1.254'
@@ -36,6 +50,20 @@ UCI
 
 # odhcpd would answer DHCPv6/RA on the home LAN
 [ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd disable
+else
+uci -q batch <<UCI
+set network.lan.proto='static'
+set network.lan.ipaddr='192.168.1.254'
+set network.lan.netmask='255.255.255.0'
+delete dhcp.lan.ignore
+set dropbear.@dropbear[0].Port='22'
+set system.@system[0].g2425g_defaults='1'
+commit network
+commit dhcp
+commit dropbear
+commit system
+UCI
+fi
 
 # Radios stay configured but disabled: no SSID is broadcast.
 [ -f /etc/board.json ] && /sbin/wifi config >/dev/null 2>&1
