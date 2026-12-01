@@ -1,0 +1,47 @@
+#!/bin/sh
+# G-2425G: fw4 software flow offloading on by default.
+#
+# STAGED, NOT IN THE IMAGE. This file is outside configs/files on purpose.
+# Move it to configs/files/etc/uci-defaults/ only after the go/no-go in
+# notes/research/hw-accel.md §14.4 passes on the box:
+#   1. tools/test/flow-offload/ucitest.sh passes (scratch uci dirs);
+#   2. tools/test/flow-offload/fw4-check.sh passes: the ruleset fw4 would
+#      generate with flow_offloading=1 (every zone device, the Wi-Fi
+#      ".sta*" prefix hooks on Linux >= 6.17) is accepted by `nft -c`.
+#      If nft refused it at boot, fw4 would load nothing: no input
+#      filtering and no masquerade.
+#   3. the owner agrees to the upgrade behaviour below.
+#
+# When it runs: uci-defaults run on the first boot of an image, and again on
+# the first boot after every sysupgrade, including one that keeps settings.
+# The first image that carries this script therefore turns offloading on for
+# every existing config where flow_offloading is unset, the owner's box
+# included. That also covers an owner who unticked offloading in LuCI,
+# because LuCI deletes the option rather than writing '0', and there is no
+# marker yet to tell the two apart. After that first run the marker
+# (system.@system[0].g2425g_flow_offload, kept over sysupgrades) stops it from
+# running again, so a later LuCI untick or a Cortex "Off" ('0') is kept.
+#
+# What it does: with an nftables flowtable, a forwarded connection skips the
+# firewall rules and the routing lookup once its first packets have passed
+# them. Measured on the box with a UDP NAT hairpin on lan1 (hw-accel.md §14):
+# about 40% less CPU per forwarded 1400-byte packet. At 64 bytes and 15k pps
+# there was no per-packet gain. Only wired LAN traffic was measured; Wi-Fi
+# and WAN traffic were not. Bridged traffic inside one network is not
+# affected.
+#
+# Hardware offload (flow_offloading_hw, the PPE) is left alone: it needs
+# econet_eth loaded with en75_ppe=1, and fw4 falls back to software by
+# itself when the driver refuses.
+
+[ "$(uci -q get system.@system[0].g2425g_flow_offload)" = 1 ] && exit 0
+uci -q get firewall.@defaults[0] >/dev/null || exit 0
+
+if [ -z "$(uci -q get firewall.@defaults[0].flow_offloading)" ]; then
+	uci set firewall.@defaults[0].flow_offloading='1'
+	uci commit firewall
+fi
+
+uci set system.@system[0].g2425g_flow_offload='1'
+uci commit system
+exit 0

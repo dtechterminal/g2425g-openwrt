@@ -15,9 +15,11 @@ ethtool data from `hw-accel.md`.
 ## 1. Headlines
 
 1. **The software flowtable is off.** `uci show firewall` has no `flow_offloading`, and `nft list flowtables`
-   is empty [V]. fw4's software flow offload costs one setting and cut NAT forwarding CPU about 10x in the
-   `hw-accel.md` §8.4 measurements (27% → 3% CPU at 8k pps). It works for Wi-Fi flows too, which the PPE
-   cannot offload. This is the cheapest large gain on the box.
+   is empty [V]. fw4's software flow offload costs one setting. §8.4 of `hw-accel.md` measured about 10x
+   less NAT forwarding CPU (27% → 3% at 8k pps), but that **did not reproduce** on the current driver:
+   `hw-accel.md` §14 measured about 1.7x less CPU per forwarded 1400-byte packet and no gain per packet at
+   64 B / 15k pps, because the ~3 econet_eth interrupts per packet dominate. Wi-Fi flows are not measured.
+   The default is staged, not shipped (§14.4 go/no-go).
 2. **The real WAN is not offloadable yet.** The PPE port binds flows only to GDM1 (the switch), and the
    internet leaves through GDM2/PON. Until the GDM2 egress work (in progress in another session) lands,
    HW NAT only helps LAN-to-LAN routing.
@@ -226,7 +228,7 @@ Columns: **Chip has it** (evidence) · **Stock used** · **We use now** · **Gai
 
 | Feature | Chip has it | Stock used | We use now | Gain | Effort | Risk |
 |---|---|---|---|---|---|---|
-| **Software flowtable** (not hardware, listed because it is the cheapest win) | n/a | its own fast paths | **off** [V] | ~10x less CPU per routed/NATed packet, Wi-Fi included (§8.4 of `hw-accel.md`) | trivial (fw4 `flow_offloading=1`) | low |
+| **Software flowtable** (not hardware, listed because it is the cheapest win) | n/a | its own fast paths | **off** [V] | ~1.7x less CPU per forwarded 1400-byte packet, none at 64 B / 15k pps (`hw-accel.md` §14; §8.4's ~10x did not reproduce); Wi-Fi not measured | trivial (fw4 `flow_offloading=1`) | low |
 | PPE to GDM2/PON (WAN) | yes (stock binds LAN→WAN) | yes | no (GDM1 only) | the big one: internet NAT at line rate instead of ~60k pps per CPU | medium-large; **in progress elsewhere** | medium |
 | PPE flows to/from Wi-Fi | yes, through the CPU port (§4 "PPE ↔ Wi-Fi") | yes | no | Ethernet→Wi-Fi: skips netfilter/routing per packet; Wi-Fi→Ethernet: PPE does the NAT. Over the software flowtable maybe 1.3-2x less CPU per Wi-Fi packet [I] | medium-large: port `airoha_whnat.c` from `airoha_all` onto econet_eth + an mt76 hook; not upstreamable as is | medium-high |
 | PPE IPv6 5-tuple | yes [V stock] | yes | **yes** (patch 102, routing) | done | — | — |
@@ -308,7 +310,7 @@ repeated as work items here; where an item depends on them it says so.
 
 | # | Change | Expected gain | Effort | Risk | How to measure |
 |---|---|---|---|---|---|
-| 1 | **Turn on fw4 software flow offloading by default** (`firewall.@defaults[0].flow_offloading=1` in a uci-defaults file; keep `flow_offloading_hw` off until GDM2 egress works). | ~10x less CPU per forwarded packet after a flow's first packets, Wi-Fi included (`hw-accel.md` §8.4: 27% → 3% CPU at 8k pps); the NAT ceiling moves from ~60k pps per CPU towards the wire/radio limit | 1 h | low | the §8.3 hairpin with and without; `[OFFLOAD]` in `/proc/net/nf_conntrack`; a Wi-Fi client iperf3 to a LAN host with per-CPU `/proc/stat` |
+| 1 | **Turn on fw4 software flow offloading by default** (`firewall.@defaults[0].flow_offloading=1` in a uci-defaults file; keep `flow_offloading_hw` off until GDM2 egress works). **Partial 2026-12-01** (`hw-accel.md` §14): Cortex Off / Software / Hardware toggle committed (build-only, not run on the box); the default is staged in `configs/staged/` until the §14.4 go/no-go (ucitest, `nft -c` of fw4's real flowtable, owner OK for the first-upgrade behaviour). Measured gain ~1.7x per 1400-byte packet, not ~10x. | ~10x less CPU per forwarded packet after a flow's first packets, Wi-Fi included (`hw-accel.md` §8.4: 27% → 3% CPU at 8k pps); the NAT ceiling moves from ~60k pps per CPU towards the wire/radio limit | 1 h | low | the §8.3 hairpin with and without; `[OFFLOAD]` in `/proc/net/nf_conntrack`; a Wi-Fi client iperf3 to a LAN host with per-CPU `/proc/stat` |
 | 2 | **PPE → GDM2/PON egress** (in progress in another session), then `en75_ppe=1` + `flow_offloading_hw=1` by default, with the QDMA1 HWFWD buffers stock set up. | internet (LAN→GPON) NAT at line rate for ~1% CPU, as measured LAN↔LAN (85k pps at 1% CPU vs 62k pps capped at 86%); econet_eth PR #18 reports 838-939 Mbit/s at 93-97% idle on a sibling EN7528DU board [W] | (other session) | medium | iperf3 through the real WAN, `bind=` in `/sys/kernel/debug/econet_ppe/foe`, `top` |
 | 3 | **IGMP snooping on br-lan** (`option igmp_snooping '1'` on the bridge device), so the mt7530 MDB offload is used. **Partial 2026-12-01, gated on patch 730** (`hw-accel.md` §12): Cortex toggle shipped; live test on the box (temporary, reverted) found the MDB/CPU-port bug; mt7530 patch 730 fixes it (build-only, never run on hardware). The default-on uci-defaults is staged in `configs/staged/` and ships only with patch 730 after the §12.3 go/no-go (239.7.7.7 rerun, IPv6 ND/mDNS across LAN and Wi-Fi). | multicast stops flooding every LAN port and both radios (IPTV, busy mDNS/SSDP); Wi-Fi airtime saved | 1 h | low | `bridge mdb show`; a multicast iperf3 stream and per-port switch MIB counters |
 | 4 | **MIPS16 off for hot userspace** (done, §10: ucode VM -41-45%, AMR-NB -52% CPU, +66 KB squashfs): `PKG_BUILD_FLAGS:=no-mips16` in `packages/opencore-amr`; asterisk, ucode and uhttpd through local feed patches, or `CONFIG_USE_MIPS16=n` in the diffconfig. | 10-40% less CPU in those processes [I]: AMR transcoding, LuCI RPC latency, the ucode speed-test client | 0.5 d (+ flash-space check; the UBI slot is 27 MiB) | low | `time` a 60 s AMR encode on the box; a `ubus call` latency loop; rootfs size before/after |
