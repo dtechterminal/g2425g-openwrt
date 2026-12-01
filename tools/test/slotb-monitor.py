@@ -2,7 +2,7 @@
 """Watch the G-2425G across a slot-B test boot.
 
 Polls 192.168.1.254:22 once a second and logs every change of SSH banner
-(stock = dropbear_2020.81, OpenWrt test image = dropbear_2026.*), with
+(stock = dropbear_2020.81, OpenWrt = "SSH-2.0-dropbear", version hidden), with
 timestamps relative to start. While OpenWrt answers, it touches
 /tmp/keepalive over SSH (key auth) every KEEPALIVE seconds so the
 on-device deadman does not reboot it, and saves dmesg/logread once.
@@ -61,7 +61,9 @@ def main():
         if b != last:
             say(f"banner: {b}")
             last = b
-        is_owrt = "dropbear_2026" in b
+        # Stock announces "SSH-2.0-dropbear_2020.81"; OpenWrt builds hide
+        # the version ("SSH-2.0-dropbear").
+        is_owrt = b.startswith("SSH-2.0-dropbear") and "2020.81" not in b
         if is_owrt:
             if not seen_owrt:
                 seen_owrt, owrt_since = True, time.time()

@@ -154,6 +154,37 @@ install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
 run "injected flash corruption detected" 3 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write --test-inject-corrupt
 grep -q "VERIFY FAILED" $OUT && ok "  message: VERIFY FAILED" || bad "  message: VERIFY FAILED"
 
+echo "=== slotwrite: --ubi-at (HDR2 kernel + UBI behind it)"
+UO=$((0x700000))
+$MK $I/k.trx 0x300000 0 0x14000 --version OPENWRT-G2425G-UBI
+ff() { head -c "$1" /dev/zero | tr '\0' '\377'; }
+mkubi() {	# mkubi OUT HDR2 [GAPBYTE]
+	{ cat "$2"; ff $((UO - $(stat -c %s "$2"))); printf 'UBI#'; head -c $((0x180000)) /dev/urandom; } > "$1"
+}
+mkubi $I/ubi.bin $I/k.trx
+{ cat $I/k.trx; ff $((UO - $(stat -c %s $I/k.trx) - 1)); printf 'X'; printf 'UBI#'; head -c 4096 /dev/urandom; } > $I/ubigap.bin
+{ cat $I/k.trx; ff $((UO - $(stat -c %s $I/k.trx))); printf 'ubi#'; head -c 4096 /dev/urandom; } > $I/ubimagic.bin
+install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
+run "kernel+UBI without --ubi-at refused" 1 $SW $D/mtd4 image1 $I/ubi.bin --proc-mtd $PM --write
+run "--ubi-at unaligned refused"      1 $SW $D/mtd4 image1 $I/ubi.bin --proc-mtd $PM --ubi-at 0x700100 --write
+run "--ubi-at inside HDR2 refused"    1 $SW $D/mtd4 image1 $I/ubi.bin --proc-mtd $PM --ubi-at 0x200000 --write
+run "non-0xFF gap refused"            1 $SW $D/mtd4 image1 $I/ubigap.bin --proc-mtd $PM --ubi-at $UO --write
+grep -q "between the HDR2 image and UBI" $OUT && ok "  message: gap" || bad "  message: gap"
+run "missing UBI magic refused"       1 $SW $D/mtd4 image1 $I/ubimagic.bin --proc-mtd $PM --ubi-at $UO --write
+grep -q "no UBI EC header" $OUT && ok "  message: UBI magic" || bad "  message: UBI magic"
+run "--ubi-at 0 is a usage error"     2 $SW $D/mtd4 image1 $I/ubi.bin --proc-mtd $PM --ubi-at 0
+check "mtd4 untouched after --ubi-at refusals" '[ "$(sha $D/mtd4)" = "$SHA_IMAGE1" ]'
+run "bad block in the UBI tail refused" 1 $SW $D/mtd4 image1 $I/ubi.bin --proc-mtd $PM --ubi-at $UO --fake-bad-block 0x2000000 --write
+run "write kernel+UBI" 0 $SW $D/mtd4 image1 $I/ubi.bin --proc-mtd $PM --ubi-at $UO --write
+UL=$(stat -c %s $I/ubi.bin)
+check "  slot [0,file) == image" "cmp -n $UL $I/ubi.bin $D/mtd4"
+check "  rest of the slot erased (0xFF)" "[ \$(tail -c +$((UL+1)) $D/mtd4 | tr -d '\377' | wc -c) = 0 ]"
+check "  readback sha256 = image sha256" "grep -q \"readback.*sha256 $(sha $I/ubi.bin)\" $OUT"
+check "  HDR2 CRC still valid" "grep -q 'VERIFY OK' $OUT"
+# leave slot B corrupt again, as the bootflag tests below expect
+install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
+$SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write --test-inject-corrupt >/dev/null 2>&1
+
 echo "=== bootflag: slot B must hold a valid image"
 run "oneshot refuses corrupt slot B (CRC)" 1 $BF oneshot-slot1 --proc-mtd $PM --dev-dir $D --write --save-dir $T/save_y
 grep -q "slot B is incomplete or corrupt" $OUT && ok "  message: CRC" || bad "  message: CRC"

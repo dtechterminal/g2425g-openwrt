@@ -2,6 +2,7 @@
  * slotwrite - write an HDR2 (tclinux) image into the G-2425G *image1* slot.
  *
  *   slotwrite <mtd-dev> <expected-mtd-name> <image.trx> [--write]
+ *             [--ubi-at OFFSET]              (HDR2 part, 0xFF, UBI at OFFSET)
  *             [--proc-mtd FILE]              (test/file mode only)
  *             [--fake-bad-block OFFSET]...   (file mode only)
  *             [--test-inject-corrupt]        (file mode only)
@@ -9,6 +10,10 @@
  * Default is a dry run: everything is validated and the plan printed, flash
  * is only touched with --write.  Only the partition named exactly "image1"
  * can ever be written.
+ *
+ * --ubi-at: the file is the HDR2 image (total_len bytes, which is all the
+ * bootloader reads), 0xFF up to OFFSET, then a UBI image ("UBI#") to the end
+ * of the file.  The whole slot is erased so UBI finds no stale stock data.
  */
 #define _GNU_SOURCE
 #include "common.h"
@@ -35,7 +40,8 @@
 static void usage(void)
 {
 	fprintf(stderr,
-		"usage: slotwrite <mtd-dev> image1 <image.trx> [--write]\n"
+		"usage: slotwrite <mtd-dev> image1 <image.trx> [--write] "
+		"[--ubi-at OFFSET]\n"
 		"  test/file mode: --proc-mtd FILE [--fake-bad-block OFF]... "
 		"[--test-inject-corrupt]\n");
 }
@@ -50,7 +56,7 @@ static int hdr_byte_is_field(unsigned o)
 }
 
 struct img {
-	uint64_t fsize;
+	uint64_t fsize, ubi_off;	/* ubi_off 0: plain HDR2 image */
 	uint32_t total, crc, klen, rlen, tlen, load;
 	char version[33];
 	uint8_t sha[32];
@@ -101,9 +107,18 @@ static int validate_image(int fd, uint64_t part_size, struct img *im)
 	memcpy(im->version, h + 0x10, 32);
 	im->version[32] = 0;
 
-	if (im->total != im->fsize) {
+	if (!im->ubi_off && im->total != im->fsize) {
 		fprintf(stderr, "refuse: total_len 0x%x != file size 0x%llx "
 			"(exact match required)\n", im->total,
+			(unsigned long long)im->fsize);
+		bad = 1;
+	}
+	if (im->ubi_off && (im->ubi_off % EXPECT_ERASESIZE ||
+			    im->total > im->ubi_off ||
+			    im->fsize <= im->ubi_off + 64)) {
+		fprintf(stderr, "refuse: --ubi-at 0x%llx: must be erase-block "
+			"aligned, >= total_len 0x%x and < file size 0x%llx\n",
+			(unsigned long long)im->ubi_off, im->total,
 			(unsigned long long)im->fsize);
 		bad = 1;
 	}
@@ -129,7 +144,7 @@ static int validate_image(int fd, uint64_t part_size, struct img *im)
 		fprintf(stderr, "refuse: trailer_len 0x%x (need the stock bootram "
 			"trailer, 4 KiB..1 MiB)\n", im->tlen);
 		bad = 1;
-	} else if (sum == im->total && im->total == im->fsize) {
+	} else if (sum == im->total && im->total <= im->fsize) {
 		uint8_t t0 = 0;
 		if (read_full_fd(fd, HDR2_LEN + (uint64_t)im->klen + im->rlen,
 				 &t0, 1) < 0 || t0 != 0x5d) {
@@ -182,17 +197,35 @@ static int validate_image(int fd, uint64_t part_size, struct img *im)
 	if (!buf)
 		return -1;
 	sha256_init(&s);
-	for (uint64_t off = 0; off < im->total; ) {
-		size_t n = im->total - off < CH ? im->total - off : CH;
+	for (uint64_t off = 0; off < im->fsize; ) {
+		/* chunks break at total_len and at the UBI offset */
+		uint64_t lim = off < im->total ? im->total :
+			       off < im->ubi_off ? im->ubi_off : im->fsize;
+		size_t n = lim - off < CH ? lim - off : CH;
 		if (read_full_fd(fd, off, buf, n) < 0) {
 			perror("read image");
 			free(buf);
 			return -1;
 		}
 		sha256_update(&s, buf, n);
-		if (off + n > HDR2_LEN) {
+		if (off < im->total && off + n > HDR2_LEN) {
 			size_t skip = off < HDR2_LEN ? HDR2_LEN - off : 0;
 			crc = crc32_update(crc, buf + skip, n - skip);
+		}
+		if (off >= im->total && off < im->ubi_off)
+			for (size_t i = 0; i < n && off + i < im->ubi_off; i++)
+				if (buf[i] != 0xff) {
+					fprintf(stderr, "refuse: byte 0x%llx between the "
+						"HDR2 image and UBI is not 0xFF\n",
+						(unsigned long long)(off + i));
+					free(buf);
+					return -1;
+				}
+		if (im->ubi_off && off == im->ubi_off && memcmp(buf, "UBI#", 4)) {
+			fprintf(stderr, "refuse: no UBI EC header at 0x%llx\n",
+				(unsigned long long)im->ubi_off);
+			free(buf);
+			return -1;
 		}
 		off += n;
 	}
@@ -388,7 +421,7 @@ int main(int argc, char **argv)
 {
 	const char *pos[3] = { 0 }, *proc_mtd = NULL;
 	int npos = 0, do_write = 0, inject = 0, nsb = 1;
-	uint64_t fake_bad[MAX_FAKE_BAD];
+	uint64_t fake_bad[MAX_FAKE_BAD], ubi_at = 0;
 	int nfake = 0;
 	struct procmtd pm;
 	const struct procmtd_ent *e;
@@ -408,6 +441,11 @@ int main(int argc, char **argv)
 				return EX_USAGE;
 			}
 			nfake++;
+		} else if (!strcmp(argv[i], "--ubi-at") && i + 1 < argc) {
+			if (parse_u64(argv[++i], &ubi_at) || !ubi_at) {
+				usage();
+				return EX_USAGE;
+			}
 		} else if (!strcmp(argv[i], "--test-inject-corrupt")) {
 			inject = 1;
 		} else if (argv[i][0] == '-' && argv[i][1] == '-') {
@@ -474,6 +512,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "error: open %s: %s\n", pos[2], strerror(errno));
 		return EX_REFUSE;
 	}
+	memset(&im, 0, sizeof(im));
+	im.ubi_off = ubi_at;
 	if (validate_image(ifd, e->size, &im) < 0)
 		return EX_REFUSE;
 	{
@@ -482,6 +522,10 @@ int main(int argc, char **argv)
 		printf("image: %s\n  version \"%s\" total 0x%x kernel 0x%x rootfs 0x%x "
 		       "trailer 0x%x crc 0x%08x OK\n  sha256 %s\n", pos[2], im.version,
 		       im.total, im.klen, im.rlen, im.tlen, im.crc, hx);
+		if (im.ubi_off)
+			printf("  UBI at 0x%llx, file 0x%llx bytes\n",
+			       (unsigned long long)im.ubi_off,
+			       (unsigned long long)im.fsize);
 	}
 
 	/* 3. partition */
@@ -510,10 +554,11 @@ int main(int argc, char **argv)
 	}
 
 	uint32_t es = p.erasesize, ws = p.writesize;
-	uint64_t img_blocks = (im.total + es - 1) / es;
+	uint64_t wlen = im.fsize;	/* == total_len unless --ubi-at */
+	uint64_t img_blocks = (wlen + es - 1) / es;
 	uint64_t nblocks = img_blocks + 1;
-	if (nblocks * es > p.size)
-		nblocks = p.size / es;
+	if (nblocks * es > p.size || im.ubi_off)
+		nblocks = p.size / es;	/* UBI: no stale stock data anywhere */
 	uint64_t range = nblocks * es;
 
 	for (uint64_t b = 0; b < nblocks; b++) {
@@ -547,12 +592,13 @@ int main(int argc, char **argv)
 			printf("current slot: no HDR2 header\n");
 		}
 	}
-	printf("plan: erase %llu blocks [0x0, 0x%llx) (image %llu blocks + 1 "
-	       "stale-clear block), write 0x%x bytes in 0x%x pages (0xFF padded, "
-	       "all-0xFF pages left erased), read back and verify [0x0, 0x%llx)\n",
+	printf("plan: erase %llu blocks [0x0, 0x%llx) (image %llu blocks + %s), "
+	       "write 0x%llx bytes in 0x%x pages (0xFF padded, all-0xFF pages "
+	       "left erased), read back and verify [0x0, 0x%llx)\n",
 	       (unsigned long long)nblocks, (unsigned long long)range,
-	       (unsigned long long)img_blocks, im.total, ws,
-	       (unsigned long long)range);
+	       (unsigned long long)img_blocks,
+	       im.ubi_off ? "rest of the slot" : "1 stale-clear block",
+	       (unsigned long long)wlen, ws, (unsigned long long)range);
 
 	if (!do_write) {
 		printf("DRY RUN: nothing written. Re-run with --write to flash.\n");
@@ -589,8 +635,8 @@ int main(int argc, char **argv)
 	printf("erased %llu blocks\n", (unsigned long long)nblocks);
 
 	/* 5. write, block by block, from the image file */
-	for (uint64_t off = 0; off < im.total; off += es) {
-		size_t n = im.total - off < es ? im.total - off : es;
+	for (uint64_t off = 0; off < wlen; off += es) {
+		size_t n = wlen - off < es ? wlen - off : es;
 		size_t wl = (n + ws - 1) / ws * ws;
 		memset(fb, 0xff, es);
 		if (read_full_fd(ifd, off, fb, n) < 0) {
@@ -600,7 +646,7 @@ int main(int argc, char **argv)
 		if (part_write(&p, off, fb, wl) < 0)
 			goto out;
 	}
-	printf("wrote 0x%x bytes\n", im.total);
+	printf("wrote 0x%llx bytes\n", (unsigned long long)wlen);
 
 	/* 6. read back everything erased, compare, CRC + sha256 */
 	{
@@ -613,8 +659,8 @@ int main(int argc, char **argv)
 		sha256_init(&s);
 		for (uint64_t off = 0; off < range; off += es) {
 			memset(fb, 0xff, es);
-			if (off < im.total) {
-				size_t n = im.total - off < es ? im.total - off : es;
+			if (off < wlen) {
+				size_t n = wlen - off < es ? wlen - off : es;
 				if (read_full_fd(ifd, off, fb, n) < 0) {
 					perror("read image");
 					goto out;
@@ -628,10 +674,12 @@ int main(int argc, char **argv)
 						first = off + i;
 					mism++;
 				}
-			if (off < im.total) {
-				size_t n = im.total - off < es ? im.total - off : es;
+			if (off < wlen) {
+				size_t n = wlen - off < es ? wlen - off : es;
 				sha256_update(&s, rb, n);
-				if (off + n > HDR2_LEN) {
+				if (off < im.total && off + n > HDR2_LEN) {
+					if (off + n > im.total)
+						n = im.total - off;
 					size_t skip = off < HDR2_LEN ? HDR2_LEN - off : 0;
 					crc = crc32_update(crc, rb + skip, n - skip);
 				}
@@ -641,7 +689,7 @@ int main(int argc, char **argv)
 		sha256_hex(d, hx);
 		sha256_hex(im.sha, hx2);
 		crc = ~crc;
-		printf("readback [0x0,0x%x) sha256 %s\n", im.total, hx);
+		printf("readback [0x0,0x%llx) sha256 %s\n", (unsigned long long)wlen, hx);
 		printf("readback HDR2 CRC 0x%08x (header 0x%08x)\n", crc, im.crc);
 		if (mism) {
 			fprintf(stderr, "VERIFY FAILED: %llu mismatching bytes, first at "

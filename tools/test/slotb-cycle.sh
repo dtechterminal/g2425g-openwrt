@@ -13,9 +13,14 @@ N="$PY -I tools/test/nokia.py"
 log=logs/$name
 mkdir -p "$log"
 
-cp openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-initramfs-kernel.bin images/g2425g-slotb-test.trx
-python3 -I tools/add-bootram.py images/g2425g-slotb-test.trx backups/mtd-2026-12-01/mtd2_linux.bin images/g2425g-slotb-test-bootram.trx
-cp openwrt/build_dir/target-mipsel_24kc_musl/linux-econet_en7528/linux-6.18.64/System.map "$log/System.map"
+python3 -I tools/compose-slot.py openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin backups/mtd-2026-12-01/mtd2_linux.bin images/g2425g-slotb-test-bootram.trx
+K=openwrt/build_dir/target-mipsel_24kc_musl/linux-econet_en7528
+if [ -f $K/linux-6.18.64/System.map ]; then
+	cp $K/linux-6.18.64/System.map "$log/System.map"
+else
+	openwrt/staging_dir/toolchain-mipsel_24kc_gcc-15.3.0_musl/bin/mipsel-openwrt-linux-nm -n $K/vmlinux.debug |
+		grep -v -E ' [aNUw] ' > "$log/System.map"
+fi
 sha=$(sha256sum images/g2425g-slotb-test-bootram.trx | cut -d' ' -f1)
 echo "image sha256 $sha"
 
@@ -25,7 +30,7 @@ for f in tools/flash/build/mipsel/slotwrite tools/flash/build/mipsel/bootflag im
 done
 $N run "cd /tmp/owrt && chmod 755 slotwrite bootflag &&
 	[ \"\$(sha256sum g2425g-slotb-test-bootram.trx | cut -d' ' -f1)\" = $sha ] &&
-	./slotwrite /dev/mtd4 image1 g2425g-slotb-test-bootram.trx --write > sw.log 2>&1 &&
+	./slotwrite /dev/mtd4 image1 g2425g-slotb-test-bootram.trx --ubi-at 0x700000 --write > sw.log 2>&1 &&
 	grep -q 'VERIFY OK' sw.log && grep -q 're-locked' sw.log &&
 	mkdir -p save && ./bootflag oneshot-slot1 --write --save-dir /tmp/owrt/save > bf.log 2>&1 &&
 	grep -q DONE bf.log && echo ARMED" | tee "$log/arm.txt"

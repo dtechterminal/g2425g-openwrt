@@ -6,3 +6,4 @@ tools/flash/build/
 *.log
 __pycache__/
 logs/
+tools/test/memdump
