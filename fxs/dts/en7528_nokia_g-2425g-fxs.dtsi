@@ -2,14 +2,18 @@
 /*
  * Nokia G-2425G-A: FXS port (one line, MaxLinear PEF32001 "DUSLIC-xS").
  *
- * PROTOTYPE. No image includes this file, and every node is disabled.
- * It describes the hardware for the out-of-tree airoha_voip stack
- * (https://github.com/Sirherobrine23/airoha_voip) plus
- * fxs/patches/0001-en75xx-isi-spi-add-EN7528-CSI-for-Nokia-G-2425G.patch.
- * Evidence and VERIFIED/INFERRED status: notes/research/fxs.md.
+ * Included at the end of en7528_nokia_g-2425g.dts. Every node is
+ * disabled, so the default image has no FXS devices and no driver touches
+ * the PCM1/CSI blocks, their pin mux, or GPIO2. The drivers are the
+ * out-of-tree airoha_voip stack (https://github.com/Sirherobrine23/airoha_voip)
+ * packaged as en75xx-voip, with the EN7528 CSI patch, and the modules
+ * are loaded only by /etc/init.d/g2425g-fxs (package g2425g-fxs).
+ * Evidence, VERIFIED/INFERRED status and the bring-up procedure:
+ * notes/research/fxs.md in the port repository.
  *
- * Usage: #include "en7528_nokia_g-2425g-fxs.dtsi" at the end of
- * en7528_nokia_g-2425g.dts, then enable the nodes one stage at a time.
+ * To bring the port up, build an image with pcm0, csi0 and dxs_fxs set
+ * to "okay" (fxs.md §8). The DXS stage is chosen at load time
+ * (g2425g-fxs.main.mode); airoha,bringup-mode below is only the default.
  *
  * Hardware chain (stock firmware, 3.18.21):
  *   SoC PCM1 TDM engine @1fbd0000, pins GPIO12-15 (pinctrl group "pcm1")

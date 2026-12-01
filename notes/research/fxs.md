@@ -98,7 +98,8 @@ STEP 0 open `/dev/dxs` → 1 `FIO_DXS_BASICDEV_INIT` (polling) → 1 get version
 - Live box: no voice driver; `/proc/iomem` shows nothing at 0x1fbd0000. GIC hwirq = GIC_SHARED + 7 in `/proc/interrupts` (UART shows "GIC 9" for `GIC_SHARED 2`).
 - Kernel 6.18 has **no** upstream driver for the PCM engine, the CSI wrapper, TAPI or DXS. All of them come from out-of-tree airoha_voip.
 
-## 4. Prototype written (this session)
+## 4. Prototype written (first FXS session)
+Since packaging (§8), the canonical copies are `packages/en75xx-voip/patches/001-…` (the `fxs/patches` file is a symlink to it) and `openwrt/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi` (`fxs/dts` holds an identical copy).
 - `fxs/patches/0001-en75xx-isi-spi-add-EN7528-CSI-for-Nokia-G-2425G.patch`: adds `econet,en7528-csi-spi` to airoha_voip `src/en75xx_isi_spi.c`. Settings: CSI, read/OR/write ACK, EN7528 PCM clock start, chipScuReg entry-3 routing (`0x15c` mask `0x1f4000` set `0x80000`, and `0x130 \|= 0xc00`), and mode nibble 5.
   - It deliberately does **not** set `0x10000`, which would turn GPIO2 into the PCM reset pad.
   - Syntax-checked with the OpenWrt MIPS gcc 15.3 against the 6.18.66 headers: clean. `en75xx_pcm.c`, `en75xx_zsi.c` and `vendor/oslec/echo.c` also pass.
@@ -120,6 +121,8 @@ Stock binary reuse is impossible: the modules are 3.18.21 `.ko` files with a dif
 
 ## 6. Plan
 
+Status 2026-12-01: steps 1-3 are done (packages, DTS with the nodes disabled, firmware hook); see §8. Steps 4-6 and every stage below are still open.
+
 | # | Piece | Work | Effort | Verifiable without touching the box? |
 |---|---|---|---|---|
 | 1 | Package import | Copy airoha_voip `openwrt/package/*` into an outer-repo package dir (like `luci-theme-cortex`). Point `EN75XX_VOIP_SOURCE_DIR` at a pinned tarball. Apply patch 0001. **Drop** `+en75xx-dxs-firmware`; firmware comes from step 3. Select `kmod-en75xx-slic-dxs-ibb12`, `asterisk`, `asterisk-chan-en75xx`. | 0.5–1 d | yes, build only (once the main session frees the tree) |
@@ -127,19 +130,19 @@ Stock binary reuse is impossible: the modules are 3.18.21 `.ko` files with a dif
 | 3 | Firmware | `extract-dxs-firmware.sh` on the host, then put the files in `/lib/firmware/airoha-voice/` in a private image or copy them over scp. | 1 h | yes (done on the backup) |
 | 4 | Bridge slot override | Add an optional `maxlinear,pcm-slots = <rx tx>` to `en75xx_slic_dxs.c` (stock is 4/3), or tune `airoha,rx-slot-config`. | 2 h | compile only |
 | 5 | GPON clock lock | Hook ONU O5 to chip SCU `0x12c/0x130` (values in §2.4); coordinate with the GPON agent. Optional for SIP. | 0.5 d | no |
-| 6 | Asterisk config | SIP trunk/extension → `EN75XX/1`. UCI or LuCI later. | 0.5 d | partly |
+| 6 | Asterisk config | SIP trunk/extension → `EN75XX/0`. UCI or LuCI later. | 0.5 d | partly |
 
 **Stages that need the owner's go-ahead** (all are register/GPIO writes or module loads, so they are not allowed today). None of them needs a phone or physical access:
 
 - **(a) Release the DXS from reset: GPIO2 high.** GPIO2 is shared with dying gasp, so the owner must approve driving it. Without this step the access test may fail. Its state after the bootloader is unknown; reading it is a register read, so do it later.
-- **(b) Identify mode** (`modprobe drv_tapi_dxs; modprobe en75xx-slic-dxs`). Expect `DXS access test passed` and a ROM version read over CSI. This proves the clock, mux, CSI framing and reset together.
+- **(b) Identify mode** (`/etc/init.d/g2425g-fxs start` with mode `identify`, §8.5). Expect `DXS access test passed` and a ROM version read over CSI. This proves the clock, mux, CSI framing and reset together.
 - **(c) Voice mode.** FW download (expect FW 2.1.0), BBD IBB12 download, DC/DC start, calibration events, `/dev/en75xx-fxs0`.
 - **(d) No-phone line checks.**
   - Hook state should read on-hook.
   - GR-909 / capacitance (REN) measurement should report an open line.
   - Ring on an open line, then confirm the ring and the absence of ring-trip via TAPI events.
 - **(e) PCM slot discovery.** Have the DXS tone generator play into the PCM and capture on the SoC RX (`en75xx-fxs-bench-test`). Sweep the slot until the tone appears, then loop SoC TX back to check the other direction. airoha_voip doc 20 covers internal tone generation.
-- **(f) Asterisk.** SIP registration, and an inbound call that rings `EN75XX/1` (ring voltage on an open line).
+- **(f) Asterisk.** SIP registration, and an inbound call that rings `EN75XX/0` (ring voltage on an open line).
 
 **Needs a phone or physical presence:**
 - off-hook/on-hook and flash detection;
@@ -155,10 +158,115 @@ Stock binary reuse is impossible: the modules are 3.18.21 `.ko` files with a dif
 - *GPIO2:* the stock scripts show it is a SLIC reset, but the box's dying-gasp behaviour on it was never measured.
 - *Clocks:* writing chip SCU 0x12c/0x130/0x15c reprograms the PCM clocks and the pin mux. That is harmless to the rest of the system as far as the code shows, but it is not proven.
 - *Untested CSI timing:* airoha_voip's EN751221 CSI path is unvalidated, and EN7528 CSI exists only as our patch.
-- *Toolchain risk:* drv_tapi_dxs has only been compiled for x86 by its upstream, so a MIPS build may need fixes.
+- *Toolchain risk:* drv_tapi_dxs had only been compiled for x86 upstream. It now builds for mipsel (§8.1), but it has not run there.
 
 ## 7. Open items
 1. SoC PCM slot/bit-delay mapping against DXS slots 4/3 with offsets 1/7 (§2.4). This is bench work, not a phone.
 2. Whether stock ever sets chip SCU 0x15c bit 16 (GPIO2 as PCM reset pad). The task brief saw only bit 19, which matches the ZSI-style `set_gpio_clocksrc` called by `fxs3` (`typeSep="ZSI"`).
 3. PCM IRQ number (GIC_SHARED 11 is inferred).
 4. Exact `0xbfb00094` and `0xbfa2011c` handling in `SPI_cfg` when bit 0 of 0x94 is clear. Not decoded: the CSI path sets bit 0 first, so that branch should not run.
+
+## 8. Packages and bring-up procedure (2026-12-01)
+
+Everything in this section builds. None of it has run on the box: no module was loaded, and no GPIO or register was touched.
+
+### 8.1 What ships
+Package dirs live in `packages/` and are symlinked into `openwrt/package/` like the Cortex packages. The airoha_voip source is pinned to commit `01cb43c19f3fd3b4b49d9e8fe03cb282b77eac15` with a `PKG_MIRROR_HASH`.
+
+| Package | In image | Contents | Size (.apk) |
+|---|---|---|---|
+| `kmod-en75xx-lec` | yes | `en75xx-lec.ko` (OSLEC) | 3.4 KB |
+| `kmod-en75xx-pcm` | yes | `en75xx-pcm.ko`, `en75xx-voice.ko` (`/dev/en75xx-fxsN`) | 14.8 KB |
+| `kmod-en75xx-slic-serial` | yes | `en75xx-isi-spi.ko` (with our EN7528 CSI patch), `en75xx-zsi.ko` | 9.4 KB |
+| `kmod-en75xx-slic-dxs-ibb12` | yes | `drv_tapi_dxs.ko` (MaxLinear TAPI+DXS 1.0.0.0, IBB12), `en75xx-slic-dxs.ko` (bridge) | 81.2 KB |
+| `g2425g-fxs` | yes | `/etc/init.d/g2425g-fxs`, `/etc/config/g2425g-fxs`, uci-defaults, `keep.d` entry | 3.4 KB |
+| `en75xx-fxs-bench-test` | yes | `/usr/bin/en75xx-test` | 5.9 KB |
+| `asterisk-chan-en75xx` | no (`=m`) | `chan_en75xx.so`, `/etc/asterisk/en75xx.conf`, a dialplan sample, a device-permission init script | 15.2 KB |
+| `asterisk`, `asterisk-pjsip`, `-res-rtp-asterisk`, `-codec-ulaw/alaw`, `-bridge-simple` | no (`=m`) | feeds/telephony Asterisk 23.2.2 | about 1.7 MB with pjproject and libopenssl |
+| `g2425g-dxs-firmware` | no (off) | the two MaxLinear blobs from the owner's backup (§8.3) | 10.6 KB |
+
+- Asterisk is left out of the image because of its size and because nothing can use it until voice mode works. Install it from the local build's package feed when needed (§8.5 step 6).
+- `chan_en75xx` builds against the feed's Asterisk 23.2.2 headers with no warnings. Its line naming is `EN75XX/0` for `/dev/en75xx-fxs0`.
+- Only the DXS path is packaged. The Le9642 and ProSLIC modules are compiled, because the upstream Kbuild builds them unconditionally, but they are not packaged.
+- `drv_tapi_dxs` builds for MIPS. The only output is the usual upstream warnings (enum conversion, ignored qualifiers, missing MODULE_DESCRIPTION).
+
+### 8.2 Default-off guarantees (the image as built)
+- **DT:** `en7528_nokia_g-2425g.dts` includes `en7528_nokia_g-2425g-fxs.dtsi`. `pcm0`, `csi0` (with `dxs0`) and `dxs_fxs` are all `status = "disabled"`, so no platform or SPI device is created.
+  - The `pcm1-pins` pinctrl state is defined but only an enabled node references it, so the PCM1 mux (GPIO12-15) is not applied.
+  - `reset-gpios` is commented out, so nothing in the image requests GPIO2.
+  - GPIO16/18/21/38 are not referenced anywhere.
+- **Modules:** no FXS kmod has `AUTOLOAD`, so there are no `/etc/modules.d` entries, and OpenWrt does not autoload by modalias. Even if loaded by hand, the drivers have no enabled node to bind to.
+- **Init script:** `/etc/init.d/g2425g-fxs` does nothing unless `g2425g-fxs.main.enabled=1`.
+  - On first boot, `/etc/uci-defaults/90-g2425g-fxs` removes its `/etc/rc.d` link unless that option is already 1.
+  - It also refuses to load anything while the DT nodes are disabled, and it refuses every mode except `identify` when the firmware is missing.
+- **Asterisk:** not in the image. Asterisk's own `asterisk.general.enabled` defaults to 0.
+
+### 8.3 Firmware (never committed, never downloaded)
+```sh
+fxs/tools/extract-dxs-firmware.sh backups/mtd-2026-12-01/mtd3_rootfs.bin /some/private/dir
+```
+This writes `/some/private/dir/airoha-voice/{DXS_FW.bin,DXS_BBD_IBB12.bin}` and checks their hashes. There are two ways to get the files onto the box:
+- **In the image (private image only):** select `g2425g-dxs-firmware` in menuconfig, then build with `G2425G_DXS_FIRMWARE_DIR=/some/private/dir make ...`. The directory can also be set in the menuconfig string `CONFIG_G2425G_DXS_FIRMWARE_DIR`. If the package is selected and the files are missing, or their SHA-256 does not match the stock copies, the build stops with an explicit message. Run `make package/g2425g-dxs-firmware/clean` after changing the directory.
+  - Do not add the package to `configs/g2425g-test.diffconfig`.
+  - Do not publish an image built with it.
+- **On the box:** copy the files to `/lib/firmware/airoha-voice/`. The `g2425g-fxs` package's keep.d entry keeps them across sysupgrade.
+
+### 8.4 Build an FXS-capable image (step 1, build host only)
+1. In `openwrt/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi`, change `status = "disabled"` to `"okay"` on `pcm0`, `csi0` and `dxs_fxs`. Leave `reset-gpios` commented out.
+2. Optionally add the firmware (§8.3).
+3. Run `make -j$(nproc)`, then check the kernel size (`kernel_len` at 0x50 of the HDR2 `kernel` member of the sysupgrade tar must be ≤ 0x5f0000).
+4. Install the image with the usual sysupgrade into slot B.
+
+An image with the nodes enabled is still inert at boot: the modules are not loaded and the init script is off. Do not commit the `okay` edit to the default image.
+
+### 8.5 Bring-up stages, each one needs the owner's go-ahead at that moment
+All of these steps load modules that write SoC registers:
+- PCM clock: chip SCU 0x12c/0x130;
+- pin mux 0x15c: PCM1 pins GPIO12-15;
+- SYS SCU 0x94 interface nibble = 5 (CSI);
+- reset pulses: SYS 0x834 bit 0 (CSI wrapper) and bit 11 (PCM1).
+
+0. **Read-only pre-check.**
+   - `/etc/init.d/g2425g-fxs info` shows the DT status, the firmware hashes and the module state.
+   - Optionally read the GPIO2 level: data register `0x1fbf0204` bit 2, output enable `0x1fbf0214` bit 2 (airoha pinctrl layout, INFERRED for EN7528). This is a register read, so it also needs the owner's OK. If GPIO2 is low, the DXS is held in reset and step 1 will fail.
+1. **Identify, GPIO2 untouched.** This is a CSI access test only: no firmware, no line voltage.
+   ```sh
+   uci set g2425g-fxs.main.enabled=1; uci set g2425g-fxs.main.mode=identify; uci commit g2425g-fxs
+   /etc/init.d/g2425g-fxs start; /etc/init.d/g2425g-fxs info
+   ```
+   Pass means dmesg shows `DXS access test passed`. Do not run `/etc/init.d/g2425g-fxs enable` yet; the stack then loads only on a manual `start`.
+2. **Release the SLIC from reset: this DRIVES GPIO2.** It is the dying-gasp line (§2.3), so get the owner's explicit sign-off at this point.
+   - Only do this if step 1 failed and GPIO2 reads low, or if a controlled reset is wanted.
+   - Uncomment `reset-gpios = <&pinctrl 2 GPIO_ACTIVE_LOW>;` in the dtsi, rebuild, then sysupgrade.
+   - When `drv_tapi_dxs` probes, it requests GPIO2 as an output: it drives it high (deasserted), then pulses it low for `reset-interval-ms` (10 ms). Afterwards GPIO2 stays claimed and driven high until the module is unloaded.
+   - Repeat step 1 afterwards.
+3. **Staged DXS start.** For each mode in turn, `firmware` → `start` → `bbd` → `calibrate` → `voice`, run:
+   ```sh
+   uci set g2425g-fxs.main.mode=<mode>; uci commit g2425g-fxs; /etc/init.d/g2425g-fxs restart
+   ```
+   - From `firmware` on, the firmware files are needed.
+   - From `calibrate` on, the DC/DC converter starts and puts voltage on the line.
+   - `voice` registers `/dev/en75xx-fxs0`.
+   - The `stop` action (`rmmod` in reverse) is untested for `drv_tapi_dxs`. If it fails, reboot between stages; the modules come back only on a manual `start`.
+4. **Line checks without a phone, and PCM slot discovery,** using `en75xx-test /dev/en75xx-fxs0 ...` (§6 (d) and (e)).
+5. **Load at boot:** `/etc/init.d/g2425g-fxs enable`. The UCI option survives sysupgrade, and the uci-defaults script keeps the rc.d link as long as `enabled=1`.
+6. **Asterisk.**
+   - Copy the apks from `openwrt/bin/packages/mipsel_24kc/{base,telephony,packages}` (asterisk, asterisk-pjsip, asterisk-res-rtp-asterisk, asterisk-codec-ulaw, asterisk-codec-alaw, asterisk-bridge-simple, asterisk-chan-en75xx, and the libpj*/libopenssl dependencies) and run `apk add --allow-untrusted`. They must come from the same build as the running image.
+   - Configure `/etc/asterisk/en75xx.conf` (`[line0]`), pjsip and the dialplan. A sample is in `/usr/share/asterisk-chan-en75xx/extensions.conf.sample`.
+   - Then run `uci set asterisk.general.enabled=1; uci commit asterisk; /etc/init.d/asterisk restart`.
+
+**Turn it off again:**
+```sh
+uci set g2425g-fxs.main.enabled=0; uci commit g2425g-fxs; /etc/init.d/g2425g-fxs disable
+reboot
+```
+Or sysupgrade back to an image with the nodes disabled.
+
+### 8.6 Untested
+- Everything at runtime: CSI framing and timing on EN7528, the PCM clock and mux values, the GPIO2 polarity and its interaction with dying gasp.
+- `drv_tapi_dxs` on MIPS, firmware and BBD download, calibration, slot mapping (§7.1), `rmmod` of the TAPI driver, and `chan_en75xx` with this SLIC.
+- The init script was syntax-checked on the host only.
+
+### 8.7 Image impact (build of 2026-12-01)
+- HDR2 `kernel_len` went from 0x36d2c2 to 0x36d561. Only the DTB changed. That is well under the 0x5f0000 limit (margin 0x282a9f).
+- The squashfs rootfs went from 6,301,696 to 6,386,688 bytes (+83 KB), and the sysupgrade file from 9,902,346 to 9,994,506 bytes.

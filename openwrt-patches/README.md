@@ -28,3 +28,11 @@ as the fallback (System > System > Language and Style). Some
 of the selected apps (SQM, nlbwmon, WireGuard) need kernel modules, so they
 only work from a full image build, not from packages installed on an older
 image.
+
+The FXS (analog phone) stack is in ../packages too: en75xx-voip (kernel
+modules, pinned airoha_voip commit), g2425g-fxs (init script, off by
+default), asterisk-chan-en75xx (=m) and g2425g-dxs-firmware. The last one
+is never selected in the committed config: it installs the owner's
+MaxLinear blobs from G2425G_DXS_FIRMWARE_DIR and fails the build if they
+are absent. Patch 0009 adds the FXS DT nodes, all disabled. Bring-up
+procedure: ../notes/research/fxs.md §8.
