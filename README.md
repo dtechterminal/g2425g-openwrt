@@ -26,6 +26,7 @@ its own if OpenWrt keeps failing to boot.
 | LuCI over HTTPS, with the Cortex UniFi-style theme and views | ✅ |
 | SQM, nlbwmon, WireGuard, adblock-fast, UPnP, DDNS | ✅ in the image |
 | Internet speed test (speedtest.net servers, from the dashboard or on a schedule) | ✅ measures the router's own path to the internet, so a slower link on that path caps it |
+| Internet latency to Google, Microsoft and Cloudflare (editable, up to 6 hosts) | ✅ every minute from the router: ICMP, or the TCP handshake to port 443 for hosts that drop ping; favicons fetched by the router |
 | LEDs | mapped in the device tree; the Wi-Fi LEDs aren't yet checked by eye |
 | GPON / fibre WAN | ❌ research only, see [notes/research/gpon.md](notes/research/gpon.md) |
 | FXS phone port (PEF32001) | 🧪 driver works on the box (dial tone, ringing, audio both ways checked without a handset); needs **your own** firmware, see [Phone port](#phone-port-fxs) |
@@ -39,7 +40,7 @@ There is no Wi-Fi 6: neither radio supports 802.11ax.
 | Path | What |
 |---|---|
 | `openwrt-patches/` | The OpenWrt tree changes (`git format-patch`), plus build instructions in its README |
-| `packages/` | Extra OpenWrt packages: `luci-theme-cortex`, `luci-app-cortex` (UniFi-style UI), the FXS stack, the voice config and TR-069 client (`g2425g-voice`, `g2425g-cwmp`, `easycwmp`), client naming (`cortex-clientid`) and the speed test (`cortex-speedtest`) |
+| `packages/` | Extra OpenWrt packages: `luci-theme-cortex`, `luci-app-cortex` (UniFi-style UI), the FXS stack, the voice config and TR-069 client (`g2425g-voice`, `g2425g-cwmp`, `easycwmp`), client naming (`cortex-clientid`), the speed test (`cortex-speedtest`) and internet latency (`cortex-latency`) |
 | `configs/` | Build config (`g2425g-test.diffconfig`, pinned `feeds.conf`) and the files overlay (first-boot defaults, early SSH, boot-count/commit logic, the slot backend for the web UI) |
 | `tools/flash/` | `slotcompose`, `slotwrite`, `bootflag`, `kernelwrite`: small static C tools that build and write slot B and the boot flag, with a host test suite |
 | `tools/compose-slot.py` | The PC-side twin of `slotcompose`: slot-B image = OpenWrt factory image + the bootram trailer from *your* slot A |
