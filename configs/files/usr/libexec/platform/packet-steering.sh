@@ -5,7 +5,8 @@
 #
 # The generic script does the Ethernet part: econet_eth takes its interrupt
 # and runs its softirq NAPI on CPU0, and RPS spreads the stack work over
-# CPUs 1-3 (notes/research/hw-accel.md §5).
+# CPUs 2-3, the core CPU0 does not share with its sibling VPE CPU1
+# (notes/research/hw-accel.md §5).
 #
 # Wi-Fi: the two mt76 radios (MT7603E, MT7663) run RX and TX-done in NAPI
 # threads, napi/phyN-M. Their interrupts (INTx on the MT7603E, MSI on the

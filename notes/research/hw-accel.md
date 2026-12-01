@@ -143,7 +143,21 @@ numbering. The MIPS GIC differs in two ways:
 
 So it never found the econet_eth interrupt. It then chose by load alone, which gave CPU0. With the fix,
 its default mode gives eth0 `rps_cpus` = `e`. The lan* DSA ports keep 0, because the script skips
-devices with `lower_*` links. This box has no `/sys/kernel/irq` (no SPARSE_IRQ), so the fix parses
+devices with `lower_*` links.
+
+**SMT siblings (second netifd commit, "keep RPS off the SMT siblings of the interrupt CPUs").** With
+`e`, a flow hashed to CPU1 competes with the NAPI on CPU0, because both VPEs share core 0's pipeline.
+Which CPUs the flows land on depends on the per-boot hash seed, so the results above varied from boot
+to boot. A same-boot, same-driver A/B on the image driver (4 UDP flows, 64 B, CPU path):
+
+| offered | `e` (CPUs 1-3) | `c` (CPUs 2-3), two runs |
+|---|---|---|
+| 40k pps | 97.4% delivered, CPU0 100%, CPU1 71% | 101.5% / 101.6%, CPU0 66% / 87% |
+| 60k pps | 60.4% | 91.6% / 95.8% |
+
+So the script now leaves out the `thread_siblings_list` of the interrupt CPUs while other cores
+remain. On this box that gives eth0 `c`; a dry run on the box printed `echo c > …/eth0/…/rps_cpus`.
+Systems without SMT get the same mask as before. This box has no `/sys/kernel/irq` (no SPARSE_IRQ), so the fix parses
 `/proc/interrupts`.
 
 The board hook no longer forces RPS off; see §5.3 for what it does now. IRQ affinity: the MIPS GIC
@@ -220,7 +234,17 @@ So 20 µs / 16 frames changes nothing measurable. 100 µs / 64 frames does three
 It does not fix the 60k pps case in boot B. There, the limit is CPU1 doing RPS work on the
 interrupt CPU's core (§5.1).
 
-The §9 lockup repro passed with the module at 20 µs / 16 and RPS `e`: 100.6% delivered, no warnings.
+**Clean A/B after the box was power-cycled** (patch 109 module, RPS `c`, one boot, two rounds):
+
+| setting | 40k pps: delivered, CPU0, IRQ/s | 60k pps: delivered, CPU0, IRQ/s |
+|---|---|---|
+| off | 101.1 / 100.4%, 100% / 100%, 55.8k / 58.6k | 90.8 / 90.3%, 100% / 100%, 51.0k / 50.4k |
+| 100 µs / 64 | 101.6 / 100.5%, **85% / 70%**, **40.1k / 39.9k** | **100.0 / 99.4%**, 82% / 86%, 39.5k / 39.0k |
+
+The §9 lockup repro passed twice:
+- at 20 µs / 16 with RPS `e`: 100.6% delivered;
+- at the **100 µs / 64 default with RPS `c`**: 105.2% delivered (the PC also counts other traffic),
+  CPU0 29%, no lockup, RCU or oops messages.
 
 ### 5.3 Wi-Fi off CPU0 (chip-docs plan #10)
 
@@ -263,7 +287,7 @@ The work runs in the NAPI threads `napi/phy0-0` and `napi/phy1-0` (two each), an
 | econet-eth patch 107 (PPE egress through GDM2; debugfs `test_bind` 1/2/0) | `…/107-…` | drop the patch; at runtime nothing binds unless `en75_ppe=1` |
 | econet-eth patch 108 (QDMA RX interrupt moderation, `ethtool -C eth0 rx-usecs N rx-frames M`) | `…/108-…` | drop the patch; at runtime `ethtool -C eth0 rx-usecs 0 rx-frames 1`, or load with `rx_coal_usecs=0` |
 | econet-eth patch 109 (probe always quiesces the PPE: GLO_CFG, FLOW_CFG, cache, table base; remove points the GDM ports back at the CPU before stopping it) | `…/109-…` | drop the patch |
-| netifd packet-steering MIPS GIC fix (eth0 RPS = CPUs 1-3) | openwrt `package/network/config/netifd/files/usr/libexec/network/packet-steering.uc` | revert that commit; at runtime `uci set network.@globals[0].packet_steering=0` |
+| netifd packet-steering: MIPS GIC fix, then SMT siblings left out (eth0 RPS = CPUs 2-3) | openwrt `package/network/config/netifd/files/usr/libexec/network/packet-steering.uc` | revert those two commits; at runtime `uci set network.@globals[0].packet_steering=0` |
 | Board steering hook: no longer forces RPS off; keeps the mt76 NAPI threads on core 1 (§5.3) | `configs/files/usr/libexec/platform/packet-steering.sh` | delete the file, `/etc/init.d/packet_steering reload` |
 | iperf3, libiperf3, ethtool | box overlay | `apk del iperf3 libiperf3 ethtool` |
 
@@ -552,6 +576,14 @@ Evidence against, or not yet shown:
   The image driver never touches the PPE when `en75_ppe=0`. Patch 109 makes every probe start from a
   disabled engine, and every remove hand the GDM forwarding back to the CPU first. Ship 109 in any
   image where the PPE can be loaded.
+- Patch 109 on the box: with the PPE on and a flow bound, the engine read GLO_CFG 0x20d, FLOW_CFG
+  0x3f7c0 and TB_BASE set, and GDM1 fwd_cfg 0x03f04004 (to the PPE). After unloading to the image
+  driver, it read GLO_CFG 0x3603, FLOW_CFG 0, TB_BASE 0 and GDM1 0x03f00000, the same as at power-on.
+  TCP 22, TCP 53 and DNS from the PC worked.
+  - The image driver's probe resets the frame engine (reset controller), which also returns the PPE
+    to its power-on values (GLO_CFG 0x3603, FLOW_CFG 0). So leftover PPE registers are unlikely to
+    explain the 21:00 outage on their own; another FE or switch setting may have been involved.
+    Not found.
 
 So: load the engine by default in the next slot-B image, so it gets runtime across real traffic. Make
 fw4 hardware offload the default only after the owner test (§8.5) and a GPON egress test (§13).
