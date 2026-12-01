@@ -27,6 +27,8 @@ PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
 PKG_BUILD_DEPENDS:=asterisk
+# Plain MIPS32, not MIPS16: runs for every 20 ms voice frame.
+PKG_BUILD_FLAGS:=no-mips16
 
 include $(INCLUDE_DIR)/package.mk
 

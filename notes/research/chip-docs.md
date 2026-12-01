@@ -311,7 +311,7 @@ repeated as work items here; where an item depends on them it says so.
 | 1 | **Turn on fw4 software flow offloading by default** (`firewall.@defaults[0].flow_offloading=1` in a uci-defaults file; keep `flow_offloading_hw` off until GDM2 egress works). | ~10x less CPU per forwarded packet after a flow's first packets, Wi-Fi included (`hw-accel.md` §8.4: 27% → 3% CPU at 8k pps); the NAT ceiling moves from ~60k pps per CPU towards the wire/radio limit | 1 h | low | the §8.3 hairpin with and without; `[OFFLOAD]` in `/proc/net/nf_conntrack`; a Wi-Fi client iperf3 to a LAN host with per-CPU `/proc/stat` |
 | 2 | **PPE → GDM2/PON egress** (in progress in another session), then `en75_ppe=1` + `flow_offloading_hw=1` by default, with the QDMA1 HWFWD buffers stock set up. | internet (LAN→GPON) NAT at line rate for ~1% CPU, as measured LAN↔LAN (85k pps at 1% CPU vs 62k pps capped at 86%); econet_eth PR #18 reports 838-939 Mbit/s at 93-97% idle on a sibling EN7528DU board [W] | (other session) | medium | iperf3 through the real WAN, `bind=` in `/sys/kernel/debug/econet_ppe/foe`, `top` |
 | 3 | **IGMP snooping on br-lan** (`option igmp_snooping '1'` on the bridge device), so the mt7530 MDB offload is used. **Done 2026-12-01** (`hw-accel.md` §12): uci-defaults + Cortex toggle; live test on the box (temporary, reverted); mt7530 patch 730 keeps the CPU port in MDB entries (build-only). | multicast stops flooding every LAN port and both radios (IPTV, busy mDNS/SSDP); Wi-Fi airtime saved | 1 h | low | `bridge mdb show`; a multicast iperf3 stream and per-port switch MIB counters |
-| 4 | **MIPS16 off for hot userspace**: `PKG_BUILD_FLAGS:=no-mips16` in `packages/opencore-amr`; asterisk, ucode and uhttpd through local feed patches, or `CONFIG_USE_MIPS16=n` in the diffconfig. | 10-40% less CPU in those processes [I]: AMR transcoding, LuCI RPC latency, the ucode speed-test client | 0.5 d (+ flash-space check; the UBI slot is 27 MiB) | low | `time` a 60 s AMR encode on the box; a `ubus call` latency loop; rootfs size before/after |
+| 4 | **MIPS16 off for hot userspace** (done, §10: ucode VM -41-45%, AMR-NB -52% CPU, +66 KB squashfs): `PKG_BUILD_FLAGS:=no-mips16` in `packages/opencore-amr`; asterisk, ucode and uhttpd through local feed patches, or `CONFIG_USE_MIPS16=n` in the diffconfig. | 10-40% less CPU in those processes [I]: AMR transcoding, LuCI RPC latency, the ucode speed-test client | 0.5 d (+ flash-space check; the UBI slot is 27 MiB) | low | `time` a 60 s AMR encode on the box; a `ubus call` latency loop; rootfs size before/after |
 | 5 | ~~**MIPS32r2 `maddu` checksum**~~ **already done upstream**: OpenWrt moved the realtek patch (3d1645ee26d6) to generic `pending-6.18/344` (818516b92c, with a prefetch), so the econet kernel already builds it; nothing to carry. | measured on the box with a test module (`hw-accel.md` §11): 1.65x hot, 3.0x cold for a 1460-byte segment | 0 | — | `checksum_kunit` 5/5 and an exhaustive 4.96M-case check in QEMU and on the box (`tools/test/csum-bench`) |
 | 6 | **QDMA interrupt coalescing via `ethtool -C`** (the QDMA RX/TX delay-interrupt registers). Hand this to the econet_eth session rather than doing it here. Mainline airoha_eth has no `.set_coalesce` to copy either [W]. | small-packet RX is IRQ/softirq-bound on CPU0 (39k pps of 64-byte RX = 100% CPU0); batching polls maybe gives 10-30% more pps [I] | 0.5 d | low (defaults stay 0) | 64-byte UDP RX pps at 0% loss, IRQ counts in `/proc/interrupts` |
 | 7 | **Wi-Fi flows in the PPE**: port `airoha_whnat.c` (airoha_all, GPL) onto econet_eth + a small mt76 RX/TX hook. This is the GPL counterpart of stock's `ra_sw_nat_hook_*` / `qdma_to_wifi_fast_tx` path. Do it only after #1 and #2, and only if #1's measurements show Wi-Fi NAT still CPU-bound. | Ethernet→Wi-Fi frames arrive already NATed and go driver-to-driver; Wi-Fi→WAN NAT runs in the PPE. Maybe 1.3-2x less CPU per Wi-Fi packet than the software flowtable [I] | 1-2 weeks | medium-high (two drivers, out-of-tree hooks) | Wi-Fi client iperf3 to WAN/LAN at the radios' real rates, with per-CPU load |
@@ -409,3 +409,85 @@ sampling accuracy with the shared-TC counter split; kernel call-graph quality; `
 §8.3 hairpin of `hw-accel.md` (the plan's measurement). First commands on the debug image:
 `dmesg | grep -i 'performance counters'`, `perf stat -a -e cycles,instructions sleep 5`,
 `grep perf /proc/interrupts`, `perf record -a -g -- sleep 10`, `perf report --stdio | head -50`.
+
+## 10. MIPS16 off for hot userspace (plan #4): what was done
+
+Status: **built; measured on the box from `/tmp` (ucode, opencore-amr, uhttpd); not yet in an image.**
+The box was not changed: everything ran from `/tmp` and was removed afterwards.
+
+**How it is switched off.** OpenWrt's own per-package switch is `PKG_BUILD_FLAGS:=no-mips16` (the old
+`PKG_USE_MIPS16:=0` is gone). `include/package.mk` adds `-mips16 -minterlink-mips16` to a package's CFLAGS
+when `CONFIG_USE_MIPS16=y` unless the package opts out. Three ways were considered:
+- `CONFIG_USE_MIPS16=n` for the whole image: simple, but it grows every binary (busybox, hostapd,
+  dnsmasq, ...) for no gain, since only a few processes are CPU-hot.
+- Patching each feed Makefile (ucode, uhttpd, rpcd, ...) and the telephony feed's asterisk: core-package
+  edits are one commit, but the telephony and other feeds are pinned clones with no patch mechanism in
+  `ci/build.sh`, and every feed bump would have to carry the edits.
+- **Chosen:** one small build-system commit on the openwrt branch ("build: add CONFIG_PKG_NO_MIPS16, a
+  per-image list of packages built without MIPS16"), so the list lives in the tracked diffconfig:
+  `CONFIG_PKG_NO_MIPS16="asterisk ucode uhttpd rpcd ubus libubox json-c zlib"`. A listed source package
+  (`PKG_NAME`) gets `no-mips16` added to its build flags. Feed packages need no edits.
+  Listing or unlisting a package changes its *prepare* stamp, so the build directory is recreated. A
+  first version used the configure stamp; ucode then reconfigured but stayed MIPS16, because
+  `cmake.mk` passes CFLAGS through the environment and CMake only reads them on the first run of a build
+  directory (`CMakeCache.txt` kept `-mips16`). A clean tree (CI) is not affected either way.
+- Our own packages set `PKG_BUILD_FLAGS:=no-mips16` in their Makefiles: `opencore-amr`,
+  `asterisk-chan-en75xx` (runs for every 20 ms voice frame) and `asterisk-codec-amr`.
+
+Hot set and why: asterisk (all its subpackages: core, `res_rtp_asterisk`, codecs, `res_pjsip*`); ucode
+(`libucode` is the VM for LuCI's `uhttpd-mod-ucode`, rpcd's ucode plugins, `cortex-clientid` and the
+`cortex-speedtest` client) plus its modules; uhttpd; rpcd; the RPC path under them (`libubus`/`ubusd`,
+`libubox`/`libblobmsg_json`, `json-c`); zlib(-ng). pjproject was left MIPS16: in Asterisk it only parses
+SIP signalling, a few messages per call. No profiler shows other hot userspace on this box (no
+`PERF_EVENTS`, §9); at idle `top` shows no userspace process above 0%.
+
+**Measured on the box** (`time -p` user+sys seconds, mean of 3 interleaved rounds, nice 5, box otherwise
+idle, box lock held; MIPS16 = the installed `/usr/bin/ucode` and libraries; MIPS32 = the rebuilt
+binaries run from `/tmp` with `LD_LIBRARY_PATH`):
+
+| Benchmark | MIPS16 | MIPS32 | CPU change |
+|---|---|---|---|
+| ucode VM: recursive `fib(22)` | 0.873 s | 0.477 s | **-45%** |
+| ucode strings: 5000× `sprintf`/`split`/regex | 0.967 s | 0.863 s | -11% |
+| ucode arrays/objects: push, `sort` 20k, 20k key writes | 2.467 s | 1.447 s | **-41%** |
+| ucode JSON: 100× `sprintf('%J')` + `json()` of a 200-client document | 2.953 s | 2.343 s | -21% (-10% with only `libucode` swapped; `json-c` gives the rest) |
+| AMR-NB encode, MR122, per 20 ms frame (1500 frames) | 2294 µs | 1107 µs | **-52%** |
+| AMR-NB decode, per 20 ms frame | 468 µs | 228 µs | **-51%** |
+| uhttpd static file, 500 GETs of `luci.js` (29.6 KB) / `index.html` | 87-89% of server CPU is kernel time | same | none measurable: user ticks 104 vs 135 over all runs, within the 10 ms tick sampling noise |
+
+The AMR output is bit-identical (same checksum over 1500 encoded+decoded frames). One AMR call
+(encode + decode every 20 ms) goes from 13.8% to 6.7% of one VPE. The AMR benchmark is a 50-line C
+program linked against `libopencore-amrnb` (`Encoder_Interface_Encode`/`Decoder_Interface_Decode` on
+synthetic speech-like PCM); the ucode one is a script with the four cases above.
+
+**Not measured:** Asterisk transcoding (G.711 ↔ slin): the FXS line is in use, so Asterisk was not
+touched. LuCI page rendering through `uhttpd-mod-ucode`: a private second uhttpd with the LuCI handler
+on a loopback port did not serve requests (the stock MIPS16 instance exited and the MIPS32 one hung on
+the first `/cgi-bin/luci/` request, without the real instance's `-u /ubus -r` options), so that path is
+covered only by the ucode VM numbers above. rpcd, ubusd and zlib were built but not benchmarked: they are
+running system daemons and replacing them is not a `/tmp` test.
+
+**Size.** Per package, installed files (raw) and the package's own files squashed with the image's
+options (xz, 256 KiB blocks):
+
+| Package (all subpackages) | Raw MIPS16 → MIPS32 | squashfs-xz |
+|---|---|---|
+| asterisk (10 subpackages in the image) | 3.87 → 4.86 MB (+25%) | +45.2 KB |
+| ucode (+ 10 modules) | 570 → 705 KB (+24%) | +12.0 KB |
+| opencore-amr (amrnb + amrwb) | 186 → 227 KB (+22%) | +2.7 KB |
+| libubox | 78 → 103 KB (+31%) | +1.5 KB |
+| json-c | 50 → 66 KB (+33%) | +1.2 KB |
+| rpcd | 102 → 122 KB (+20%) | +1.2 KB |
+| zlib-ng | 83 → 107 KB (+30%) | +1.2 KB |
+| ubus | 59 → 67 KB (+14%) | +1.0 KB |
+| uhttpd | 93 → 110 KB (+18%) | +0.7 KB |
+
+MIPS32 code compresses much better than MIPS16, so the flash cost is small. The whole-image check:
+the last image's `root.squashfs` (owner config, Asterisk built in) unpacked, the MIPS32 files swapped in
+(143 files) and re-squashed: **11,754,126 → 11,822,006 bytes (+66 KB)**, raw +1.23 MB. The sysupgrade
+image is 15.4 MB in a 27 MiB UBI slot, so it fits with ample room. When Asterisk is installed as apks
+into the overlay instead (the test diffconfig has it `=m`), the apks grow by 232 KB in total (gzip), against
+~7.5 MB free in the overlay. RAM: the larger text is shared and paged from squashfs; not measured.
+
+Build note: the shared `.config` now carries the `CONFIG_PKG_NO_MIPS16` line and `libopencore-amrnb/wb=m`
+(both already in the tracked diffconfig), and `bin/packages` holds the MIPS32 apks of these packages.

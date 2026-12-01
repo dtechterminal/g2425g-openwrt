@@ -173,6 +173,13 @@ CONFIG_PACKAGE_uhttpd=y
 CONFIG_PACKAGE_uhttpd-mod-ubus=y
 CONFIG_PACKAGE_uhttpd-mod-ucode=y
 CONFIG_PACKAGE_wireguard-tools=y
+# Hot userspace as plain MIPS32 instead of MIPS16 (needs the
+# CONFIG_PKG_NO_MIPS16 patch on the openwrt branch). Source package names:
+# asterisk (all its codec/chan/res modules), uhttpd, ucode (+ ucode-mod-*),
+# rpcd, the ubus/libubox/json-c RPC path and zlib(-ng). Our own hot packages
+# (opencore-amr, asterisk-chan-en75xx, asterisk-codec-amr) set
+# PKG_BUILD_FLAGS:=no-mips16 in their Makefiles. See notes/research/chip-docs.md §10.
+CONFIG_PKG_NO_MIPS16="asterisk ucode uhttpd rpcd ubus libubox json-c zlib"
 CONFIG_PREINITOPT=y
 CONFIG_SQLITE3_COLUMN_METADATA=y
 CONFIG_SQLITE3_DYNAMIC_EXTENSIONS=y

@@ -46,6 +46,8 @@ PKG_SOURCE_URL:=https://github.com/traud/asterisk-amr.git
 PKG_SOURCE_VERSION:=420ab33f236e15955351e45bf9fbb256228afe21
 PKG_SOURCE_DATE:=2026-05-01
 PKG_MIRROR_HASH:=skip
+# Plain MIPS32, not MIPS16: runs for every 20 ms voice frame.
+PKG_BUILD_FLAGS:=no-mips16
 
 PKG_MAINTAINER:=G-2425G OpenWrt port
 PKG_LICENSE:=Unlicense Apache-2.0
