@@ -10,7 +10,7 @@ Evidence tags as elsewhere: **[V]** verified on this box or in code/binaries, **
 | Block | On EN7528? | Evidence | Driver status | Gain on this box | Effort | Risk |
 |---|---|---|---|---|---|---|
 | PPE / FoE HW NAT (FE 0x1fb50c00) | yes | stock `hw_nat.ko`/`fe_core.ko`; SDK `foe_fdb_7528.h`; FE map in econet_eth | **ported**: econet-eth patch 102 (from community PR #18), off unless `en75_ppe=1` [V, §8]; per-flow counters (patch 105) [V, §10]; GDM2/WAN egress (patch 107, entry encoding checked, **not tested with traffic**, §13) | large: a NATed UDP flow at 85k pps for 1% CPU, where the CPU path tops out at ~60k pps for 86% of a CPU | done (≈2.9k LOC) | medium: driver on the only network path; off by default |
-| QDMA hardware QoS (32 channels × 8 queues, SP/WRR, per-channel rate limit) | yes | stock `qdma_lan.ko` symbols; register readback on the box [V, §15] | **ported**: econet-eth patch 110, tc ETS + HTB offload, off unless `hw-tc-offload` is on [V, §15] | a 20 Mbit/s cap held within 6%, strict priority and WRR measured; no CPU saving for box-generated traffic at 20 Mbit/s (§15.3) | done | low (inert by default) |
+| QDMA hardware QoS (stock API: 32 channels × 8 queues, SP/WRR, per-channel rate limit; on EN7528 only 8 channels have their own scheduler mode, the mode words alias [V, §15.1]) | yes | stock `qdma_lan.ko` symbols; register readback on the box [V, §15] | **ported**: econet-eth patch 110, tc ETS + HTB offload on channels 0..7, off unless `hw-tc-offload` is on (needs `ethtool`, not in the image) [V, §15] | a 20 Mbit/s cap held within 6%. Strict priority versus a FIFO baseline, and WRR 3:1 / 1:3, measured. Ping under load: 2.3 ms with an fq_codel leaf, 47 ms with the default pfifo leaf. No CPU saving for box-generated traffic at 20 Mbit/s (§15.3) | done | low (inert by default) |
 | QDMA (2 engines, 4 IRQ banks each) | yes | stock `/proc/interrupts` qdma_lan 4 IRQs; airoha_all en7528.dtsi | econet_eth uses 1 IRQ per QDMA | small at 100 Mbit/s; IRQ banks could split RX/TX-done | medium | medium |
 | RX checksum (GDM) | partly | GDM1 FWD_CFG 0x02300000 (TCP/UDP check bits 20-21 on). RX descriptor parser flags are **zero while the PPE is off** [V, §4.3] | econet_eth: was "trust everything"; now flag-checked (patch 101) | none until the PPE runs | — | — |
 | TX checksum / SG / TSO | yes (TX desc ICO/UCO/TCO; TSO v1 per airoha_all) | `qdma_desc.h`; airoha_all `airoha_tso.c`; PR #13 commit cb9d4cf | TX csum **on** with patch 102 (GDM +0x0 bit 0 for DSA), SG/TSO not | small: box TCP TX 94 → 81 cpu%/100Mb [V] | done | low (`ethtool -K eth0 tx off`) |
@@ -1155,11 +1155,28 @@ fw4 reload`.
 **Status 2026-12-01: tested on the box with a hand-loaded module (swapped back afterwards); not in an
 image yet.** It is inert unless `hw-tc-offload` is turned on, and that is off by default.
 
+Patch 110 was revised the same evening after a review (openwrt commit "QDMA QoS: aliased mode words,
+per-queue in-flight cap, leaf routing"). The first version had three real problems, all fixed and
+re-tested below (§15.4):
+- a root ETS delete left every channel in the ETS mode (aliased mode words);
+- nothing bounded how many ring descriptors a throttled queue could hold;
+- the "strict priority works" result did not separate strict priority from a plain FIFO.
+
 ### 15.1 What the hardware has and where the layout came from
 
-Each QDMA (QDMA0 = GDM1/LAN, QDMA1 = GDM2/WAN) has 32 TX channels of 8 queues. Each channel has:
+The stock driver's API has 32 TX channels of 8 queues per QDMA (QDMA0 = GDM1/LAN, QDMA1 = GDM2/WAN).
+Each channel has:
 - a scheduler: strict priority, WRR, or WRR on the low N queues with the queues above them strict;
 - an egress token-bucket rate limiter.
+
+**Only 8 channels have their own scheduler mode on EN7528 [V].** The stock driver keeps one mode word
+per 8 channels at 0x180, 0x184, 0x188 and 0x18c. On the box, a write to channel 1's nibble in 0x180 read
+back in all four words (0x11111171 everywhere), and a root ETS that wrote 0x180 made all four read
+0x77777777. So channel N shares its mode with N+8, N+16 and N+24. The offload therefore only programs
+channels 0..7. That covers the DSA user ports, which are 1..4.
+
+Not checked: whether the WRR weights, PIR/PBS and the enable bits of channels 8..31 are also aliases.
+The offload does not use them.
 
 econet_eth already maps netdev TX queue N to channel N / 8, queue N % 8, but it never configured
 either block.
@@ -1179,7 +1196,7 @@ The register map, as offsets from the QDMA base:
 | 0x098 | rate limit config: [31] enable, [19:16] bucket scale, [15:0] tick in µs (stock 0x7d, disabled) |
 | 0x09c | rate limit parameter, indirect: bit 31 write, bit 30 done, type [29:28] (CIR/CBS/PIR/PBS), channel [20:16], value [15:0] |
 | 0x160 | per-channel rate limit enable |
-| 0x180 + (ch/8)·4 | channel scheduler mode, 4 bits per channel: 0 WRR8, 1 SP, 2..7 = WRR on 7..2 low queues + SP above |
+| 0x180 | channel scheduler mode, 4 bits per channel 0..7: 0 WRR8, 1 SP, 2..7 = WRR on 7..2 low queues + SP above. 0x184/0x188/0x18c read back the same [V] |
 | 0x600 (EN7528 only) | per-channel tick select. A set bit selects the 0x098 tick; reads 0xffffffff after boot |
 | 0x620 | the other tick, 0 here |
 
@@ -1192,123 +1209,246 @@ programs.
 
 ### 15.2 Mapping (tc → hardware)
 
-Turning it on:
+Turning it on (needs `ethtool`, which the image does not have, see §15.5):
 
 ```
 ethtool -K eth0 hw-tc-offload on                   # off by default
 tc qdisc replace dev eth0 root handle 1: htb offload
 tc class add dev eth0 parent 1: classid 1:1 htb rate 20mbit   # channel 1 = lan1, 20 Mbit/s
-tc qdisc add dev eth0 parent 1:1 handle 10: ets bands 2 strict 2 priomap 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1
-tc qdisc replace dev eth0 root ets bands 4 strict 2 quanta 3000 1500   # all channels: 2 SP + 2 WRR
+tc qdisc replace dev eth0 parent 1:1 fq_codel                 # AQM on the limited channel's backlog
+# or, instead of fq_codel, hardware priority inside the channel:
+tc qdisc replace dev eth0 parent 1:1 handle 10: ets bands 2 strict 2 priomap 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1
+# without HTB: hardware scheduling on channels 0..7
+tc qdisc replace dev eth0 root ets bands 4 strict 2 quanta 3000 1500
 ```
 
 - **HTB classes.**
-  - Each class 1:N directly below the root limits channel N % 32 to its ceil.
+  - Classes 1:1..1:7 directly below the root limit channels 1..7 to their ceil; 1:8 is channel 0.
+    Other minors are refused (1:9 was refused on the box with "Not supported").
   - The channel is the DSA port on the conduit (tag_mtk sets the queue mapping to the port index), so
     1:1 is lan1.
-  - An skb whose `priority` equals the classid (for example `tc filter ... action skbedit priority 1:5`)
+  - An skb whose `priority` equals the classid (for example `tc filter ... action skbedit priority 1:2`)
     goes to that class's channel.
   - Nested classes are refused.
   - The limiter runs with a 320 µs tick, which gives 25 kbit/s steps up to 1.6 Gbit/s. The bucket holds
     4 ms of traffic, at least 4.5 KiB.
+- **Where the backlog waits.**
+  - A limited channel **without ETS** sends everything through the class's own TX queue, so the class
+    qdisc holds the backlog. By default HTB makes that a `pfifo` of `txqueuelen` (1000) packets;
+    `tc qdisc replace dev eth0 parent 1:1 fq_codel` gives it AQM (measured in §15.3).
+  - A channel **with ETS** uses one netdev queue per hardware queue, so the hardware scheduler has one
+    backlog per queue. Those are HTB's direct `pfifo` qdiscs (`txqueuelen` packets each, no AQM). The
+    ETS qdisc carries the configuration and holds no packets. A shorter FIFO needs
+    `ip link set eth0 txqueuelen N` before the HTB root is created.
+  - Unlimited channels keep the direct `pfifo` qdiscs that HTB offload puts on every queue (not the
+    `fq_codel` that `mq` gives them without HTB).
 - **ETS.**
-  - Strict bands go to queues 7, 6, ... Queue 7 is served first, which was measured below.
-  - WRR bands go to queues 0, 1, ... with the ETS weights (percent) as the WRR weights.
-  - At the root, ETS applies to every channel; under class 1:N, it applies to channel N.
-  - The skb priority picks the band through the priomap.
+  - Strict bands go to queues 7, 6, ... with queue 7 served first, measured against a FIFO baseline in
+    §15.3.
+  - WRR bands go to queues 0, 1, ... with the ETS weights (percent) as the WRR weights. 3:1 and 1:3
+    were measured.
+  - At the root, ETS applies to channels 0..7; under class 1:N, to that class's channel. A channel
+    owned by one ETS qdisc is refused to another.
+  - The band comes from the priomap on `skb->priority & 15`, the same way sch_ets classifies.
+- **In-flight cap (head-of-line protection).**
+  - All channels share TX ring 0 (128 descriptors). A throttled queue frees descriptors only at its
+    rate, and a starved strict-priority queue does not free them at all.
+  - Each hardware queue of a limited channel may hold at most about 8 ms of its rate in descriptors:
+    rate (kbit/s) / 1514, clamped to 8..64. With ETS the cap is split between the bands, at least 4
+    each (20 Mbit/s: 13; with 2 bands, 6 per queue).
+  - Above the cap the netdev queue that feeds it is stopped, and it is woken at half the cap. A
+    `skb->cb` tag carries the count to the TX completion (and to the ring flush at close).
 - **Queue selection.** `ndo_select_queue` only deviates from `netdev_pick_tx` while an offloaded qdisc
   is installed.
-- **HTB leaf queues.** The netdev has 256 + 32 TX queues. The 32 HTB leaf queues are only "real" while a
-  leaf exists, because HTB puts a direct qdisc on every real queue it finds at creation. Traffic itself
-  stays on the per-queue netdev queues, so BQL stays per hardware queue. The leaf qdiscs show 0 packets.
-- **Restore.** All registers touched are saved and restored when the qdisc goes away, and again at
-  `ndo_uninit`.
-- **Debug view.** `/sys/kernel/debug/econet_qos_qdma<N>/state` reads the state back from the hardware.
+- **HTB leaf queues.** The netdev has 256 + 8 TX queues. The 8 leaf queues are only "real" while a leaf
+  exists, because HTB puts a direct qdisc on every real queue it finds at creation (§15.4, first bug).
+- **Restore.** These are saved before the first write and put back when the last user goes, and again
+  at `ndo_uninit`:
+  - the 0x180 mode word, as a whole word;
+  - the WRR weights of each channel used;
+  - the rate limit config, the enable bits and the tick select;
+  - each limited channel's PIR/PBS.
 
-### 15.3 Results [V] (lan1 at 100 Mbit/s; box-terminated iperf3, box TX `-R`; CPU = `/proc/stat`, middle 10 s)
+  A failed rate-limit write restores what it had changed.
+- **Debug view.** `/sys/kernel/debug/econet_qos_qdma<N>/state` reads the state back from the hardware:
+  all four mode words, the saved word, and the per-queue in-flight count, cap stops and peak (the peak
+  resets on each read). `txcap_disable` (0600) stops enforcing the cap but keeps counting; it exists
+  for the A/B test below.
 
-| Case | Rate | CPU total | cpu%/100 Mb |
+### 15.3 Results [V] (lan1 at 100 Mbit/s; box-terminated iperf3, box TX `-R`)
+
+Runs `qos/run2-223714` and `qos/run3-224711`, 2026-12-01, with the revised module:
+- CPU is `/proc/stat` over 7 s in the middle of a 10 s run;
+- the ping goes from the PC to the box every 0.2 s during the run, 55 samples.
+
+Its replies leave through lan1, so they queue behind the shaped traffic. Idle ping: median 0.4 ms.
+
+**Rate cap and latency under load (20 Mbit/s).**
+
+| Case | Rate | CPU total | ping median / p90 |
 |---|---|---|---|
-| unshaped (module loaded, offload off), TCP | 94.1 Mb/s | 17.7% | 75 |
-| **HW HTB 20 Mbit**, TCP | **18.8 Mb/s**, 0 retr | 6.6% | 140 |
-| **HW HTB 20 Mbit**, UDP 60M offered | **19.1 Mb/s** | 4.2% | 89 |
-| SW tbf 20 Mbit, TCP | 19.0 Mb/s, 0 retr | 6.0% | 127 |
-| SW tbf 20 Mbit, UDP 60M | 19.4 Mb/s | 4.9% | 101 |
-| SW cake 20 Mbit, TCP | 19.0 Mb/s, 125 retr | 7.4% | 155 |
-| SW cake 20 Mbit, UDP 60M | 19.4 Mb/s (cake dropped 16.7%) | 5.8% | 120 |
+| **HW HTB, default pfifo leaf**, TCP | 18.8 Mb/s, 0 retr | 8.1% | 46.9 / 60.6 ms |
+| **HW HTB, default pfifo leaf**, UDP 60M offered | 19.1 Mb/s | 4.9% | 36.5 / 48.3 ms |
+| **HW HTB + fq_codel leaf**, TCP | 18.8 Mb/s, 42 retr | 7.8% | **2.3 / 2.5 ms** |
+| **HW HTB + fq_codel leaf**, UDP 60M | 19.1 Mb/s, 13.3% dropped | 6.0% | **2.2 / 2.6 ms** |
+| SW tbf (burst 32kb, latency 100ms), TCP | 19.1 Mb/s, 0 retr | 5.6% | 46.5 / 58.8 ms |
+| SW tbf, UDP 60M | 19.4 Mb/s | 5.4% | 34.2 / 45.9 ms |
+| SW cake, TCP | 19.0 Mb/s, 97 retr | 7.4% | 0.5 / 0.8 ms |
+| SW cake, UDP 60M | 19.4 Mb/s, 13.5% dropped | 6.5% | 0.7 / 0.8 ms |
 
-The hardware cap holds: 6% under 20 Mbit/s for TCP and 4% under for UDP. The rate is goodput, and the
-limiter counts L2 bytes.
+- The hardware cap holds: 6% under 20 Mbit/s for TCP and 5% under for UDP, the same as on the first
+  run. The rate is goodput, and the limiter counts L2 bytes.
+- **Latency: the default leaf behaves like tbf (about 47 ms with TCP); with fq_codel on the leaf it is
+  2.3 ms.** Cake stays the best at 0.5 ms. The first version could not do this at all: its leaf queue
+  was never used, and the backlog sat in 256 direct pfifos.
+- The 0 retransmits of the first run were the deep FIFO, not a virtue. With fq_codel there are 42.
+- **Box-generated UDP underestimates the FIFO case.** The socket's send buffer throttles iperf3 before
+  the pfifo fills (0% loss at 60M offered). Forwarded traffic has no such brake and would fill the 1000
+  packets: about 600 ms at 20 Mbit/s with the default leaf. That figure is calculated, not measured:
+  with one LAN client there is no forwarded flow.
 
-**Priority under the 20 Mbit/s cap.** A UDP flow at 12 Mbit/s (sport 5202 → `skbedit priority 6`) ran
-next to a TCP flow:
+**Scheduling under the 20 Mbit/s cap.** Two flows, with sport 5202 → `skbedit priority 6` on lan1
+egress. The ETS qdisc is under 1:1, with priority 6 → band 0, everything else → band 1.
 
-| ETS under 1:1 | UDP (priority 6) | TCP |
+| ETS under 1:1 | flow on 5202 (priority 6) | flow on 5201 (priority 0) |
 |---|---|---|
-| strict, 2 bands (queue 7 vs queue 6) | **12.0 Mb/s** | 7.0 Mb/s |
-| WRR, quanta 1514 1514 (mode SPWRR2, 50/50) | 9.6 Mb/s | 9.4 Mb/s |
+| none (FIFO leaf), UDP 30M + UDP 30M | 9.5 Mb/s | 9.6 Mb/s |
+| none (FIFO leaf), TCP + UDP 30M | 9.4 Mb/s (TCP) | 9.5 Mb/s |
+| **strict, 2 bands**, UDP 30M + UDP 30M | **19.1 Mb/s** | **0.02 Mb/s** |
+| **strict, 2 bands**, TCP + UDP 30M | **18.8 Mb/s (TCP)** | **0.01 Mb/s** |
+| **WRR quanta 3000 1000** (weights 75/25), UDP + UDP | **14.35 Mb/s** | **4.78 Mb/s** (3.00 : 1) |
+| **WRR quanta 1000 3000** (weights 25/75), UDP + UDP | **4.79 Mb/s** | **14.34 Mb/s** |
 
-So the hardware scheduler does what the register map says: queue 7 is above queue 6, and the WRR weights
-split evenly.
+- Strict priority is now told apart from FIFO. With both flows offered above the cap, FIFO splits them
+  evenly, while strict gives the priority-6 queue (queue 7) everything and starves queue 6.
+- The ping replies are priority 0, so they share the starved band: median 4.4 s during the strict runs.
+  That is what strict priority means; put latency-sensitive traffic in the high band.
+- The WRR weights are programmed as given: 3:1 and 1:3 come out at 3.00:1 and 1:2.99.
+- The first run's strict result (12.0 against TCP 7.0) did not show this. The 12 Mbit/s flow was below
+  the cap, and a FIFO would have given the same split.
 
-**CPU: not the hoped-for "fraction of tbf".** For box-generated traffic at 20 Mbit/s, the shaper's own
-cost is lost under iperf3's: hardware 6.6% versus tbf 6.0% versus cake 7.4% total CPU, which is noise.
-Hardware shaping should pay off in two places, **neither tested**:
+**Head-of-line protection.**
+- **Starved strict queue (run3).** Channel 1 at 20 Mbit/s with strict ETS: UDP 30M at priority 6 and
+  UDP 30M at priority 0, which starves queue 6. TCP was steered to channel 2 (class 1:2 at 500 Mbit/s)
+  with `skbedit priority 1:2`.
+  - With the cap, queue 6 held at most 6 descriptors (13 cap stops).
+  - With `txcap_disable`, it held up to **33 of the 128** descriptors and kept them while starved.
+  - TCP on channel 2 got 94.07 Mb/s in both cases, the same as alone. One starved queue does not fill
+    the ring. BQL stopped it at 33.
+  - Several starved bands (up to 7 per channel), or several such channels, would add up. That is
+    calculated, not measured, and the cap is what bounds it.
+- **Slow channel (run2).** Class 1:2 at 2 Mbit/s fed with 10M of UDP via `skbedit priority 1:2`, with
+  TCP on channel 1 unlimited.
+  - TCP got 92.2 Mb/s with the cap and 92.9 Mb/s without it, and the ping was the same.
+  - The cap never triggered, because BQL on the leaf queue kept it under 8 descriptors.
+  - So with leaf routing, BQL already covers the single-queue case, and the cap is a backstop.
+- Not tested: two real LAN clients (only lan1 has one); traffic forwarded by the CPU between ports.
+
+**Restore readback [V].**
+- Root ETS `bands 4 strict 2 quanta 3000 1000` set all four mode words to 0x77777777 and the weights of
+  channels 0..7 to 75/25. TCP through it ran at 94.1 Mb/s.
+- Replacing it with `bands 8 quanta 1000 ×8` gave 0x00000000 and weights 12/13.
+- `tc qdisc del dev eth0 root` put all four words back to 0x11111111, with `mq` back on eth0. That is
+  the case that left every channel in the ETS mode in the first version.
+- The HTB class wrote PIR 800 and PBS 5000, both read back equal. The saved PIR/PBS were 0/0 and were
+  written back.
+- After every delete these were back at their boot values: wrr_mode 0x8, txrl_cfg 0x7d, ch_lim_en 0,
+  ticksel 0xffffffff, all four mode words 0x11111111, and 256 real TX queues.
+- No kernel `WARNING` in either session.
+- **Inert check.** With `hw-tc-offload` off, `htb offload` was refused ("Not supported"), and eth0 had
+  `mq` with `fq_codel` on its 256 real queues.
+
+**CPU: not the hoped-for "fraction of tbf".** For box-generated traffic at 20 Mbit/s, hardware shaping
+costs the same as tbf or cake (5-8% total CPU, inside the noise of iperf3's own cost). Hardware
+shaping should pay off in two places, **neither tested**:
 - traffic the PPE forwards (HW NAT), which never meets a CPU qdisc;
 - rates where cake's per-packet work dominates.
 
 The CPU has no faster shaper to offer for the first case.
 
-### 15.4 Bug found during the test (fixed before the commit)
+### 15.4 Bugs found
 
-The first build allocated 288 TX queues with all 288 "real". HTB offload put direct qdiscs on all of
-them, and the leaf for 1:1 (queue 257) then replaced one:
+**1. Leaked direct qdisc (first test run, fixed before the first commit).** The first build allocated
+288 TX queues with all 288 "real". HTB offload put direct qdiscs on all of them, and the leaf for 1:1
+(queue 257) then replaced one:
 - the kernel warned at `WARNING: net/sched/sch_htb.c:1944`;
 - the replaced qdisc leaked, and with it a netdev reference;
 - `rmmod` hung in `unregister_netdevice: waiting for eth0 ... Usage count = 2`;
 - the auto-revert rebooted the box at 300 s, and it came back on slot B normally.
 
-The fix, verified on the second run:
+The fix:
 - `netif_set_real_num_tx_queues(256)` before `register_netdev`;
 - `TC_HTB_CREATE` refuses a device whose real queue count is not 256;
-- the test driver now aborts on any new kernel `WARNING`.
+- the test driver aborts on any new kernel `WARNING`.
 
-On the second run the swap back was clean, with no new `WARNING`.
+**2. Aliased mode words (review, fixed in the revision).** Root ETS saved and applied channel by
+channel. By channel 8, the "saved" nibble was already the new mode (it aliases channel 0), so a delete
+restored channels 0..7 and then wrote the ETS mode back for channels 8..31. The first run never
+exercised root ETS; its own readback after ETS under 1:1 already showed all four words equal. Fixed
+as described in §15.1-15.2 and verified above.
+
+**3. Unbounded ring share (review, fixed in the revision).** Nothing stopped a throttled or starved
+queue from holding ring descriptors other than BQL per netdev queue. The in-flight cap now bounds it
+(§15.2); measured above.
+
+**4. Leaf queue unused (review, fixed in the revision).** The first version, like airoha_eth, never
+sent traffic through the HTB leaf queue. The class qdisc therefore could not do AQM, and every hardware
+queue had a 1000-packet pfifo. Limited channels without ETS now use the leaf queue (§15.2).
+
+The first version also allocated 32 leaf queues; the revision allocates 8.
 
 ### 15.5 Limits and not tested
 
-- All channels share one 128-descriptor TX ring (econet_eth). A channel throttled hard can fill the ring
-  and hold up other channels until BQL stops its queue. With one LAN client this could not be tested.
+- **Packaging: the feature cannot be turned on in the current image.** There is no `ethtool`, and
+  `hw-tc-offload` (needed for HTB and ETS alike) can only be set with it. ETS also needs `sch_ets`
+  (`kmod-sched-ets`; `CONFIG_NET_SCH_ETS` is not set). HTB and fq_codel are in `kmod-sched-core`. The
+  test loaded `ethtool` and an out-of-tree `sch_ets.ko` built from the 6.18.66 source into `/tmp`, and
+  removed them afterwards.
+
+  `configs/g2425g-test.diffconfig` was not changed. Adding `ethtool-tiny` and `kmod-sched-ets` is for
+  the combined-image step to decide.
+- **Memory cost while off.** The 8 extra TX queues are not real until a leaf exists, so `mq` gives them
+  `pfifo_fast`, not `fq_codel`. Each has three 1000-entry pointer rings (about 12 KB), so about 100 KB
+  in total. That is **calculated, not measured**: MemAvailable fell by 1.9 MB across the module swap,
+  but that also includes the module itself and the re-created 256 `fq_codel` qdiscs, so it cannot be
+  attributed.
+- **Boot-time default path.** The new queue allocation (264 TX queues, 256 real) has only been
+  exercised through hand-loading, never at boot.
+- **Forwarded traffic and real multi-client load are not measured:**
+  - shaping of flows the CPU forwards (the 600 ms default-pfifo figure is calculated);
+  - head-of-line blocking with two LAN clients;
+  - CPU savings at higher packet rates.
 - **GDM2/PON** has the same code. It is untested because GPON is dark. Stock sends GPON upstream through
-  QDMA1 with T-CONT channels, which needs this same channel scheduler.
+  QDMA1 with T-CONT channels; whether QDMA1 has the same aliasing is unknown.
 - **Flows the PPE forwards** take their channel and queue from the FoE entry, not from
   `ndo_select_queue`. Shaping them needs the FoE `qid`/channel fields set (airoha_eth's "QoS channel for
   offloaded flows"). Not done.
 - Not done either: trTCM (CIR/CBS) and matchall police (RX meter); ETS `STATS` returns nothing because no
   hardware counters are wired.
 - **Wi-Fi** does not use the QDMA, so this does not apply to it.
-- **Packaging.** The image has no `sch_ets` (`CONFIG_NET_SCH_ETS` is not set) and no `ethtool`, so using
-  ETS offload needs `kmod-sched-ets` and `ethtool`. HTB is in `kmod-sched`. The test loaded an
-  out-of-tree `sch_ets.ko` built from the 6.18.66 source into `/tmp`, and removed it afterwards.
 
 ### 15.6 How it was tested (repeatable)
 
-- Box sessions under `.box.lock`. The image module was checked first, by comparing parameter lists.
+- Box sessions under `.box.lock`. The image module was checked first, by comparing parameter lists, and
+  the run refused to start if a QoS module was already loaded.
 - Swap with auto-revert: `accel-qos:` kmsg markers, revert at 120 s and reboot at 300 s unless
-  `/tmp/qos-ok` is touched.
+  `/tmp/qos-ok` is touched. If `insmod` of the test module fails, the swap script now loads the image
+  module at once.
 - iperf3 3.22.1, ethtool, `sch_ets.ko` and the module were copied to `/tmp/qos`. iperf3 ran with
   `LD_LIBRARY_PATH`; no apk was installed.
 - The trap restore did the following:
   - killed iperf3;
+  - reset `txcap_disable`;
   - deleted the lan1 clsact and the eth0 root qdisc;
   - turned `hw-tc-offload` off;
   - swapped the image module back;
   - removed `sch_ets`, `/tmp/qos` and the timer.
 - Verified afterwards:
   - image econet_eth loaded;
-  - `mq` on eth0 and `noqueue` on lan1;
+  - `mq` with `fq_codel` on eth0 and `noqueue` on lan1;
   - no iperf3 and no `sch_ets`;
-  - 0 `WARNING`s.
+  - no new `WARNING`.
+- Both sessions together held the box for about 6 minutes.
 
 **Revert:** `tc qdisc del dev eth0 root; ethtool -K eth0 hw-tc-offload off`. To drop the code, remove
 `package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch`.
