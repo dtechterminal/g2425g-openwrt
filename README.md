@@ -88,15 +88,16 @@ first line. If the stock firmware has no internet (it usually has none without a
 line), run the second line on a Linux or macOS PC connected to a LAN port instead.
 
 <!-- one-liner:begin (ci/build.sh readme) -->
-The exact lines, with the SHA-256 that pins `install.sh`, are at the top of every
-[release's notes](https://github.com/dtechterminal/g2425g-openwrt-port/releases). They look like this:
+Release **v2026.12.1**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/<tag>/install.sh && echo "<sha256 of install.sh>  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/v2026.12.1/install.sh && echo "37d37c45eaa0dedaf08221f30ba4c56ec5975e468df611d241749ceb14e95ea2  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
 ```
 
+Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
+
 ```
-curl -fsSL https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/<tag>/install-from-pc.sh | sh
+curl -fsSL https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/v2026.12.1/install-from-pc.sh | sh
 ```
 <!-- one-liner:end -->
 
