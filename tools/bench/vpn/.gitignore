@@ -1,0 +1,10 @@
+# build outputs (tools/bench/vpn/build.sh)
+encapsock
+cryptobench/*.ko
+cryptobench/*.o
+cryptobench/*.mod
+cryptobench/*.mod.c
+cryptobench/.*.cmd
+cryptobench/modules.order
+cryptobench/Module.symvers
+results/
