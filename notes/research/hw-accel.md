@@ -583,7 +583,12 @@ instruction per 32 bytes).
 ### 11.2 Speed on the box (1004Kc, 900 MHz; CP0 Count at 450 MHz, so cycles = ticks × 2)
 
 `insmod /tmp/csumbench.ko` was run once. First `accel-csum:` was written to /dev/kmsg and a 300 s reboot
-guard was armed. The guard was disarmed afterwards and the files were removed. The module unloaded
+guard was armed (a background subshell: `sleep 300`, then reboot unless `/tmp/csum-ok` exists). The
+guard was disarmed afterwards by killing the subshell, and the files were removed. Killing the subshell
+does not kill its `sleep 300` child, so that orphaned `sleep` stayed until it timed out on its own. It
+was harmless, because the subshell that would have checked the flag and rebooted was gone, and the box
+did not reboot. A cleaner guard would `kill` the whole process group, or poll the flag in a loop instead
+of one long `sleep`. The module unloaded
 itself, and the box was otherwise idle (load 0.7). Hot runs use one buffer, in batches of about 0.3 ms
 with interrupts off, and keep the best of 7. Cold runs take 1460/576/64 bytes from each of 2048
 separate 2 KiB kmalloc buffers. That is 4 MiB, far more than the 256 KB L2, so every line comes from DRAM,
@@ -610,8 +615,9 @@ as it does for a received frame after the non-coherent DMA invalidate. ns per ca
   the big part: `maddu-nopref` is only 1.1x faster than `addc`, and with the prefetch it is 3x.
 - What it is worth per packet: GRO validates each received TCP segment once (`skb_gro_checksum_validate`
   → `csum_partial`) while the RX descriptor flags are zero (§4.3). A full-size segment now costs about
-  2.2 µs, down from 6.6 µs. At 100 Mbit/s (≈8.1k segments/s) that is about 3.5% of one CPU less. It is
-  small next to the 160-170 cpu%/100Mb box TCP RX cost (§4.3), because most of the cost is the stack
+  2.2 µs, down from 6.6 µs. At 100 Mbit/s (≈8.1k segments/s) that works out to about 3.5% of one CPU
+  less. This figure is **estimated** (segment rate × the measured per-call saving), not measured with
+  iperf3. It is small next to the 160-170 cpu%/100Mb box TCP RX cost (§4.3), because most of the cost is the stack
   (§4.4). Forwarded flows in the PPE or the software flowtable are not checksummed per packet after setup.
 - Not measured: a before/after iperf3 cpu%/100Mb. That needs a kernel without the patch, and we are not
   flashing for that. The microbenchmark is the measurement.
