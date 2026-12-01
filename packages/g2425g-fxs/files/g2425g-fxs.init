@@ -113,19 +113,19 @@ do_load() {
 
 	for n in "$DT_PCM" "$DT_CSI" "$DT_DXS"; do
 		if [ "$(dt_status "$n")" != okay ]; then
-			log "${n#$DT/}: $(dt_status "$n"); this image has the FXS DT nodes disabled. Build one with them enabled first."
+			log "${n#$DT/}: $(dt_status "$n"); this image has the FXS DT nodes disabled (built with G2425G_FXS_DT=0)."
 			return 1
 		fi
 	done
 
 	if [ "$mode" != identify ] && [ ! -f "$FW_DIR/DXS_FW.bin" ]; then
-		log "mode $mode needs $FW_DIR/DXS_FW.bin (package g2425g-dxs-firmware, or scp it from fxs/tools/extract-dxs-firmware.sh output)"
+		log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_FW.bin. Extract it from the stock image with fxs/tools/extract-dxs-firmware.sh (README, Phone port); only 'identify' works without it."
 		return 1
 	fi
 	case "$mode" in
 	bbd|calibrate|voice)
 		if [ ! -f "$FW_DIR/DXS_BBD_IBB12.bin" ]; then
-			log "mode $mode needs $FW_DIR/DXS_BBD_IBB12.bin"
+			log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_BBD_IBB12.bin (README, Phone port)"
 			return 1
 		fi
 		;;
@@ -163,8 +163,37 @@ do_load() {
 	fi
 }
 
+# PIDs that hold an FXS line device open (Asterisk, en75xx-test, ...).
+fxs_users() {
+	local f p
+
+	for f in /proc/[0-9]*/fd/*; do
+		case "$(readlink "$f" 2>/dev/null)" in
+		/dev/en75xx-fxs*)
+			p=${f#/proc/}
+			echo "${p%%/*}"
+			;;
+		esac
+	done | sort -u
+}
+
 stop() {
-	local n rev=
+	local n rev= users
+
+	# Removing the bridge while a line is open crashes the kernel in the
+	# next poll() (2026-12-01, fxs.md 9.8). Wait briefly for a process
+	# that is exiting, then refuse.
+	n=0
+	users=$(fxs_users)
+	while [ -n "$users" ] && [ $n -lt 10 ]; do
+		sleep 1
+		n=$((n + 1))
+		users=$(fxs_users)
+	done
+	if [ -n "$users" ]; then
+		log "not unloading: /dev/en75xx-fxs* is open by PID $(echo $users) ($(for p in $users; do cat /proc/$p/comm 2>/dev/null; done | sort -u | tr '\n' ' ')); stop it first"
+		return 1
+	fi
 
 	for n in $MODULES; do
 		rev="$n $rev"
