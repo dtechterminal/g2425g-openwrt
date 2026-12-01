@@ -12,7 +12,15 @@ To rebuild the tree:
     git checkout -b nokia-g2425g 1887aaf81978cca4972659635b80b5ce4c227eb5
     git am ../openwrt-patches/*.patch
     ln -s ../configs/files files          # test overlay: early SSH, bootcount
+    ./scripts/feeds update -a && ./scripts/feeds install -a
+    for p in ../packages/*/; do ln -s "../$p" package/; done   # Cortex theme and views
     cp ../configs/g2425g-test.diffconfig .config && make defconfig
 
 The flash tools in tools/flash must be built first (`make -C tools/flash files`),
 because the image ships /usr/sbin/g2425g-bootflag from the overlay.
+
+The LuCI theme and views in ../packages (luci-theme-cortex, luci-app-cortex)
+are ordinary OpenWrt packages; the symlinks above put them in the build. Some
+of the selected apps (SQM, nlbwmon, WireGuard) need kernel modules, so they
+only work from a full image build, not from packages installed on an older
+image.
