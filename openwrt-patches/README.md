@@ -13,7 +13,7 @@ To rebuild the tree:
     git am ../openwrt-patches/*.patch
     ln -s ../configs/files files          # test overlay: early SSH, bootcount
     ./scripts/feeds update -a && ./scripts/feeds install -a
-    for p in ../packages/*/; do ln -s "../$p" package/; done   # Cortex theme and views
+    for p in ../packages/*; do ln -s "../$p" package/; done    # Cortex theme and views
     cp ../configs/g2425g-test.diffconfig .config && make defconfig
 
 The flash tools in tools/flash must be built first (`make -C tools/flash files`),
