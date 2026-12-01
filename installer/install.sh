@@ -1,0 +1,375 @@
+#!/bin/sh
+# install.sh - install OpenWrt on a Nokia G-2425G from its STOCK firmware.
+#
+# Run it as root on the stock firmware's shell (busybox 1.16 ash):
+#
+#   sh install.sh [-y] [--base-url URL] [--bundle DIR] [--work DIR]
+#
+#   -y              do not ask before writing slot B and before rebooting
+#   --base-url URL  download the release files from URL (e.g. the PC that
+#                   runs install-from-pc.sh) instead of GitHub
+#   --bundle DIR    take the release files from DIR, no download
+#   --work DIR      scratch directory (default /tmp/g2425g)
+#
+# What it does:
+#   1. checks that this is a stock G-2425G-A running from slot A: the exact
+#      /proc/mtd layout, the SoC, the model in the RI partition, the boot
+#      flags, and enough free RAM for /tmp;
+#   2. downloads the release files and checks each one against the SHA-256
+#      pinned in this script (this script itself is pinned by the one-line
+#      command that downloads it);
+#   3. checks slot A (stock) and builds the slot-B image in /tmp with
+#      slotcompose. The stock "bootram" loader that slot B needs is copied
+#      from YOUR slot A; it is Nokia code and is never shipped;
+#   4. writes slot B (mtd4 "image1") with slotwrite, a dry run first, then
+#      for real, verified by reading it back;
+#   5. arms ONE trial boot of slot B (bootflag oneshot-slot1), after saving
+#      the old boot flag blocks, and prints them so you can keep a copy;
+#   6. reboots into OpenWrt.
+#
+# Slot A (stock), the bootloader and the calibration partitions (ri, bosa,
+# romfile) are never written. Until you choose "Keep OpenWrt" in the web UI,
+# any restart, or 15 minutes without that, brings the stock firmware back.
+#
+# Test mode (host tests only, never on a box): G2425G_TEST=1 plus
+# G2425G_PROC_MTD, G2425G_DEV, G2425G_CPUINFO, G2425G_REBOOT and optional
+# G2425G_ROOT, G2425G_MEMINFO, G2425G_CURL, G2425G_FREE_KB; the tools then
+# work on regular files standing in for the partitions.
+
+set -u
+umask 022
+
+# ---- pinned by ci/build.sh when a release is made ----------------------
+RELEASE='@RELEASE@'
+BASE_URL='@BASE_URL@'
+FACTORY='@FACTORY@'
+SIZE_factory='@SIZE_factory@'
+PIN_slotcompose='@SHA256_slotcompose@'
+PIN_slotwrite='@SHA256_slotwrite@'
+PIN_bootflag='@SHA256_bootflag@'
+PIN_factory='@SHA256_factory@'
+# ------------------------------------------------------------------------
+
+UBI_AT=0x700000
+YES=0
+BUNDLE=
+WORK=/tmp/g2425g
+WROTE=0
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n==> %s\n' "$*"; }
+die() {
+	printf '\nERROR: %s\n' "$*" >&2
+	if [ "$WROTE" = 0 ]; then
+		printf 'Nothing was written to flash. The stock firmware is unchanged.\n' >&2
+	else
+		printf 'Slot B may be partly written, but the boot flags were NOT changed:\n' >&2
+		printf 'the box keeps starting the stock firmware. It is safe to run the installer again.\n' >&2
+	fi
+	exit 1
+}
+
+usage() {
+	sed -n '4,12p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+	exit 2
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-y|--yes) YES=1 ;;
+	--base-url) [ $# -ge 2 ] || usage; BASE_URL=$2; shift ;;
+	--bundle) [ $# -ge 2 ] || usage; BUNDLE=$2; shift ;;
+	--work) [ $# -ge 2 ] || usage; WORK=$2; shift ;;
+	-h|--help) usage ;;
+	*) say "unknown option: $1"; usage ;;
+	esac
+	shift
+done
+
+if [ "${G2425G_TEST:-}" = 1 ]; then
+	TEST=1
+	PROC_MTD=${G2425G_PROC_MTD:?}
+	DEV=${G2425G_DEV:?}
+	CPUINFO=${G2425G_CPUINFO:?}
+	REBOOT=${G2425G_REBOOT:?}
+	ROOT=${G2425G_ROOT:-/nonexistent}
+	MEMINFO=${G2425G_MEMINFO:-/proc/meminfo}
+	CURL=${G2425G_CURL:-curl}
+	FREE_KB=${G2425G_FREE_KB:-}
+	TFLAGS="--proc-mtd $PROC_MTD"
+	BFLAGS="--proc-mtd $PROC_MTD --dev-dir $DEV"
+else
+	TEST=0
+	PROC_MTD=/proc/mtd DEV=/dev CPUINFO=/proc/cpuinfo REBOOT=reboot ROOT=
+	MEMINFO=/proc/meminfo CURL=curl FREE_KB='' TFLAGS='' BFLAGS=''
+fi
+
+case "$RELEASE$FACTORY$SIZE_factory$PIN_slotcompose$PIN_slotwrite$PIN_bootflag$PIN_factory" in
+*@*) die "this is the unreleased template of install.sh. Download install.sh from a release (see README)." ;;
+esac
+
+ask() {	# ask QUESTION -> 0 for yes
+	local a
+	[ "$YES" = 1 ] && return 0
+	printf '\n%s [y/N] ' "$1"
+	read -r a || a=
+	case "$a" in y|Y|yes|YES|Yes) return 0 ;; esac
+	return 1
+}
+
+sha256_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+pin_of() {
+	case "$1" in
+	slotcompose) say "$PIN_slotcompose" ;;
+	slotwrite) say "$PIN_slotwrite" ;;
+	bootflag) say "$PIN_bootflag" ;;
+	"$FACTORY") say "$PIN_factory" ;;
+	*) say none ;;
+	esac
+}
+
+say "OpenWrt installer for the Nokia G-2425G, release $RELEASE"
+[ "$TEST" = 1 ] && say "*** TEST MODE: fake partitions, no real flash ***"
+
+# ---- 1. preflight --------------------------------------------------------
+step "Checking this box"
+
+uid=$(id -u 2>/dev/null)
+if [ "$TEST" = 0 ] && [ -n "$uid" ] && [ "$uid" != 0 ]; then
+	die "run this as root (you are uid $uid)."
+fi
+
+if [ -e "$ROOT/etc/openwrt_release" ] || grep -q '"ubi"$' "$PROC_MTD" 2>/dev/null; then
+	die "this box already runs OpenWrt. Update it with sysupgrade or the web UI (README: Updating); this installer only runs on the stock firmware."
+fi
+
+grep -q 'EN7528' "$CPUINFO" 2>/dev/null ||
+	die "this is not an EcoNet EN7528 board ($CPUINFO has no EN7528)."
+
+# exact stock G-2425G-A layout; only the nested rootfs size depends on the
+# stock firmware version
+EXPECT='mtd0: 00040000 00020000 "bootloader"
+mtd1: 00040000 00020000 "romfile"
+mtd2: 02200000 00020000 "linux"
+mtd3: ROOTFS 00020000 "rootfs"
+mtd4: 02200000 00020000 "image1"
+mtd5: 00f00000 00020000 "image_oflt"
+mtd6: 00800000 00020000 "config"
+mtd7: 00c00000 00020000 "log"
+mtd8: 00600000 00020000 "extfs"
+mtd9: 00040000 00020000 "bosa"
+mtd10: 00040000 00020000 "flag"
+mtd11: 00040000 00020000 "flagback"
+mtd12: 00040000 00020000 "ri"
+mtd13: 00040000 00020000 "riback"
+mtd14: 06e00000 00020000 "data"'
+[ -r "$PROC_MTD" ] || die "cannot read $PROC_MTD."
+rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+have=$(grep '^mtd' "$PROC_MTD" | sed 's/^\(mtd3: \)[0-9a-f]\{8\}\( 00020000 "rootfs"\)$/\1ROOTFS\2/')
+if [ "$have" != "$EXPECT" ] || [ -z "$rootfs" ]; then
+	say "This box's $PROC_MTD:"
+	cat "$PROC_MTD"
+	die "the flash layout is not the stock G-2425G-A layout this installer knows. Refusing to touch it."
+fi
+rootfs_dec=$(printf '%d' "0x$rootfs")
+if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((0x2200000)) ]; then
+	die "unexpected stock rootfs size 0x$rootfs."
+fi
+say "flash layout: stock G-2425G-A (15 partitions, slot A = mtd2 \"linux\", slot B = mtd4 \"image1\")"
+
+for n in 2 3 4 10 11 12; do
+	if [ "$TEST" = 1 ]; then
+		[ -f "$DEV/mtd$n" ] || die "$DEV/mtd$n missing."
+	else
+		[ -c "$DEV/mtd$n" ] || die "$DEV/mtd$n is not a character device."
+	fi
+done
+
+model=$(dd if="$DEV/mtd12" bs=1 skip=48 count=8 2>/dev/null)
+[ "$model" = "G-2425G-" ] ||
+	die "the RI partition says this is not a G-2425G (model field \"$model\")."
+say "model: Nokia G-2425G (RI), SoC EN7528"
+
+mkdir -p "$WORK" || die "cannot create $WORK."
+cd "$WORK" || die "cannot enter $WORK."
+
+# free space for the factory image and the slot-B image, in RAM-backed /tmp
+need_kb=$(( (SIZE_factory / 1024) * 2 + 6144 ))
+if [ -z "$BUNDLE" ] && [ -f "$WORK/$FACTORY" ]; then
+	need_kb=$(( need_kb - SIZE_factory / 1024 ))
+fi
+[ -n "$BUNDLE" ] && need_kb=$(( need_kb - SIZE_factory / 1024 ))
+if [ -n "$FREE_KB" ]; then
+	free_kb=$FREE_KB
+else
+	# shellcheck disable=SC2046
+	set -- $(df -k "$WORK" 2>/dev/null | tail -n +2)
+	free_kb=${4:-0}
+fi
+case "$free_kb" in ''|*[!0-9]*) free_kb=0 ;; esac
+avail_kb=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' "$MEMINFO" 2>/dev/null)
+if [ -z "$avail_kb" ]; then
+	mf=$(sed -n 's/^MemFree: *\([0-9]*\) kB$/\1/p' "$MEMINFO" 2>/dev/null)
+	mc=$(sed -n 's/^Cached: *\([0-9]*\) kB$/\1/p' "$MEMINFO" 2>/dev/null)
+	avail_kb=$(( ${mf:-0} + ${mc:-0} ))
+fi
+say "space: $free_kb KiB free in $WORK, $avail_kb KiB RAM available, need $need_kb KiB"
+[ "$free_kb" -ge "$need_kb" ] ||
+	die "not enough free space in $WORK ($free_kb KiB, need $need_kb KiB). Reboot the box to clear /tmp, or pass --work DIR."
+[ "$avail_kb" -ge $(( need_kb + 16384 )) ] ||
+	die "not enough free RAM ($avail_kb KiB, need $(( need_kb + 16384 )) KiB). Reboot the box and run the installer straight away."
+
+# ---- 2. release files ------------------------------------------------------
+step "Getting the release files"
+
+fetch() {	# fetch NAME -> $WORK/NAME, verified
+	local name=$1 pin got url
+	pin=$(pin_of "$name")
+	if [ -n "$BUNDLE" ]; then
+		[ -f "$BUNDLE/$name" ] || die "$BUNDLE/$name is missing."
+		if [ "$BUNDLE/$name" != "$WORK/$name" ]; then
+			{ cp "$BUNDLE/$name" "$WORK/$name.part" && mv "$WORK/$name.part" "$WORK/$name"; } ||
+				die "cannot copy $name into $WORK."
+		fi
+	elif [ -f "$WORK/$name" ] && [ "$(sha256_of "$WORK/$name")" = "$pin" ]; then
+		say "$name: already here"
+		return 0
+	else
+		url="${BASE_URL%/}/$name"
+		say "$name: downloading $url"
+		rm -f "$WORK/$name" "$WORK/$name.part"
+		# The stock curl has no CA certificates (-k); the pinned SHA-256
+		# below is what makes the download trustworthy.
+		if ! $CURL -kfsSL --retry 3 --connect-timeout 20 -o "$WORK/$name.part" "$url"; then
+			case "$url" in
+			http://*) wget -q -O "$WORK/$name.part" "$url" ||
+				die "download of $url failed." ;;
+			*) die "download of $url failed. No internet on the stock firmware? Use the offline method: run install-from-pc.sh on a PC (README)." ;;
+			esac
+		fi
+		mv "$WORK/$name.part" "$WORK/$name"
+	fi
+	got=$(sha256_of "$WORK/$name")
+	if [ "$got" != "$pin" ]; then
+		rm -f "$WORK/$name"
+		die "$name: SHA-256 mismatch (got $got, expected $pin). The file is corrupt or not from this release."
+	fi
+	say "$name: SHA-256 OK"
+}
+
+for f in slotcompose slotwrite bootflag "$FACTORY"; do
+	fetch "$f"
+done
+chmod 755 "$WORK/slotcompose" "$WORK/slotwrite" "$WORK/bootflag"
+SC=$WORK/slotcompose SW=$WORK/slotwrite BF=$WORK/bootflag
+
+# ---- boot flags: stock, from slot A, nothing armed -----------------------
+step "Checking the boot flags"
+flags=$("$BF" show $BFLAGS 2>&1) || { say "$flags"; die "cannot read the boot flags."; }
+wv() { say "$flags" | sed -n "s/^  w$1 [a-z0-9_]* *= *\([0-9]*\) (.*/\1/p" | head -n 1; }
+w0=$(wv 0) w1=$(wv 1) w2=$(wv 2) w5=$(wv 5)
+say "flag record: commit=$w0 next_active=$w1 image0_is_valid=$w2 active=$w5"
+say "$flags" | grep -q 'records (0x00-0x7b): MATCH' ||
+	die "the flag and flagback records differ. Fix that first (README: Recovery)."
+[ "$w5" = 0 ] || die "the bootloader says slot B is running (active=$w5). This installer only runs on stock from slot A."
+[ "$w0" = 0 ] || die "slot B is already the default (commit=$w0). Is OpenWrt installed? Use sysupgrade instead."
+[ "$w1" = 0 ] || die "a trial boot of slot B is already armed (next_active=$w1). Reboot to try it, or restore the saved flag block (README)."
+[ "$w2" = 1 ] || die "slot A is not marked valid (image0_is_valid=$w2). Refusing."
+
+# ---- 3. slot A and the slot-B image --------------------------------------
+step "Checking slot A (the stock firmware) and building the slot-B image"
+"$SC" --check-stock "$DEV/mtd2" $TFLAGS ||
+	die "slot A does not hold a valid stock image (see above)."
+rm -f "$WORK/slotb.bin"
+"$SC" "$WORK/$FACTORY" "$DEV/mtd2" "$WORK/slotb.bin" $TFLAGS ||
+	die "slotcompose could not build the slot-B image (see above)."
+[ -n "$BUNDLE" ] || rm -f "$WORK/$FACTORY"	# frees RAM; the slot-B image has it all
+
+# ---- 4. slot B -------------------------------------------------------------
+step "Slot B: dry run"
+"$SW" "$DEV/mtd4" image1 "$WORK/slotb.bin" --ubi-at $UBI_AT $TFLAGS ||
+	die "slotwrite refused the slot-B image or the partition (see above)."
+
+say ""
+say "Ready to install OpenWrt $RELEASE:"
+say "  write    $WORK/slotb.bin -> $DEV/mtd4 \"image1\" (slot B), verified by read-back"
+say "  then     arm ONE trial boot of slot B (bootflag oneshot-slot1)"
+say "  never    slot A (stock), the bootloader, ri/bosa/romfile"
+if [ "$YES" = 0 ] && [ ! -t 0 ] && [ "$TEST" = 0 ]; then
+	die "no terminal to ask on. Run it from an interactive shell or pass -y."
+fi
+ask "Write OpenWrt to slot B now?" || die "stopped at your request."
+
+# from here on, ^C or a dropped SSH session must not cut a write short
+trap '' INT HUP TERM
+step "Slot B: writing (about a minute)"
+WROTE=1
+"$SW" "$DEV/mtd4" image1 "$WORK/slotb.bin" --ubi-at $UBI_AT --write $TFLAGS ||
+	die "slotwrite failed (see above)."
+
+# ---- 5. boot flags -----------------------------------------------------------
+step "Boot flags: arming one trial boot of slot B"
+"$BF" oneshot-slot1 $BFLAGS >/dev/null 2>&1 || {
+	"$BF" oneshot-slot1 $BFLAGS
+	die "bootflag refused the change (see above)."
+}
+SAVE=$WORK/flag-save-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)
+mkdir -p "$SAVE" || die "cannot create $SAVE."
+if ! "$BF" oneshot-slot1 --write --save-dir "$SAVE" $BFLAGS; then
+	printf '\nERROR: writing the boot flags failed (see above).\n' >&2
+	printf 'The original flag blocks are in %s. Restore them with:\n' "$SAVE" >&2
+	printf '  %s restore %s/flag.blk0.bin --write\n' "$BF" "$SAVE" >&2
+	exit 1
+fi
+trap - INT HUP TERM
+
+step "Your original boot flag blocks"
+say "They were saved to $SAVE (RAM: gone after the reboot)."
+say "Keep this text somewhere safe. It is the exact flag block from before the"
+say "install, gzip-compressed and base64-encoded (uuencode -m format):"
+emit() {	# emit FILE.bin -> uuencoded gzip
+	local f=$1 n
+	n=$(basename "$f").gz
+	gzip -c "$f" > "$f.gz" || return 1
+	say ""
+	say "sha256 of $(basename "$f"): $(sha256_of "$f")"
+	if which uuencode >/dev/null 2>&1; then
+		uuencode -m "$f.gz" "$n"
+	else
+		say "begin-base64 644 $n"
+		base64 "$f.gz"
+		say "===="
+	fi
+}
+emit "$SAVE/flag.blk0.bin"
+if [ "$(sha256_of "$SAVE/flag.blk0.bin")" = "$(sha256_of "$SAVE/flagback.blk0.bin")" ]; then
+	say "(flagback.blk0.bin is identical)"
+else
+	emit "$SAVE/flagback.blk0.bin"
+fi
+say ""
+say "To get the block back: paste the lines from begin-base64 to ==== into"
+say "'uudecode' (stock firmware, macOS) or into: sed '1d;\$d' | base64 -d > flag.blk0.bin.gz"
+say "(Linux), then gunzip it. 'bootflag restore flag.blk0.bin --write' puts it back."
+
+# ---- 6. reboot -----------------------------------------------------------
+step "Done"
+say "Slot B holds OpenWrt $RELEASE and ONE trial boot of it is armed."
+say ""
+say "After the reboot (about 2 minutes):"
+say "  - open https://192.168.1.254/ (self-signed certificate) and log in as"
+say "    root with an empty password, then set a password;"
+say "  - click \"Keep OpenWrt\" on the dashboard (or Settings > System >"
+say "    Firmware) to make OpenWrt the default;"
+say "  - if you do nothing for 15 minutes, or the box restarts, it goes back"
+say "    to the stock firmware by itself. Stock in slot A is unchanged."
+say "  - ssh root@192.168.1.254 works too (no password until you set one)."
+if ask "Reboot into OpenWrt now?"; then
+	sync
+	say "Rebooting..."
+	$REBOOT
+else
+	say "Not rebooting. The trial boot stays armed for the next restart; run 'reboot' when ready."
+fi
+exit 0

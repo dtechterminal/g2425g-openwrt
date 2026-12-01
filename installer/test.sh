@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# Host tests for install.sh and install-from-pc.sh.
+#
+#   BUSYBOX=/path/to/busybox installer/test.sh
+#
+# install.sh runs under "$BUSYBOX sh" with PATH limited to that busybox's
+# applets plus stubs (curl, reboot), against file-backed fake partitions
+# (tools/flash/mkfixture.py devset) and the host builds of the flash tools.
+# Use a busybox 1.16 build to mimic the stock firmware exactly; without
+# BUSYBOX, "busybox" from PATH is used, else /bin/sh (with a warning).
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+TOP=$(cd "$HERE/.." && pwd)
+T=${INSTALLTEST_DIR:-${TMPDIR:-/tmp}/g2425g-installtest}
+FX="python3 -I $TOP/tools/flash/mkfixture.py"
+export ASAN_OPTIONS=detect_leaks=0
+
+BB=${BUSYBOX:-$(command -v busybox || true)}
+make -C "$TOP/tools/flash" host >/dev/null || { echo "build failed"; exit 1; }
+
+if [ -e "$T" ]; then
+	[ -f "$T/.installtest" ] || { echo "$T exists and is not an installtest dir"; exit 1; }
+	rm -rf "$T"
+fi
+mkdir -p "$T/log" "$T/bin" "$T/stub" "$T/remote" "$T/root"
+touch "$T/.installtest"
+
+PASS=0; FAIL=0; N=0
+ok()   { PASS=$((PASS+1)); printf 'PASS %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+word() { od -An -tu4 -j $(( $2 * 4 )) -N4 "$1" | tr -d ' '; }
+
+# ---- the shell and applets of the "box" ---------------------------------
+if [ -n "$BB" ]; then
+	"$BB" 2>&1 | head -n 1
+	applets=$("$BB" --list 2>/dev/null || "$BB" 2>&1 | sed -n '/Currently defined functions/,$p' | tail -n +2 | tr -d ' \t' | tr ',' '\n')
+	for a in $applets; do [ -n "$a" ] && ln -sf "$BB" "$T/bin/$a"; done
+	BOXSH="$BB sh"
+else
+	echo "WARNING: no busybox; running install.sh with /bin/sh and host tools"
+	for a in sh cat cp mv rm mkdir chmod ls grep sed tr cut wc df id head tail dd od \
+	         sha256sum gzip gunzip mktemp printf test echo expr sleep sync tee sort stat \
+	         cmp touch date basename dirname true false which uuencode base64 seq; do
+		p=$(command -v $a) && ln -sf "$p" "$T/bin/$a"
+	done
+	BOXSH=/bin/sh
+fi
+[ -e "$T/bin/sha256sum" ] || { echo "the box shell has no sha256sum"; exit 1; }
+
+# curl stub: serves $T/remote/<basename of URL>, logs every call
+cat > "$T/stub/curl" <<EOF
+#!/bin/sh
+out= url=
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+	-o) out=\$2; shift ;;
+	-*) ;;
+	*) url=\$1 ;;
+	esac
+	shift
+done
+echo "curl \$url" >> "$T/curl.log"
+f=$T/remote/\${url##*/}
+[ -f "\$f" ] || exit 22
+cat "\$f" > "\$out"
+EOF
+printf '#!/bin/sh\necho reboot >> %s/reboot.log\n' "$T" > "$T/stub/reboot"
+chmod 755 "$T/stub/curl" "$T/stub/reboot"
+
+# ---- a release made from synthetic parts ---------------------------------
+D=$T/dist
+FACT=openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
+mkdir -p "$D"
+for t in slotcompose slotwrite bootflag; do cp "$TOP/tools/flash/build/host/$t" "$D/"; done
+$FX factory "$D/$FACT" --ubi-size 0x400000
+BASE=https://example.invalid/releases/download/vTEST
+ISHA=$(python3 -I "$TOP/ci/stamp.py" "$D" vTEST "$BASE" "$FACT") || { echo "stamp failed"; exit 1; }
+cp "$D"/* "$T/remote/"
+$FX devset "$T/devmaster"
+python3 -I "$TOP/tools/compose-slot.py" "$D/$FACT" "$T/devmaster/mtd2" "$T/expected-slotb.bin" >/dev/null ||
+	{ echo "reference compose failed"; exit 1; }
+printf 'MemTotal: 231960 kB\nMemFree: 27488 kB\nMemAvailable: 120000 kB\n' > "$T/meminfo"
+MASTER_FLAG=$(sha "$T/devmaster/mtd10")
+MASTER_MTD4=$(sha "$T/devmaster/mtd4")
+
+fresh() {	# new fake box + work dir
+	rm -rf "${T:?}/dev" "$T/work" "$T/root" "$T/curl.log" "$T/reboot.log"
+	cp -r --reflink=auto "$T/devmaster" "$T/dev"
+	mkdir -p "$T/root"
+	cp "$D"/* "$T/remote/"
+}
+# box ENV... -- ARGS... ; stdin from $IN (default /dev/null)
+box() {
+	local desc=$1 want=$2; shift 2
+	local envs=() log
+	while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+	shift
+	N=$((N+1)); log=$(printf '%s/log/%02d.log' "$T" "$N")
+	env -i PATH="$T/stub:$T/bin" HOME="$T" \
+		G2425G_TEST=1 G2425G_PROC_MTD="$T/dev/proc_mtd" G2425G_DEV="$T/dev" \
+		G2425G_CPUINFO="$T/dev/cpuinfo" G2425G_REBOOT="$T/stub/reboot" \
+		G2425G_ROOT="$T/root" G2425G_MEMINFO="$T/meminfo" G2425G_CURL=curl \
+		ASAN_OPTIONS=detect_leaks=0 "${envs[@]}" \
+		$BOXSH "${SCRIPT:-$D/install.sh}" --work "$T/work" "$@" <"${IN:-/dev/null}" >"$log" 2>&1
+	local rc=$?
+	OUT=$log
+	if [ "$rc" = "$want" ]; then ok "[$N] $desc (rc=$rc)"; else bad "[$N] $desc (rc=$rc want $want) see $log"; fi
+}
+untouched() {	# flash and reboot state after a refusal
+	check "  slot B, flags untouched, no reboot" \
+		'[ "$(sha $T/dev/mtd4)" = "$MASTER_MTD4" ] && [ "$(sha $T/dev/mtd10)" = "$MASTER_FLAG" ] && [ "$(sha $T/dev/mtd11)" = "$MASTER_FLAG" ] && [ ! -e $T/reboot.log ]'
+	grep -q "Nothing was written to flash" $OUT && ok "  says nothing was written" || bad "  says nothing was written"
+}
+says() { grep -q -- "$1" "$OUT" && ok "  message: $1" || bad "  message: $1 (see $OUT)"; }
+
+echo "=== one-line command: busybox sha256sum -c"
+mkdir -p "$T/ol" && cp "$D/install.sh" "$T/ol/i.sh"
+( cd "$T/ol" && echo "$ISHA  i.sh" > i.sum && PATH=$T/bin sha256sum -c i.sum ) >"$T/log/ol1.log" 2>&1 &&
+	ok "hash-pinned one-liner accepts the release install.sh" || bad "one-liner accepts install.sh"
+printf '\n# tampered\n' >> "$T/ol/i.sh"
+( cd "$T/ol" && echo "$ISHA  i.sh" > i.sum && PATH=$T/bin sha256sum -c i.sum && echo RAN ) >"$T/log/ol2.log" 2>&1
+check "one-liner stops on a tampered install.sh" '! grep -q RAN $T/log/ol2.log'
+cp "$D/install.sh" "$T/ol/i.sh"
+# busybox 1.16 (stock) needs two spaces; newer ones accept one as well
+( cd "$T/ol" && echo "$ISHA i.sh" > s1.sum && PATH=$T/bin sha256sum -c s1.sum ) >/dev/null 2>&1 &&
+	echo "INFO this sha256sum also accepts a single space (stock busybox 1.16 does not)" ||
+	echo "INFO this sha256sum needs two spaces, like stock busybox 1.16"
+( cd "$T/ol" && echo "$ISHA  $T/ol/i.sh" > abs.sum && PATH=$T/bin sha256sum -c abs.sum ) >/dev/null 2>&1 &&
+	ok "absolute path in the sum line (offline one-liner form)" || bad "absolute path in the sum line"
+
+echo "=== install.sh: happy path"
+fresh
+box "install with -y" 0 -- -y
+check "  slot B == compose-slot.py output of the same inputs" "cmp -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+check "  rest of slot B erased" "[ \$(tail -c +$(( $(stat -c %s $T/expected-slotb.bin) + 1 )) $T/dev/mtd4 | tr -d '\377' | wc -c) = 0 ]"
+check "  flag: commit=0 next_active=1 img0=1 img1=1 fail=0" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)$(word $T/dev/mtd10 2)$(word $T/dev/mtd10 3)$(word $T/dev/mtd10 4)" = 01110 ]'
+check "  flagback == flag" "cmp -s $T/dev/mtd10 $T/dev/mtd11"
+check "  slot A untouched" "cmp -s $T/dev/mtd2 $T/devmaster/mtd2"
+SAVE=$(ls -d $T/work/flag-save-* 2>/dev/null | head -n 1)
+check "  saved flag block == original block 0" "[ -n '$SAVE' ] && cmp -s $SAVE/flag.blk0.bin <(head -c 131072 $T/devmaster/mtd10)"
+python3 -I - "$OUT" "$T/decoded.bin" <<'EOF'
+import base64, gzip, sys
+lines = open(sys.argv[1]).read().splitlines()
+i = next(n for n, l in enumerate(lines) if l.startswith("begin-base64 "))
+j = next(n for n in range(i, len(lines)) if lines[n] == "====")
+open(sys.argv[2], "wb").write(gzip.decompress(base64.b64decode("".join(lines[i + 1:j]))))
+EOF
+check "  printed base64 block decodes to the saved flag block" "cmp -s $T/decoded.bin $SAVE/flag.blk0.bin"
+check "  printed sha256 matches" "grep -q \"sha256 of flag.blk0.bin: $(sha $SAVE/flag.blk0.bin)\" $OUT"
+check "  rebooted once" '[ "$(cat $T/reboot.log)" = reboot ]'
+check "  downloads used -k over https from the release URL" "grep -c '^curl $BASE/' $T/curl.log | grep -qx 4"
+check "  factory image deleted from /tmp after composing" "[ ! -e $T/work/$FACT ]"
+says "SHA-256 OK"
+says "VERIFY OK"
+says "DONE: flag and flagback updated and verified"
+says "Keep OpenWrt"
+
+echo "=== install.sh: questions"
+fresh
+printf 'n\n' > $T/ans; IN=$T/ans box "answer no to writing" 1 --
+untouched
+says "stopped at your request"
+fresh
+printf 'y\nn\n' > $T/ans; IN=$T/ans box "write yes, reboot no" 0 --
+check "  armed, not rebooted" '[ "$(word $T/dev/mtd10 1)" = 1 ] && [ ! -e $T/reboot.log ]'
+says "Not rebooting"
+fresh
+printf 'y\ny\n' > $T/ans; IN=$T/ans box "write yes, reboot yes" 0 --
+check "  rebooted" '[ -e $T/reboot.log ]'
+
+echo "=== install.sh: refusals"
+fresh; sed -i 's/^mtd4: 02200000/mtd4: 02000000/' $T/dev/proc_mtd
+box "wrong /proc/mtd layout (image1 size)" 1 -- -y; untouched; says "not the stock G-2425G-A layout"
+check "  nothing downloaded" "[ ! -e $T/curl.log ]"
+fresh; echo 'mtd15: 00100000 00020000 "extra"' >> $T/dev/proc_mtd
+box "wrong /proc/mtd layout (extra partition)" 1 -- -y; untouched
+fresh; sed -i 's/"image1"/"image2"/' $T/dev/proc_mtd
+box "wrong /proc/mtd layout (renamed)" 1 -- -y; untouched
+fresh; printf 'x' | dd of=$T/remote/$FACT bs=1 seek=4096 conv=notrunc status=none
+box "factory image hash mismatch" 1 -- -y; untouched; says "SHA-256 mismatch"
+check "  bad file removed" "[ ! -e $T/work/$FACT ]"
+fresh; printf 'x' >> $T/remote/slotwrite
+box "tool hash mismatch (slotwrite)" 1 -- -y; untouched; says "slotwrite: SHA-256 mismatch"
+fresh; printf '\377' | dd of=$T/dev/mtd2 bs=1 seek=8192 conv=notrunc status=none
+box "bad slot A (CRC)" 1 -- -y; untouched; says "slot A does not hold a valid stock image"
+fresh
+box "not enough free space in /tmp" 1 G2425G_FREE_KB=9000 -- -y; untouched; says "not enough free space"
+check "  nothing downloaded" "[ ! -e $T/curl.log ]"
+fresh; printf 'MemAvailable: 30000 kB\n' > $T/meminfo.small
+box "not enough RAM" 1 G2425G_MEMINFO=$T/meminfo.small -- -y; untouched; says "not enough free RAM"
+fresh; mkdir -p $T/root/etc && touch $T/root/etc/openwrt_release
+box "already running OpenWrt (openwrt_release)" 1 -- -y; untouched; says "already runs OpenWrt"
+fresh; sed -i 's/^mtd4: 02200000 00020000 "image1"/mtd3: 02200000 00020000 "image1"\nmtd4: 01b00000 00020000 "ubi"/' $T/dev/proc_mtd
+box "already running OpenWrt (ubi in /proc/mtd)" 1 -- -y; untouched; says "already runs OpenWrt"
+fresh; printf 'system type : MediaTek MT7621\n' > $T/dev/cpuinfo
+box "not an EN7528" 1 -- -y; untouched; says "not an EcoNet EN7528"
+fresh; printf 'X-1234X-' | dd of=$T/dev/mtd12 bs=1 seek=48 conv=notrunc status=none
+box "RI model is not G-2425G" 1 -- -y; untouched; says "not a G-2425G"
+setw() { python3 -I -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(4*int(sys.argv[2])); f.write(struct.pack('<I',int(sys.argv[3])))" "$1" "$2" "$3"; }
+fresh; setw $T/dev/mtd10 1 1; setw $T/dev/mtd11 1 1; MASTER_FLAG_SAVE=$MASTER_FLAG; MASTER_FLAG=$(sha $T/dev/mtd10)
+box "trial boot already armed" 1 -- -y; untouched; says "already armed"
+fresh; setw $T/dev/mtd10 0 1; setw $T/dev/mtd11 0 1; MASTER_FLAG=$(sha $T/dev/mtd10)
+box "slot B already committed" 1 -- -y; untouched; says "already the default"
+fresh; setw $T/dev/mtd10 5 1; setw $T/dev/mtd11 5 1; MASTER_FLAG=$(sha $T/dev/mtd10)
+box "running from slot B" 1 -- -y; untouched; says "slot B is running"
+MASTER_FLAG=$MASTER_FLAG_SAVE
+fresh; setw $T/dev/mtd11 4 3
+box "flag and flagback differ" 1 -- -y
+check "  slot B untouched, no reboot" '[ "$(sha $T/dev/mtd4)" = "$MASTER_MTD4" ] && [ "$(sha $T/dev/mtd10)" = "$MASTER_FLAG" ] && [ ! -e $T/reboot.log ]'
+says "records differ"
+fresh; rm $T/remote/bootflag
+box "download fails" 1 -- -y; untouched; says "download of"
+fresh
+SCRIPT=$TOP/installer/install.sh box "the unstamped template refuses" 1 -- -y; untouched; says "unreleased template"
+
+echo "=== install.sh: local bundle and resume"
+fresh; mkdir -p $T/bundle && cp $D/slotcompose $D/slotwrite $D/bootflag $D/$FACT $T/bundle/
+box "--bundle DIR (no download)" 0 -- -y --bundle $T/bundle
+check "  no curl calls" "[ ! -e $T/curl.log ]"
+check "  bundle files left in place" "[ -f $T/bundle/$FACT ]"
+check "  slot B written" "cmp -s -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+fresh; mkdir -p $T/work && cp $D/slotcompose $D/slotwrite $T/work/
+box "resume: files already in the work dir are not fetched again" 0 -- -y
+check "  only bootflag and the factory image downloaded" "[ \$(wc -l < $T/curl.log) = 2 ]"
+fresh; mkdir -p $T/work && cp $D/slotcompose $T/work/ && printf 'x' >> $T/work/slotcompose
+box "resume: a corrupt leftover is downloaded again" 0 -- -y
+check "  slotcompose fetched again" "grep -q 'slotcompose\$' $T/curl.log"
+
+echo "=== install-from-pc.sh: offline install over the LAN"
+REALCURL=$(command -v curl)
+if [ -n "$REALCURL" ] && command -v python3 >/dev/null; then
+	mkdir -p $T/gh $T/pcbin
+	cp $D/* $T/gh/
+	# a stand-in for GitHub's release download URL
+	python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory $T/gh > $T/gh.log 2>&1 &
+	GH=$!
+	for i in $(seq 50); do grep -q 'port' $T/gh.log && break; sleep 0.1; done
+	GHPORT=$(sed -n 's/.*port \([0-9]*\).*/\1/p' $T/gh.log | head -n 1)
+	sh $D/install-from-pc.sh --base-url http://127.0.0.1:$GHPORT --ip 127.0.0.1 --serve-only > $T/pc.log 2>&1 &
+	PC=$!
+	for i in $(seq 100); do grep -q '^curl -fsSo /tmp/i.sh' $T/pc.log && break; sleep 0.1; done
+	LINE=$(grep '^curl -fsSo /tmp/i.sh' $T/pc.log)
+	check "PC helper verified the files and printed the paste line" "[ -n \"\$LINE\" ] && [ \$(grep -c 'SHA-256 OK' $T/pc.log) = 5 ]"
+	check "  the line pins install.sh's SHA-256" "echo \"\$LINE\" | grep -q '$ISHA  /tmp/i.sh'"
+	fresh; mkdir -p $T/boxtmp
+	ln -sf "$REALCURL" $T/pcbin/curl
+	N=$((N+1)); OUT=$(printf '%s/log/%02d.log' "$T" "$N")
+	env -i PATH="$T/pcbin:$T/stub:$T/bin" HOME="$T" \
+		G2425G_TEST=1 G2425G_PROC_MTD="$T/dev/proc_mtd" G2425G_DEV="$T/dev" \
+		G2425G_CPUINFO="$T/dev/cpuinfo" G2425G_REBOOT="$T/stub/reboot" \
+		G2425G_ROOT="$T/root" G2425G_MEMINFO="$T/meminfo" ASAN_OPTIONS=detect_leaks=0 \
+		$BOXSH -c "$(echo "$LINE" | sed "s|/tmp/|$T/boxtmp/|g") -y --work $T/work" </dev/null >$OUT 2>&1
+	rc=$?
+	[ $rc = 0 ] && ok "[$N] the pasted line installs from the PC over HTTP (rc=0)" || bad "[$N] pasted line rc=$rc see $OUT"
+	check "  slot B written" "cmp -s -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+	check "  the PC served the files" "[ \$(grep -c 'GET /' $T/pc.log) -ge 5 ]"
+	kill $PC; wait $PC 2>/dev/null
+	check "  PC helper stops serving and cleans up" "! kill -0 $PC 2>/dev/null && [ -z \"\$(ls -d ${TMPDIR:-/tmp}/g2425g-vTEST.* 2>/dev/null)\" ]"
+	printf 'x' >> $T/gh/$FACT
+	sh $D/install-from-pc.sh --base-url http://127.0.0.1:$GHPORT --ip 127.0.0.1 --serve-only > $T/pc2.log 2>&1 &
+	PC=$!; sleep 3; kill $PC 2>/dev/null; wait $PC; rc=$?
+	check "PC helper refuses a tampered download" "grep -q 'SHA-256 mismatch' $T/pc2.log && ! grep -q '^curl -fsSo' $T/pc2.log"
+	kill $GH 2>/dev/null; wait $GH 2>/dev/null
+	sh "$TOP/installer/install-from-pc.sh" --serve-only > $T/pc3.log 2>&1
+	check "PC helper template refuses to run" "grep -q 'unreleased template' $T/pc3.log"
+else
+	echo "SKIP install-from-pc.sh: no curl or python3"
+fi
+
+echo
+echo "RESULT: $PASS passed, $FAIL failed  (logs: $T/log)"
+[ "$FAIL" = 0 ]
