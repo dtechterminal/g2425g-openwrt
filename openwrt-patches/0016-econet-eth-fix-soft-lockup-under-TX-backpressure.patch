@@ -1,0 +1,331 @@
+From 1e9bbed331e6dc2c2f4e229b92c7c7f75cb4bd80 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 18:18:59 +0530
+Subject: [PATCH 16/16] econet-eth: fix soft lockup under TX backpressure
+
+Add econet-eth patch 103. Routing 1400-byte frames into a flow-controlled
+100 Mbit/s port soft-locked CPU0 and panicked the box. Two causes:
+
+- On a full QDMA TX ring the driver freed the skb and returned
+  NETDEV_TX_BUSY, so the qdisc requeued a freed skb. The TX queues are
+  now stopped and woken around a free-descriptor threshold, as in
+  airoha_eth and mtk_eth_soc.
+- Threaded NAPI was forced on. On this PREEMPT_NONE kernel a NAPI
+  kthread that is re-armed before it sleeps never schedules. NAPI now
+  runs in softirq; napi_threaded=1 restores the kthreads.
+
+Verified on the box: the lockup repro runs 55 s clean, and TX checksum
+offload is correct for IPv4/IPv6 with and without 802.1Q.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../103-fix-tx-backpressure-lockup.patch      | 297 ++++++++++++++++++
+ 1 file changed, 297 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch
+
+diff --git a/package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch b/package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch
+new file mode 100644
+index 0000000000..ff849121e0
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch
+@@ -0,0 +1,297 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: fix soft lockup under TX backpressure
++
++Routing 1400-byte frames into a flow-controlled 100 Mbit/s port wedged
++CPU0 for over 20 s on the Nokia G-2425G (EN7528): soft lockup, then panic
++and reboot. Any LAN host could trigger it. Two bugs were involved.
++
++1. TX ring-full handling. All 256 netdev TX queues of a GDM port feed one
++   QDMA TX ring. When the ring was full:
++   - en75_dev_xmit() freed the skb and then returned NETDEV_TX_BUSY, so
++     the qdisc requeued a freed skb: a use-after-free and double free;
++   - only the current skb's queue was stopped, and outside the ring lock,
++     so a completion could slip in between and the wake-up was lost;
++   - a completion only woke the queue of the skb it reclaimed, so a queue
++     stopped with nothing in flight was never woken.
++
++   Now the ring counts its free descriptors. A TX queue is stopped under
++   the ring lock when fewer than 8 remain, a full ring returns
++   NETDEV_TX_BUSY with the skb untouched, and completions wake every TX
++   queue of the netdev once a quarter of the ring is free, as airoha_eth
++   and mtk_eth_soc do. Closing the device also returns the dropped
++   in-flight descriptors to the free count and resets BQL.
++
++2. Threaded NAPI was forced on. On a PREEMPT_NONE kernel,
++   napi_threaded_poll_loop() only calls cond_resched() after a poll that
++   used its whole budget, and napi_thread_wait() does not schedule when
++   the NAPI is already re-armed. Here an RX poll takes fewer than 64
++   frames, the forwarding work runs afterwards in local_bh_enable(), and
++   the IRQ re-arms the NAPI meanwhile, so the kthread never reaches a
++   schedule point. NAPI now runs in softirq by default, bounded by
++   net_rx_action() and ksoftirqd. napi_threaded=1 restores the kthreads.
++
++Tested on the box with the repro that used to panic within seconds:
++  - 55 s at line rate, 100% forwarded, no lockup;
++  - TX checksum offload verified for IPv4/IPv6, untagged and 802.1Q,
++    behind the DSA tag;
++  - box TCP RX cost 144 -> 119 % of a CPU per 100 Mbit/s with softirq
++    NAPI.
++
++---
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -200,7 +200,7 @@
++ int en75_qdma_unuse(struct en75_qdma *qdma);
++ int en75_qdma_destroy(struct en75_qdma *qdma);
++ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
++-		   union desc_msg *msg, int qid);
+++		   union desc_msg *msg, int qid, struct netdev_queue *txq);
++ 
++ 
++ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++--- a/econet_port.c
+++++ b/econet_port.c
++@@ -223,10 +223,19 @@
++ static int en75_dev_stop(struct net_device *dev)
++ {
++ 	struct en75_gdm_port *port = netdev_priv(dev);
+++	int i, ret;
++ 
++ 	netif_tx_disable(dev);
++ 
++-	return en75_qdma_unuse(port->qdma);
+++	ret = en75_qdma_unuse(port->qdma);
+++
+++	/* Frames still on the ring were freed without a completion: clear
+++	 * BQL's in-flight count so the queues do not start out throttled.
+++	 */
+++	for (i = 0; i < dev->num_tx_queues; i++)
+++		netdev_tx_reset_queue(netdev_get_tx_queue(dev, i));
+++
+++	return ret;
++ }
++ 
++ static int en75_dev_change_mtu(struct net_device *dev, int mtu)
++@@ -275,27 +284,26 @@
++ 
++ 	netdev_tx_sent_queue(txq, len);
++ 
++-	ret = en75_qdma_xmit(port->qdma, skb, &msg, 0);
++-
+++	ret = en75_qdma_xmit(port->qdma, skb, &msg, 0, txq);
+++	if (ret == -EBUSY) {
+++		/* Ring full and txq stopped: the stack keeps the skb and
+++		 * retries it once a TX completion wakes the queue. It must not
+++		 * be freed here.
+++		 */
+++		netdev_tx_completed_queue(txq, 1, len);
+++		return NETDEV_TX_BUSY;
+++	}
++ 	if (ret < 0) {
++ 		netdev_tx_completed_queue(txq, 1, len);
++ 		goto error;
++ 	}
++ 
++-	if (ret == EBUSY)
++-		netif_tx_stop_queue(txq);
++-
++ 	return NETDEV_TX_OK;
++ 
++ error:
++ 	dev_kfree_skb_any(skb);
++ 	dev->stats.tx_dropped++;
++ 
++-	if (ret == -EBUSY) {
++-		netif_tx_stop_queue(txq);
++-		return NETDEV_TX_BUSY;
++-	}
++-
++ 	return NETDEV_TX_OK;
++ }
++ 
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -46,6 +46,17 @@
++  */
++ static unsigned int rx_csum_mode = 1;
++ module_param(rx_csum_mode, uint, 0644);
+++
+++/* Threaded NAPI is opt-in. On a PREEMPT_NONE kernel a NAPI kthread whose
+++ * polls finish under budget, but are re-armed by the IRQ before it sleeps,
+++ * never reaches a schedule point: napi_threaded_poll_loop() only calls
+++ * cond_resched() after a full-budget poll. Forwarding 1400-byte frames
+++ * into a flow-controlled port did exactly that and hit the soft-lockup
+++ * watchdog. Softirq NAPI is bounded by net_rx_action() and ksoftirqd.
+++ */
+++static bool napi_threaded;
+++module_param(napi_threaded, bool, 0444);
+++MODULE_PARM_DESC(napi_threaded, "Run the QDMA NAPI handlers in kthreads (default: softirq)");
++ MODULE_PARM_DESC(rx_csum_mode, "RX checksum: 1 = use descriptor flags (default), 0 = mark every frame verified");
++ 
++ /* The descriptor's ppe_entry is a FOE hash only while the PPE runs. With the
++@@ -91,6 +102,13 @@
++ 	struct page_pool		*page_pool;
++ };
++ 
+++/* Stop the netdev TX queue when fewer free TX descriptors than this remain
+++ * (headroom for xmits already running on other CPUs), and wake the queues
+++ * once a quarter of the ring is free again.
+++ */
+++#define EN75_TX_STOP_THRESH		8
+++#define EN75_TX_WAKE_THRESH(q)		((q)->ndesc / 4)
+++
++ /* The non-dma part of TX packet descriptor */
++ struct en75_q_tx_ent {
++ 	struct sk_buff			*skb;
++@@ -110,6 +128,10 @@
++ 	/* FIFO of free entries because they complete out of order. */
++ 	u16				freelist_head;
++ 	u16				freelist_tail;
+++	/* Usable free descriptors (the freelist always keeps one spare). */
+++	u16				nfree;
+++	/* A netdev TX queue was stopped because this ring ran low. */
+++	bool				txq_stopped;
++ 
++ 	/* Not modified after init */
++ 	struct en75_qdma		*qdma;
++@@ -527,6 +549,7 @@
++ static int en75_poll_tx_complete(struct napi_struct *napi, int budget)
++ {
++ 	struct qregs_doneq_state state;
+++	struct net_device *wake_dev = NULL;
++ 	struct en75_tx_doneq *done_q;
++ 	struct en75_qdma *qdma;
++ 	int id, irq_queued;
++@@ -579,6 +602,8 @@
++ 
++ 		e = &q->entry[index];
++ 		skb = e->skb;
+++		if (WARN_ON_ONCE(!skb))
+++			continue;
++ 
++ 		dma_unmap_single(qdma->dev, e->dma_addr, e->dma_len,
++ 				 DMA_TO_DEVICE);
++@@ -592,16 +617,29 @@
++ 		e->freelist_next = 0xffff;
++ 		q->entry[q->freelist_tail].freelist_next = index;
++ 		q->freelist_tail = index;
+++		q->nfree++;
++ 
++ 		txq = netdev_get_tx_queue(skb->dev,
++ 					  skb_get_queue_mapping(skb));
++ 		netdev_tx_completed_queue(txq, 1, skb->len);
++-		if (netif_tx_queue_stopped(txq))
++-			netif_tx_wake_queue(txq);
+++
+++		/* The ring is shared by all TX queues of the netdev, and the
+++		 * queue that was stopped may have nothing in flight, so no
+++		 * completion of its own would ever restart it: wake them all
+++		 * once there is room again.
+++		 */
+++		if (q->txq_stopped && q->nfree >= EN75_TX_WAKE_THRESH(q)) {
+++			q->txq_stopped = false;
+++			wake_dev = skb->dev;
+++		}
++ 
++ 		dev_kfree_skb_any(skb);
++ 	}
++ 
+++	/* Only clears DRV_XOFF, so BQL's own throttling stays in effect. */
+++	if (wake_dev)
+++		netif_tx_wake_all_queues(wake_dev);
+++
++ 	if (done) {
++ 		int i, len = done >> 7;
++ 
++@@ -623,8 +661,20 @@
++ 	return done;
++ }
++ 
+++/*
+++ * en75_qdma_xmit() - queue @skb on TX ring @qid.
+++ *
+++ * Returns 0 when the skb was queued (the ring now owns it), -EBUSY when the
+++ * ring is full (@txq has been stopped and the caller must hand the skb back
+++ * to the stack with NETDEV_TX_BUSY), or another negative errno when the skb
+++ * could not be mapped (the caller frees it).
+++ *
+++ * @txq is stopped under the ring lock once fewer than EN75_TX_STOP_THRESH
+++ * descriptors remain, so the completion path, which wakes it under the same
+++ * lock, cannot miss it.
+++ */
++ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
++-		   union desc_msg *msg, int qid)
+++		   union desc_msg *msg, int qid, struct netdev_queue *txq)
++ {
++ 	struct en75_q_tx *q = &qdma->q_tx[qid];
++ 	int len = skb_headlen(skb);
++@@ -637,13 +687,14 @@
++ 	guard(spinlock_bh)(&q->lock_bh);
++ 
++ 	index = q->freelist_head;
++-	if (index == 0xffff)
+++	next_index = index == 0xffff ? 0xffff : q->entry[index].freelist_next;
+++	if (next_index == 0xffff) {
+++		netif_tx_stop_queue(txq);
+++		q->txq_stopped = true;
++ 		return -EBUSY;
+++	}
++ 
++ 	e = &q->entry[index];
++-	next_index = e->freelist_next;
++-	if (next_index == 0xffff)
++-		return -EBUSY;
++ 
++ 	addr = dma_map_single(qdma->dev, skb->data, len, DMA_TO_DEVICE);
++ 	ret = dma_mapping_error(qdma->dev, addr);
++@@ -663,6 +714,7 @@
++ 	e->dma_addr = addr;
++ 	e->dma_len = len;
++ 	q->freelist_head = next_index;
+++	q->nfree--;
++ 
++ 	skb_tx_timestamp(skb);
++ 
++@@ -677,8 +729,12 @@
++ 		q->debug_tx_cnt[chq]++;
++ 	}
++ 
++-	return q->entry[next_index].freelist_next == 0xffff ?
++-		EBUSY : 0;
+++	if (q->nfree < EN75_TX_STOP_THRESH) {
+++		netif_tx_stop_queue(txq);
+++		q->txq_stopped = true;
+++	}
+++
+++	return 0;
++ }
++ 
++ /* Init functions, no locks, assumed non-concurrent */
++@@ -857,6 +913,8 @@
++ 	q->entry[q->ndesc - 1].freelist_next = 0xffff;
++ 	q->freelist_tail = q->ndesc - 1;
++ 	q->freelist_head = 0;
+++	q->nfree = q->ndesc - 1;
+++	q->txq_stopped = false;
++ 
++ 	en75_wreg(dma_addr, &q->qchain_regs->txbase);
++ 
++@@ -1203,7 +1261,9 @@
++ 			e->freelist_next = 0xffff;
++ 			q->entry[q->freelist_tail].freelist_next = j;
++ 			q->freelist_tail = j;
+++			q->nfree++;
++ 		}
+++		q->txq_stopped = false;
++ 	}
++ 
++ 	if (qdma->destroying)
++@@ -1240,7 +1300,7 @@
++ 	if (!qdma->napi_dev)
++ 		return ERR_PTR(-ENOMEM);
++ 
++-	qdma->napi_dev->threaded = true;
+++	qdma->napi_dev->threaded = napi_threaded;
++ 	snprintf(qdma->napi_dev->name, sizeof qdma->napi_dev->name, "qdma%d_eth", id);
++ 
++ 	err = en75_init(eth->dev, qdma, irqs, num_irqs);
+-- 
+2.56.1
+

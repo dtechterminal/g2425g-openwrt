@@ -134,8 +134,9 @@ irqbalance would only move it around).
 | Change | Where | Revert |
 |---|---|---|
 | econet-eth patch 101 (alignment, flag-checked RX csum, no PPE hash) | openwrt `package/kernel/econet-eth/patches/101-…`, exported as openwrt-patches/0012 | drop the patch; at runtime `rx_csum_mode=0` / `rx_ppe_hash=1` |
+| econet-eth patch 103 (TX ring-full UAF fix, softirq NAPI) | openwrt `package/kernel/econet-eth/patches/103-…`, exported as openwrt-patches/0016 | drop the patch. Threaded NAPI back at runtime: load with `napi_threaded=1` (not recommended on PREEMPT_NONE) |
 | econet-eth patch 102 (PPE flowtable offload, TX csum) | openwrt `package/kernel/econet-eth/patches/102-…`, exported as openwrt-patches/0014 | drop the patch; at runtime: PPE is off unless loaded with `en75_ppe=1`; `ethtool -K eth0 tx off` |
-| On the box now | image driver (the box rebooted twice, §9); no test tables left | — |
+| On the box now | image driver (patches 100-102; 103 is not in an image yet); iperf3, libiperf3, libatomic1 and ethtool installed for the owner test plan; `iperf3 -s` running | `apk del iperf3 libiperf3 libatomic1 ethtool` |
 | Board RPS hook | `configs/files/usr/libexec/platform/packet-steering.sh`; also copied to the box | delete the file, `/etc/init.d/packet_steering reload` |
 | iperf3, libiperf3, ethtool | box overlay | `apk del iperf3 libiperf3 ethtool` |
 
@@ -299,7 +300,7 @@ A real test needs two L3 segments behind the switch, for example WAN on a LAN po
 | Upstream the stats fix to PR #18 | small |
 | Retest the open issue in §8.4 | small |
 
-## 9. Finding: soft lockup when software forwarding is overloaded (pre-existing)
+## 9. Finding: soft lockup when software forwarding is overloaded (pre-existing, fixed by patch 103)
 
 Reproduced twice, the second time with the **image driver** (no patch 101/102, no PPE), so the HW NAT
 port did not cause it.
@@ -314,11 +315,126 @@ port did not cause it.
   `__local_bh_enable_ip` → `net_rx_action`.
 - **Not a trigger:** the same flow at 8k pps, the 1 Gbit-offered HW-offloaded runs, and 64 B at 85k pps
   offered.
-- **Likely cause:** something in the threaded NAPI / TX path under PAUSE never reschedules.
-  `en75_qdma_rx_napi_poll` is budget-bounded, so the TX side (ring full under PAUSE) is the next place
-  to look.
+- **Cause:** see §9.1. There were two bugs: a use-after-free on a full TX ring, and forced threaded
+  NAPI that never yields on this PREEMPT_NONE kernel.
 - **Why it matters:** any LAN host that sends routed traffic faster than 100 Mbit/s into a
   flow-controlled port can reboot the router. It needs a fix in econet_eth.
-- **Interim mitigations to test:** `ethtool -A lan1 rx off tx off` (no PAUSE), or HW offload, which keeps
-  the flow off the CPU.
+- **Interim mitigations (superseded by patch 103):** `ethtool -A lan1 rx off tx off` (no PAUSE), or HW
+  offload, which keeps the flow off the CPU.
 - **Rule:** this was "two hangs on the same step", so overload tests stopped there.
+
+### 9.1 Root cause and fix (econet-eth patch 103)
+
+All 256 TX queues of a GDM netdev feed one 128-descriptor QDMA ring. Under the repro, lan1 egress is
+paused, so the ring fills, and the full-ring path was wrong in three ways:
+
+1. **Use-after-free.** `en75_dev_xmit()` freed the skb on `-EBUSY` and then returned `NETDEV_TX_BUSY`.
+   On `NETDEV_TX_BUSY` the qdisc keeps the skb and requeues it, so a freed skb went back on the queue
+   and was later sent and freed again. The memory had meanwhile been reused for received skbs, which
+   corrupted the RX lists. That is why both traces sat in the RX/bridge/nft path and the NAPI thread
+   never finished.
+2. **Lost wake-up.** Only the current skb's TX queue was stopped, and only after the ring lock had been
+   dropped. A completion could run in between and miss it.
+3. **Stranded queues.** A completion only woke the TX queue of the skb it reclaimed. A queue stopped by
+   the drop path had nothing in flight, so it was never woken.
+
+A third run of the repro, with only this part of the fix and threaded NAPI, still locked up. That trace
+(ramoops) is CPU0 in the `napi/qdma0_eth` kthread, forwarding normally
+(`gro_cell_poll` → bridge → `ip_output` → `dsa_user_xmit` → `en75_qdma_xmit`). It was not stuck in one
+place; it simply never yielded. That is the second bug:
+
+4. **Threaded NAPI never yields.** The driver forced `napi_dev->threaded = true`, and the kernel is
+   `PREEMPT_NONE`.
+   - In 6.18, `napi_threaded_poll_loop()` calls `cond_resched()` only after a poll that used its whole
+     budget.
+   - `napi_thread_wait()` returns without `schedule()` when the IRQ has already re-armed the NAPI.
+   - At 1400 B, each RX poll takes fewer than 64 frames. The real forwarding work runs afterwards in the
+     `local_bh_enable()` (DSA's gro_cell softirq), and meanwhile new frames re-arm the NAPI.
+   - So the kthread loops without ever reaching a schedule point, and the soft-lockup watchdog panics.
+   - At 64 B the budget is used up, the loop yields, and that is why 64-byte overload never locked up.
+
+The fix for 1-3 follows airoha_eth and mtk_eth_soc:
+- The ring counts its free descriptors.
+- The TX queue is stopped under the ring lock when fewer than 8 remain.
+- A full ring returns `NETDEV_TX_BUSY` with the skb untouched.
+- Completions wake every TX queue of the netdev once a quarter of the ring is free.
+- Closing the device returns the dropped in-flight descriptors to the free count and resets BQL.
+
+The fix for 4: NAPI runs in softirq by default (module parameter `napi_threaded`, default 0).
+`net_rx_action()` bounds each round to 2 ms / 300 packets and then hands off to ksoftirqd, which
+reschedules.
+
+**Audit of other paths.** There is only one `ndo_start_xmit` (GDM1 and GDM2/PON share it; each has
+its own QDMA ring). The PPE code has no CPU TX path. The RX drop path frees skbs it owns. Patch 102's
+TX checksum bits are rebuilt on every xmit attempt, so a requeued skb gets them again.
+
+**Box results.** The coordinator's limits were 2 unfixed and 3 fixed runs, stopping after 2 fixed
+lockups. Repro: CPU-path NAT hairpin, 1400 B offered at 84k pps, lan1 at 100 Mbit/s with PAUSE.
+
+| Run | Driver | Result |
+|---|---|---|
+| unfixed ×2 (earlier) | image econet_eth, and the hand-loaded PPE build | soft lockup and panic within ~2 s, both times |
+| fixed-1 | UAF fix only, threaded NAPI | survived 55 s; 100% forwarded at the 8.5k pps wire rate; **947 qdisc requeues** (the ring-full path ran cleanly); `tx_dropped` 0 |
+| fixed-2 | same | **soft lockup** 26 s in (the threaded-NAPI trace above); box rebooted by itself |
+| fixed-3 | final patch 103 (UAF fix + softirq NAPI) | **survived 55 s**; 100% forwarded at 8.5k pps; CPU0 86% softirq; 3 requeues; switch drops 0; box answered SSH throughout |
+
+Softirq NAPI is also cheaper. Box TCP RX went from 144 to 119 cpu%/100Mb (probably from no kthread wake-up per
+batch); TX stayed at 81. The trade-off is that RX processing stays on the IRQ CPU (CPU0) instead of
+being spread out by the scheduler.
+
+### 9.2 TX checksum offload check (patch 102)
+
+The PC has no root and no capture tools, so the checks were made at the receiver.
+
+- **iperf3 box→PC (box TX):** TCP and UDP, IPv4 and IPv6 link-local, at ~94 Mbit/s. 0 PC
+  `InCsumErrors` (Tcp/Udp/Udp6), 0% UDP loss.
+- **TCP integrity:** an 8 MB random file read over SSH had the same md5 on both ends.
+- **Hardware fills it in, untagged and VLAN-tagged.** An AF_PACKET tool on the box (`csumtx.c`) sends
+  UDP with `PACKET_VNET_HDR` + `NEEDS_CSUM` (CHECKSUM_PARTIAL) through lan1, so behind the MTK DSA tag.
+  It runs untagged and with an 802.1Q tag (VID 0, which the PC accepts as untagged).
+  - The PC receives on a socket and checks each payload.
+  - With the checksum field **zeroed**, software would produce a wrong checksum, yet all 300/300 frames
+    arrived intact in every case (IPv4/IPv6, untagged and VID 0). So the QDMA computes the whole
+    checksum itself, pseudo-header included, through the DSA and VLAN tags.
+  - Control: deliberately bad checksums are dropped by the PC (0/300).
+
+Result: the offload is correct, and patch 102 leaves it on. Box-originated traffic in a VLAN (bridge
+VLAN filtering with an IP on a tagged VLAN) uses the same path.
+
+The csum test tools are in the session scratchpad (`csum/`).
+
+## 10. Per-client counters with HW offload
+
+**Who is affected.** The per-client traffic history (cortex-clientid) and the Insights view read nlbwmon,
+and nlbwmon reads conntrack byte/packet accounting. The flowtable keeps that accounting up to date in two
+cases: on the software path, and on the HW path when the driver returns counters in `FLOW_CLS_STATS`
+(`nf_flow_offload_stats` → `nf_ct_acct_add`, with the flowtable `counter` flag that fw4 sets).
+
+FoE v1 entries have no per-entry counters. So once a flow is bound in the PPE, its conntrack counters
+stop growing: per-client graphs undercount HW-offloaded traffic, possibly down to near zero for a
+long-lived bulk flow.
+
+**Not affected:**
+- per-port charts: DSA port counters come from the switch MIB, which counts HW-forwarded frames, as the
+  hairpin runs showed;
+- Wi-Fi charts;
+- anything while the PPE is off (the default).
+
+**Mitigation: PPE accounting groups.** EN7528 FoE ib2 has a 6-bit `port_ag` account group, and the
+frame engine has byte/packet counters per group at FE+0x2400 (`PPE_ACNT_BCNT/PCNT`, SDK
+`frame_engine.h`). The stock firmware (`fe.c`, `acntGrpGeneralTable`) uses them for per-WAN-interface
+and per-device bandwidth.
+
+Plan:
+1. Give the busiest bound flows a group each, up to 63 at once, with group 0 meaning "none".
+2. On each `FLOW_CLS_STATS`, read the group's counter delta and report it with `flow_stats_update()`.
+   conntrack, and therefore nlbwmon, then sees the HW traffic.
+3. Flows without a group still undercount.
+4. A cheaper variant: one group per LAN client MAC, exported in debugfs for cortex-clientid to add in.
+
+Effort: medium (about a day, plus checking on the box that the counter block counts on EN7528).
+
+**Weaker alternatives:**
+- Periodically unbinding flows so that some packets pass the CPU. It still undercounts and costs CPU.
+- Leaving HW offload off when exact per-client accounting matters. The software flowtable already
+  cuts NAT CPU cost about 10× (§8.4).
