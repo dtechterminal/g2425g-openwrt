@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// rpcd ucode plugin: object "cortex.voice", the phone (SIP/FXS) and TR-069
+// backend for the Cortex UI. Exact API: notes/research/voice-tr069.md §6.
+//
+//   status                     read-only state, never a secret
+//   set_mode   { mode, allow_firmware_download?, commit? }
+//   set_acs    { url?, username?, password?, ... , commit? }
+//   set_account{ id?, <fields>?, sources?, commit? }
+//   del_account{ id, commit? }
+//   set_voice  { enabled?, config_source?, region?, ..., commit? }
+//   set_line   { id?, <fields>?, commit? }
+//   inform     {}              ask the running CWMP client for an Inform
+//
+// Writes go through rpcd's own "uci" object with the caller's
+// ubus_rpc_session, i.e. they are staged in the caller's session exactly
+// like LuCI form changes, and applied with LuCI's "Save & Apply"
+// (uci apply/confirm) - or at once with commit=true (uci commit of that
+// one config, which fires the procd reload triggers). Without a session
+// (root on the shell) rpcd stages in /tmp/.uci; pass commit=true there.
+//
+// Passwords are write-only: status reports password_set, never the value.
+'use strict';
+
+import { readfile, access, lsdir, popen, stat } from 'fs';
+import { connect } from 'ubus';
+import { cursor } from 'uci';
+import * as voice from 'g2425g.voice';
+
+/* persistent connection: deferred calls need it to outlive the handler */
+const ubus = connect();
+
+const VCONF = 'g2425g-voice';
+const CCONF = 'g2425g-cwmp';
+const STATE = '/var/run/g2425g-cwmp';
+const ETCDIR = '/var/etc/g2425g-voice/asterisk';
+const MODES = [ 'off', 'voice-only', 'full' ];
+const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
+	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
+
+function sections(c, conf, stype) {
+	let out = {};
+
+	c.foreach(conf, stype, function(s) {
+		let o = {};
+
+		for (let k, v in s)
+			if (substr(k, 0, 1) != '.')
+				o[k] = v;
+
+		out[s['.name']] = o;
+	});
+
+	return out;
+}
+
+function url_host(u) {
+	let m = match(u ?? '', /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^@\/]*@)?(\[[^]]+\]|[^]:\/?#[]+)/);
+
+	return m ? m[2] : null;
+}
+
+function read_json(path) {
+	let t = readfile(path);
+
+	if (!t) return null;
+	try { return json(t); } catch (e) { return null; }
+}
+
+/* "pjsip show registrations": "<id>/<server uri>  <auth>  <status>  (exp. Ns)" */
+function registrations() {
+	let out = {};
+
+	if (!access('/var/run/asterisk/asterisk.ctl'))
+		return null;
+
+	let p = popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
+
+	if (!p) return null;
+
+	for (let l in split(p.read('all') ?? '', '\n')) {
+		let m = match(l, /^ *([a-z][a-z0-9_]*)\/(sips?:[^ ]+) +[^ ]+ +([A-Za-z]+)( +\(exp\. ([0-9]+)s\))?/);
+
+		if (m)
+			out[m[1]] = {
+				state: lc(m[3]),
+				server: url_host(replace(m[2], /^sips?:/, 'sip://')),
+				expires: m[5] != null ? +m[5] : null
+			};
+	}
+
+	p.close();
+
+	return out;
+}
+
+function pid_running(name) {
+	let p = popen(`pidof ${name} 2>/dev/null`);
+	let r = p ? trim(p.read('all') ?? '') : '';
+
+	p?.close();
+
+	return r != '';
+}
+
+function account_out(name, a, reg) {
+	let v = voice.validate_account(a);
+	let o = { id: name };
+
+	for (let k, val in v.value)
+		if (k != 'password' && !match(k, /^src_/))
+			o[k] = val;
+
+	o.instance = a.instance ?? null;
+	o.password_set = (a.password ?? '') != '';
+	o.sources = {};
+	for (let f in voice.ACCOUNT_FIELDS)
+		o.sources[f] = voice.field_source(a, f);
+	o.errors = keys(v.errors);
+	o.registration = reg ? (reg[name] ?? { state: 'none' }) : null;
+
+	return o;
+}
+
+function status() {
+	let c = cursor();
+	let out = { voice: {}, cwmp: {}, accounts: [], lines: [] };
+
+	out.voice.installed = c.load(VCONF) ? true : false;
+
+	if (out.voice.installed) {
+		let m = voice.validate_main(c.get_all(VCONF, 'main') ?? {}).value;
+
+		out.voice.enabled = m.enabled == '1';
+		out.voice.config_source = m.config_source;
+		out.voice.region = m.region;
+		out.voice.sip_port = m.sip_port;
+		out.voice.rtp_start = m.rtp_start;
+		out.voice.rtp_end = m.rtp_end;
+	}
+
+	out.voice.generated = access(`${ETCDIR}/pjsip.conf`) ? true : false;
+	out.voice.asterisk = {
+		installed: access('/usr/sbin/asterisk') ? true : false,
+		enabled: false,
+		running: false,
+		uses_generated: false
+	};
+
+	if (c.load('asterisk')) {
+		out.voice.asterisk.enabled = c.get('asterisk', 'general', 'enabled') == '1';
+		out.voice.asterisk.uses_generated = index(c.get('asterisk', 'general', 'options') ?? '', `-C ${ETCDIR}/asterisk.conf`) >= 0;
+	}
+
+	out.voice.asterisk.running = access('/var/run/asterisk/asterisk.ctl') && pid_running('asterisk') ? true : false;
+
+	let reg = out.voice.asterisk.running ? registrations() : null;
+
+	for (let name, a in sections(c, VCONF, 'account'))
+		push(out.accounts, account_out(name, a, reg));
+
+	for (let name, l in sections(c, VCONF, 'line')) {
+		let o = voice.validate_line(l).value;
+
+		o.id = name;
+		o.device = `EN75XX/${substr(name, 4)}`;
+		push(out.lines, o);
+	}
+
+	/* ---- CWMP ---- */
+	out.cwmp.installed = c.load(CCONF) ? true : false;
+
+	if (out.cwmp.installed) {
+		let m = c.get_all(CCONF, 'main') ?? {};
+		let a = c.get_all(CCONF, 'acs') ?? {};
+		let r = c.get_all(CCONF, 'connreq') ?? {};
+		let i = c.get_all(CCONF, 'identity') ?? {};
+		let dhcp = trim(readfile(`${STATE}/dhcp_acs_url`) ?? '');
+
+		out.cwmp.mode = (m.mode in MODES) ? m.mode : 'off';
+		out.cwmp.allow_firmware_download = m.allow_firmware_download == '1';
+		out.cwmp.voice_only_mgmt = m.voice_only_mgmt == '1';
+		out.cwmp.datamodel = m.datamodel ?? 'igd';
+		out.cwmp.interface = m.interface ?? 'wan';
+		out.cwmp.acs = {
+			discovery: a.discovery ?? 'manual',
+			host: url_host(a.discovery == 'dhcp' && dhcp != '' ? dhcp : a.url),
+			scheme: match(a.url ?? '', /^https:/) ? 'https' : (a.url ? 'http' : null),
+			username_set: (a.username ?? '') != '',
+			password_set: (a.password ?? '') != '',
+			periodic_enable: (a.periodic_enable ?? '1') == '1',
+			periodic_interval: +(a.periodic_interval ?? 3600),
+			verify_tls: (a.verify_tls ?? '1') == '1',
+			ca_bundle: a.ca_bundle ?? null,
+			dhcp_host: dhcp != '' ? url_host(dhcp) : null
+		};
+		out.cwmp.connreq = {
+			port: +(r.port ?? 7547),
+			username_set: (r.username ?? '') != '',
+			password_set: (r.password ?? '') != '',
+			lan_source: r.lan_source ?? ''
+		};
+		out.cwmp.identity = { source: i.source ?? 'ri' };
+	}
+
+	out.cwmp.running = pid_running('easycwmpd');
+	out.cwmp.firewall = length(filter(FW_FILES, (f) => access(f))) > 0;
+	out.cwmp.last_inform = read_json(`${STATE}/inform.json`);
+	out.cwmp.last_provisioning = read_json(`${STATE}/provisioning.json`);
+	out.cwmp.rejected = +(trim(readfile(`${STATE}/rejected`) ?? '0')) || 0;
+	out.cwmp.last_rejected = read_json(`${STATE}/rejected.json`);
+
+	return out;
+}
+
+/* ---------------- writes ---------------- */
+
+/* run [ [object, method, args], ... ] in order through rpcd, then reply */
+function run_calls(req, calls) {
+	let sid = req.args?.ubus_rpc_session;
+	let i = 0;
+
+	function step(rc) {
+		if (rc != null && rc != 0)
+			return req.reply({ ok: false, error: `uci ${calls[i - 1][1]} failed (${rc})` });
+
+		if (i >= length(calls))
+			return req.reply({ ok: true, staged: !req.args?.commit, session: sid != null });
+
+		let c = calls[i++];
+		let args = { ...c[2] };
+
+		if (sid) args.ubus_rpc_session = sid;
+
+		return ubus.defer(c[0], c[1], args, (rc2) => step(rc2));
+	}
+
+	return step(null);
+}
+
+function err(msg, fields) {
+	return { ok: false, error: msg, fields: fields ?? {} };
+}
+
+function commit_calls(req, conf) {
+	return req.args?.commit ? [ [ 'uci', 'commit', { config: conf } ] ] : [];
+}
+
+/* option values for uci set: '' means delete */
+function split_values(values) {
+	let set = {}, del = [];
+
+	for (let k, v in values) {
+		if (v == null || v == '' || (type(v) == 'array' && !length(v)))
+			push(del, k);
+		else
+			set[k] = v;
+	}
+
+	return [ set, del ];
+}
+
+function section_calls(conf, sid, stype, exists, values) {
+	let sv = split_values(values);
+	let calls = [];
+	let c = cursor();
+
+	/* only delete options that exist, rpcd fails on missing ones */
+	c.load(conf);
+	sv[1] = filter(sv[1], (k) => c.get(conf, sid, k) != null);
+
+	if (!exists)
+		push(calls, [ 'uci', 'add', { config: conf, type: stype, name: sid, values: sv[0] } ]);
+	else {
+		if (length(sv[0]))
+			push(calls, [ 'uci', 'set', { config: conf, section: sid, values: sv[0] } ]);
+		if (length(sv[1]))
+			push(calls, [ 'uci', 'delete', { config: conf, section: sid, options: sv[1] } ]);
+	}
+
+	return calls;
+}
+
+function to_str(v) {
+	if (type(v) == 'bool') return v ? '1' : '0';
+	if (type(v) == 'int' || type(v) == 'double') return '' + v;
+	return v;
+}
+
+function set_mode(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+
+	if (!c.load(CCONF))
+		return err('package g2425g-cwmp is not installed');
+	if (!(a.mode in MODES))
+		return err('mode must be off, voice-only or full', { mode: 'invalid' });
+
+	let values = { mode: a.mode };
+
+	if (a.allow_firmware_download != null)
+		values.allow_firmware_download = a.allow_firmware_download ? '1' : '0';
+	if (a.voice_only_mgmt != null)
+		values.voice_only_mgmt = a.voice_only_mgmt ? '1' : '0';
+
+	return run_calls(req, [ [ 'uci', 'set', { config: CCONF, section: 'main', values } ], ...commit_calls(req, CCONF) ]);
+}
+
+const ACS_FIELDS = {
+	url: (v) => (v == '' || (length(v) <= 500 && match(v, /^https?:\/\/[^\s"<>]+$/))) ? null : 'must be an http:// or https:// URL',
+	username: (v) => (length(v) <= 256 && !match(v, /[\s"<>]/)) ? null : 'invalid',
+	password: (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII, up to 256 characters',
+	periodic_enable: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
+	periodic_interval: (v) => (match(v, /^[0-9]+$/) && +v >= 60 && +v <= 604800) ? null : 'must be 60-604800 seconds',
+	verify_tls: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
+	ca_bundle: (v) => (v == '' || match(v, /^\/[A-Za-z0-9._\/-]+$/)) ? null : 'must be an absolute file path',
+	discovery: (v) => v in [ 'manual', 'dhcp' ] ? null : 'must be manual or dhcp',
+	provisioning_code: (v) => (length(v) <= 64 && match(v, /^[A-Za-z0-9.,_-]*$/)) ? null : 'invalid'
+};
+
+const CONNREQ_FIELDS = {
+	cr_port: [ 'port', (v) => (match(v, /^[0-9]+$/) && +v >= 1 && +v <= 65535) ? null : 'must be a port number' ],
+	cr_username: [ 'username', (v) => (length(v) <= 256 && match(v, /^[\x21-\x7e]*$/)) ? null : 'printable ASCII without spaces' ],
+	cr_password: [ 'password', (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII' ],
+	lan_source: [ 'lan_source', (v) => (v == '' || match(v, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/)) ? null : 'must be an IPv4 address or CIDR' ]
+};
+
+const MAIN_FIELDS = {
+	datamodel: (v) => v in [ 'igd', 'device' ] ? null : 'must be igd or device',
+	interface: (v) => match(v, /^[A-Za-z0-9_]{1,15}$/) ? null : 'must be a logical interface name'
+};
+
+const IDENTITY_FIELDS = {
+	source: (v) => v in [ 'ri', 'manual', 'openwrt' ] ? null : 'must be ri, manual or openwrt',
+	manufacturer: (v) => (length(v) <= 64 && match(v, /^[\x20-\x7e]*$/) && !match(v, /[<>&"]/)) ? null : 'invalid',
+	oui: (v) => (v == '' || match(v, /^[0-9A-Za-z]{1,6}$/)) ? null : 'up to 6 letters or hex digits',
+	product_class: (v) => (length(v) <= 64 && match(v, /^[A-Za-z0-9._ -]*$/)) ? null : 'invalid',
+	serial_number: (v) => (length(v) <= 64 && match(v, /^[A-Za-z0-9._-]*$/)) ? null : 'invalid',
+	model_name: (v) => (length(v) <= 64 && match(v, /^[A-Za-z0-9._ -]*$/)) ? null : 'invalid'
+};
+
+function set_acs(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+	let errors = {};
+	let acs = {}, connreq = {}, main = {}, ident = {};
+
+	if (!c.load(CCONF))
+		return err('package g2425g-cwmp is not installed');
+
+	for (let k, chk in ACS_FIELDS) {
+		if (a[k] == null) continue;
+		let v = to_str(a[k]);
+		let e = chk(v);
+		if (e) errors[k] = e; else acs[k] = v;
+	}
+
+	for (let k, spec in CONNREQ_FIELDS) {
+		if (a[k] == null) continue;
+		let v = to_str(a[k]);
+		let e = spec[1](v);
+		if (e) errors[k] = e; else connreq[spec[0]] = v;
+	}
+
+	for (let k, chk in MAIN_FIELDS) {
+		if (a[k] == null) continue;
+		let v = to_str(a[k]);
+		let e = chk(v);
+		if (e) errors[k] = e; else main[k] = v;
+	}
+
+	for (let k, chk in IDENTITY_FIELDS) {
+		if (a.identity?.[k] == null) continue;
+		let v = to_str(a.identity[k]);
+		let e = chk(v);
+		if (e) errors[`identity.${k}`] = e; else ident[k] = v;
+	}
+
+	if (length(errors))
+		return err('invalid ACS settings', errors);
+
+	let calls = [];
+
+	if (length(acs)) push(calls, ...section_calls(CCONF, 'acs', 'acs', c.get(CCONF, 'acs') != null, acs));
+	if (length(connreq)) push(calls, ...section_calls(CCONF, 'connreq', 'connreq', c.get(CCONF, 'connreq') != null, connreq));
+	if (length(main)) push(calls, ...section_calls(CCONF, 'main', 'cwmp', c.get(CCONF, 'main') != null, main));
+	if (length(ident)) push(calls, ...section_calls(CCONF, 'identity', 'identity', c.get(CCONF, 'identity') != null, ident));
+
+	if (!length(calls))
+		return err('nothing to change');
+
+	return run_calls(req, [ ...calls, ...commit_calls(req, CCONF) ]);
+}
+
+function set_account(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+
+	let accounts = sections(c, VCONF, 'account');
+	let id = a.id;
+	let exists = id != null && accounts[id] != null;
+
+	if (id == null) {
+		for (let n = 0; n < 10; n++)
+			if (!accounts[`sip${n}`]) { id = `sip${n}`; break; }
+		if (id == null) return err('too many accounts');
+	}
+
+	if (!voice.valid_section_name(id))
+		return err('invalid account id', { id: 'lower-case letters, digits and _ (max 16), starting with a letter' });
+	if (!exists && length(accounts) >= 10)
+		return err('too many accounts');
+
+	let cur = accounts[id] ?? {};
+	let values = {};
+
+	for (let f in voice.ACCOUNT_FIELDS) {
+		if (a[f] == null) continue;
+		values[f] = (f == 'codec') ? a[f] : to_str(a[f]);
+	}
+
+	/* the merged account must validate; errors name fields only */
+	let merged = { ...cur, ...values };
+	let v = voice.validate_account(merged);
+	let errors = {};
+
+	for (let k, e in v.errors)
+		if (values[k] != null || k in [ 'registrar', 'user' ])
+			errors[k] = e;
+
+	if (length(errors))
+		return err('invalid account', errors);
+
+	for (let k, val in values)
+		values[k] = v.value[k];
+
+	/* provisioning source: explicit, or edited fields become manual */
+	if (a.source != null) {
+		if (!(a.source in voice.SOURCES)) return err('invalid source', { source: 'must be manual or tr069' });
+		values.source = a.source;
+	}
+
+	if (type(a.sources) == 'object') {
+		for (let f, s in a.sources) {
+			if (!(f in voice.ACCOUNT_FIELDS) || !(s in voice.SOURCES))
+				return err('invalid sources', { [`sources.${f}`]: 'unknown field or source' });
+			values[`src_${f}`] = s;
+		}
+	}
+	else if (!a.keep_source) {
+		for (let f in voice.ACCOUNT_FIELDS)
+			if (values[f] != null && voice.field_source(cur, f) != 'manual')
+				values[`src_${f}`] = 'manual';
+	}
+
+	if (!exists) {
+		let max = 0;
+
+		for (let n, x in accounts)
+			if (+x.instance > max) max = +x.instance;
+
+		values.instance = '' + (max + 1);
+		if (values.source == null) values.source = 'manual';
+		if (values.line == null) values.line = 'line0';
+	}
+
+	/* never stage an empty password over a set one by accident: '' clears
+	 * it only when clear_password is true */
+	if (values.password == '' && !a.clear_password)
+		delete values.password;
+
+	return run_calls(req, [ ...section_calls(VCONF, id, 'account', exists, values), ...commit_calls(req, VCONF) ]);
+}
+
+function del_account(req) {
+	let c = cursor();
+	let id = req.args?.id;
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+	if (id == null || c.get(VCONF, id) != 'account')
+		return err('no such account', { id: 'unknown' });
+
+	return run_calls(req, [ [ 'uci', 'delete', { config: VCONF, section: id } ], ...commit_calls(req, VCONF) ]);
+}
+
+function set_voice(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+	let values = {};
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+
+	for (let k in [ 'enabled', 'config_source', 'region', 'sip_port', 'rtp_start', 'rtp_end' ])
+		if (a[k] != null) values[k] = to_str(a[k]);
+
+	let v = voice.validate_main({ ...(c.get_all(VCONF, 'main') ?? {}), ...values });
+	let errors = {};
+
+	for (let k, e in v.errors)
+		if (values[k] != null || k == 'rtp_end') errors[k] = e;
+	if (length(errors))
+		return err('invalid voice settings', errors);
+	if (!length(values))
+		return err('nothing to change');
+
+	for (let k, val in values)
+		values[k] = v.value[k];
+
+	return run_calls(req, [ ...section_calls(VCONF, 'main', 'voice', c.get(VCONF, 'main') != null, values), ...commit_calls(req, VCONF) ]);
+}
+
+function set_line(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+	let id = a.id ?? 'line0';
+	let values = {};
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+	if (!match(id, /^line[0-9]$/))
+		return err('invalid line id', { id: 'line0..line9' });
+
+	for (let k in [ 'enabled', 'callerid_name', 'callerid_number', 'outgoing_account', 'hardware_dtmf', 'hotline' ])
+		if (a[k] != null) values[k] = to_str(a[k]);
+
+	let v = voice.validate_line({ ...(c.get_all(VCONF, id) ?? {}), ...values });
+
+	if (length(v.errors))
+		return err('invalid line settings', v.errors);
+	if (!length(values))
+		return err('nothing to change');
+
+	for (let k, val in values)
+		values[k] = v.value[k];
+
+	return run_calls(req, [ ...section_calls(VCONF, id, 'line', c.get(VCONF, id) != null, values), ...commit_calls(req, VCONF) ]);
+}
+
+const methods = {
+	status: { call: () => status() },
+
+	set_mode: {
+		args: { mode: 'mode', allow_firmware_download: false, voice_only_mgmt: false, commit: false },
+		call: set_mode
+	},
+
+	set_acs: {
+		args: {
+			url: 'url', username: 'username', password: 'password',
+			periodic_enable: false, periodic_interval: 3600,
+			verify_tls: false, ca_bundle: 'path', discovery: 'manual',
+			provisioning_code: 'code',
+			cr_port: 7547, cr_username: 'user', cr_password: 'pass', lan_source: 'ip',
+			datamodel: 'igd', interface: 'wan',
+			identity: {},
+			commit: false
+		},
+		call: set_acs
+	},
+
+	set_account: {
+		args: {
+			id: 'id', enabled: false,
+			registrar: 'host', registrar_port: 5060, proxy: 'host', proxy_port: 5060,
+			outbound_proxy: 'host', outbound_proxy_port: 5060, domain: 'host',
+			user: 'user', auth_user: 'user', password: 'pass', clear_password: false,
+			display_name: 'name', transport: 'udp', expiry: 3600, codec: [],
+			dtmf_mode: 'rfc4733', line: 'line0',
+			source: 'manual', sources: {}, keep_source: false,
+			commit: false
+		},
+		call: set_account
+	},
+
+	del_account: { args: { id: 'id', commit: false }, call: del_account },
+
+	set_voice: {
+		args: { enabled: false, config_source: 'generated', region: 'us', sip_port: 5060, rtp_start: 10000, rtp_end: 10200, commit: false },
+		call: set_voice
+	},
+
+	set_line: {
+		args: { id: 'line0', enabled: false, callerid_name: 'name', callerid_number: 'num', outgoing_account: 'id', hardware_dtmf: false, hotline: 'num', commit: false },
+		call: set_line
+	},
+
+	inform: {
+		call: function(req) {
+			if (!pid_running('easycwmpd'))
+				return err('the CWMP client is not running (mode off or no ACS URL)');
+
+			return ubus.defer('tr069', 'inform', { event: '6 CONNECTION REQUEST' }, (rc) => req.reply({ ok: rc == 0 }));
+		}
+	}
+};
+
+return { 'cortex.voice': methods };

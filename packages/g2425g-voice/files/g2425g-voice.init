@@ -1,0 +1,121 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# G-2425G voice: render the Asterisk configuration from
+# /etc/config/g2425g-voice and point Asterisk at it.
+#
+#   g2425g-voice.main.enabled=0 (default): nothing is generated, Asterisk
+#     keeps using /etc/asterisk as shipped or hand-edited.
+#   enabled=1, config_source=generated: files go to $ETCDIR (tmpfs, 0600)
+#     and asterisk.general.options gets "-C $ETCDIR/asterisk.conf".
+#   enabled=1, config_source=raw: the manual escape hatch; same as
+#     disabled for Asterisk (/etc/asterisk is used unchanged).
+#
+# This script never starts Asterisk on its own: that stays with
+# asterisk.general.enabled. It reloads (or restarts, when the config
+# directory changes) an Asterisk that is enabled.
+
+START=95
+USE_PROCD=1
+
+GEN=/usr/libexec/g2425g-voice/generate
+ETCDIR=/var/etc/g2425g-voice/asterisk
+AST_OPT="-C $ETCDIR/asterisk.conf"
+UCI_T=/var/run/g2425g-voice/uci-delta
+
+log() {
+	logger -t g2425g-voice "$*"
+}
+
+asterisk_running() {
+	[ -S /var/run/asterisk/asterisk.ctl ] && pidof asterisk >/dev/null 2>&1
+}
+
+asterisk_enabled() {
+	[ "$(uci -q get asterisk.general.enabled)" = 1 ]
+}
+
+# $1 = 1: make sure our -C option is in asterisk.general.options, 0: remove it.
+# Returns 0 if the option changed. Uses a private delta dir so that other
+# staged (uncommitted) asterisk changes are not committed with ours.
+set_asterisk_option() {
+	local cur new
+
+	[ -f /etc/config/asterisk ] || return 1
+
+	cur="$(uci -q get asterisk.general.options)"
+	new="$(echo " $cur " | sed "s# $AST_OPT # #g; s/^ *//; s/ *$//")"
+	[ "$1" = 1 ] && new="${new:+$new }$AST_OPT"
+	[ "$new" = "$cur" ] && return 1
+
+	mkdir -p "$UCI_T"
+	if [ -n "$new" ]; then
+		uci -q -t "$UCI_T" set asterisk.general.options="$new"
+	else
+		uci -q -t "$UCI_T" delete asterisk.general.options
+	fi
+	uci -q -t "$UCI_T" commit asterisk
+	return 0
+}
+
+apply() {
+	local out state changed warn opt_changed=0
+
+	out="$($GEN 2>/dev/null)" || {
+		log "generator failed"
+		return 1
+	}
+
+	state="$(echo "$out" | jsonfilter -e '@.state')"
+	changed="$(echo "$out" | jsonfilter -e '@.changed[*]' | tr '\n' ' ')"
+	echo "$out" | jsonfilter -e '@.warnings[*]' | while read -r warn; do
+		log "warning: $warn"
+	done
+
+	if [ "$state" = generated ]; then
+		set_asterisk_option 1 && opt_changed=1
+	else
+		set_asterisk_option 0 && opt_changed=1
+	fi
+
+	[ -n "$changed" ] || [ "$opt_changed" = 1 ] && \
+		log "config $state${changed:+, changed: $changed}"
+
+	if [ "$opt_changed" = 1 ]; then
+		if asterisk_enabled && { asterisk_running || [ "$state" = generated ]; }; then
+			log "restarting asterisk (config directory changed)"
+			/etc/init.d/asterisk restart
+		fi
+		return 0
+	fi
+
+	[ "$state" = generated ] && [ -n "$changed" ] && asterisk_running || return 0
+
+	asterisk -rx 'core reload' >/dev/null 2>&1
+	case " $changed " in
+	*" en75xx.conf "*)
+		# chan_en75xx has no reload; reload the module when no call is up
+		if asterisk -rx 'module show like chan_en75xx' 2>/dev/null | grep -q chan_en75xx; then
+			asterisk -rx 'module unload chan_en75xx.so' >/dev/null 2>&1 && \
+				asterisk -rx 'module load chan_en75xx.so' >/dev/null 2>&1
+		fi
+		;;
+	esac
+	log "asterisk reloaded"
+}
+
+start_service() {
+	apply
+}
+
+reload_service() {
+	apply
+}
+
+stop_service() {
+	:
+}
+
+service_triggers() {
+	procd_add_reload_trigger g2425g-voice
+}

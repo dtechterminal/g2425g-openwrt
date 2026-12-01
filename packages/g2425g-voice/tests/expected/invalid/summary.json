@@ -1,0 +1,17 @@
+{
+	"accounts": [
+		"sip3"
+	],
+	"lines": [
+	],
+	"warnings": [
+		"main.region: unknown tone region (use one of at au be bg br ch cl cn cz de dk ee es fi fr gr hu il in it jp lt mx my nl no nz ph pl pt ru se sg th tw uk us us-old ve za)",
+		"line line0: invalid (callerid_name), skipped",
+		"line phone: section name must be line0..line9, skipped",
+		"account Bad-Name: invalid section name, skipped",
+		"account sip0: invalid (registrar), skipped",
+		"account sip1: invalid (password, user), skipped",
+		"account sip2: invalid (codec), skipped",
+		"tone region xx is not in the stock indications.conf; keeping its default"
+	]
+}

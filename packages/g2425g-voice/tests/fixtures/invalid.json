@@ -1,0 +1,11 @@
+{
+	"main": { "enabled": "1", "region": "xx" },
+	"lines": { "line0": { "enabled": "1", "callerid_name": "bad\"name" }, "phone": { "enabled": "1" } },
+	"accounts": {
+		"sip0": { "enabled": "1", "registrar": "bad host!", "user": "1000", "password": "fake" },
+		"sip1": { "enabled": "1", "registrar": "ok.example.invalid", "user": "10 00", "password": " leading" },
+		"sip2": { "enabled": "1", "registrar": "ok.example.invalid", "user": "3000", "codec": [ "speex" ] },
+		"Bad-Name": { "enabled": "1", "registrar": "ok.example.invalid", "user": "4000" },
+		"sip3": { "enabled": "1", "registrar": "ok.example.invalid", "user": "5000", "password": "fake-pw-5" }
+	}
+}
