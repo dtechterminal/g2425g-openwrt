@@ -1,0 +1,146 @@
+From e2be47e54e0bb12ca1eed3b2d9f8aa08c450dcb9 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 06:44:25 +0530
+Subject: [PATCH 7/7] econet: nokia g-2425g: sysupgrade into slot B
+
+OpenWrt runs from slot B (image1): HDR2 kernel + stock bootram trailer in
+the first 7 MiB, UBI behind it. sysupgrade validates the new kernel and
+slot A, arms a one-shot trial of slot B, writes the kernel region with
+g2425g-kernelwrite (bootram trailer copied from stock slot A, which stays
+untouched) and updates the UBI rootfs with the generic NAND code. The new
+system commits slot B again once healthy; any failure ends in stock after
+one reset.
+
+image1 is now writable. The HDR2 version string carries the OpenWrt
+revision so each build is identifiable in flash.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../econet/base-files/lib/upgrade/platform.sh | 69 +++++++++++++++++++
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts |  4 +-
+ target/linux/econet/image/en7528.mk           |  1 -
+ 3 files changed, 71 insertions(+), 3 deletions(-)
+
+diff --git a/target/linux/econet/base-files/lib/upgrade/platform.sh b/target/linux/econet/base-files/lib/upgrade/platform.sh
+index 19c0072e63..bbe5cf3513 100644
+--- a/target/linux/econet/base-files/lib/upgrade/platform.sh
++++ b/target/linux/econet/base-files/lib/upgrade/platform.sh
+@@ -1,3 +1,56 @@
++# Nokia G-2425G: tools for the slot-B upgrade, needed in the stage-2 ramfs
++[ -x /usr/sbin/g2425g-kernelwrite ] &&
++	RAMFS_COPY_BIN="/usr/sbin/g2425g-kernelwrite /usr/sbin/g2425g-bootflag"
++
++# Nokia G-2425G: OpenWrt runs from slot B ("image1"): HDR2 kernel + stock
++# bootram trailer in the first 7 MiB, OpenWrt's UBI ("ubi") behind it. Stock
++# stays in slot A ("linux") as the fallback.
++#
++# 1. validate everything (g2425g-kernelwrite dry run)
++# 2. arm a one-shot trial of slot B (commit -> 0): any failure from here on
++#    ends in stock after one reset instead of a broken default
++# 3. write the kernel region (bootram trailer copied from slot A)
++# 4. leave /etc/g2425g-commit-pending in the restored config, so
++#    /etc/init.d/g2425g-bootcount commits slot B again once the new system
++#    is up and reachable
++# 5. update the UBI rootfs with the generic NAND code (kernel already done)
++g2425g_do_upgrade() {
++	local tar_file="$1" board_dir rc
++	local k=/tmp/g2425g-kernel.hdr2 save=/tmp/g2425g-flag-save cfg=/tmp/g2425g-cfg
++
++	board_dir="$(tar tf "$tar_file" | grep -m 1 '^sysupgrade-.*/$')"
++	board_dir="${board_dir%/}"
++	tar xOf "$tar_file" "$board_dir/kernel" > "$k" || return 1
++	g2425g-kernelwrite "$k" || return 1
++
++	rm -rf "$save"
++	mkdir -p "$save/trial" "$save/undo"
++	g2425g-bootflag trial-slot1 --write --save-dir "$save/trial" || return 1
++
++	g2425g-kernelwrite "$k" --write
++	rc=$?
++	if [ "$rc" != 0 ]; then
++		if [ "$rc" = 1 ]; then
++			echo "kernel write refused, flash untouched: re-committing slot B"
++			g2425g-bootflag commit-slot1 --write --save-dir "$save/undo"
++		else
++			echo "kernel write FAILED: next boot goes to stock (slot A)"
++			g2425g-bootflag commit-slot0 --write --save-dir "$save/undo"
++		fi
++		return 1
++	fi
++
++	rm -rf "$cfg"
++	mkdir -p "$cfg/etc"
++	[ -f /tmp/sysupgrade.tgz ] && tar xzf /tmp/sysupgrade.tgz -C "$cfg"
++	touch "$cfg/etc/g2425g-commit-pending"
++	tar czf /tmp/sysupgrade.tgz -C "$cfg" . || return 1
++
++	CI_KERNPART=none
++	CI_UBIPART=ubi
++	nand_do_upgrade "$tar_file"
++}
++
+ platform_check_image() {
+ 	local board=$(board_name)
+ 
+@@ -9,6 +62,19 @@ platform_check_image() {
+ 	jiofiber,jcow414)
+ 		return 0
+ 		;;
++	nokia,g-2425g)
++		nand_do_platform_check "${board//,/_}" "$1" || return 1
++		[ "$(tar xOf "$1" "sysupgrade-${board//,/_}/kernel" 2>/dev/null |
++			head -c 4)" = HDR2 ] || {
++			echo "no HDR2 kernel in the sysupgrade image"
++			return 1
++		}
++		[ -x /usr/sbin/g2425g-kernelwrite ] || {
++			echo "g2425g-kernelwrite missing: cannot write slot B"
++			return 1
++		}
++		return 0
++		;;
+ 	esac
+ 
+ 	return 1
+@@ -26,5 +92,8 @@ platform_do_upgrade() {
+ 		CI_KERNPART="tclinux_kernel"
+ 		nand_do_upgrade "$1"
+ 		;;
++	nokia,g-2425g)
++		g2425g_do_upgrade "$1"
++		;;
+ 	esac
+ }
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index ad9cfcca51..0740770794 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -399,11 +399,11 @@
+ 			read-only;
+ 		};
+ 
+-		/* image1 (slot B) */
++		/* image1 (slot B); the kernel region is written only by
++		 * g2425g-kernelwrite during sysupgrade */
+ 		partition@2280000 {
+ 			label = "image1";
+ 			reg = <0x2280000 0x2200000>;
+-			read-only;
+ 		};
+ 
+ 		/*
+diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
+index acc2b7e393..dd11bcdb67 100644
+--- a/target/linux/econet/image/en7528.mk
++++ b/target/linux/econet/image/en7528.mk
+@@ -69,7 +69,6 @@ define Device/nokia_g-2425g
+   DEVICE_MODEL := G-2425G
+   DEVICE_DTS := en7528_nokia_g-2425g
+   TRX_LOADADDR := 0x80002000
+-  HDR2_VERSION := OpenWrt-g2425g
+   # The stock bootram copies the LZMA kernel to 0x80002000 + 4*len
+   # (len = (kernel_len + 0x10118) & ~0xffff) before decoding, which
+   # overruns the bootram itself at 0x81f00000 unless kernel_len <
+-- 
+2.56.1
+

@@ -12,7 +12,7 @@ export STAGING_DIR
 CFLAGS_COMMON := -std=gnu11 -Wall -Wextra -Wno-sign-compare -D_FILE_OFFSET_BITS=64
 SRCS_COMMON   := common.c
 HDRS          := common.h
-PROGS         := slotwrite bootflag
+PROGS         := slotwrite bootflag kernelwrite
 
 all: mipsel
 mipsel: $(addprefix build/mipsel/,$(PROGS))
@@ -27,8 +27,9 @@ build/host/%: %.c $(SRCS_COMMON) $(HDRS)
 	$(CC) $(CFLAGS_COMMON) -O2 -g -fsanitize=address,undefined -o $@ $< $(SRCS_COMMON)
 
 # bootflag for the OpenWrt image (files overlay; not committed, rebuilt here)
-files: build/mipsel/bootflag
-	install -D -m 0755 $< $(TOP)/configs/files/usr/sbin/g2425g-bootflag
+files: build/mipsel/bootflag build/mipsel/kernelwrite
+	install -D -m 0755 build/mipsel/bootflag $(TOP)/configs/files/usr/sbin/g2425g-bootflag
+	install -D -m 0755 build/mipsel/kernelwrite $(TOP)/configs/files/usr/sbin/g2425g-kernelwrite
 
 test: host
 	./test.sh

@@ -7,6 +7,8 @@
  *   bootflag commit-slot1 [--write --save-dir DIR]   (from a running slot B)
  *   bootflag commit-slot0 [--write --save-dir DIR]   (back to stock, slot A)
  *   bootflag clear-fail-count [--write]              (after a healthy boot)
+ *   bootflag trial-slot1 [--write --save-dir DIR]    (committed B -> boot B once,
+ *                                                     then stock unless re-committed)
  *
  *   test/file mode: --proc-mtd FILE --dev-dir DIR [--test-inject-corrupt NAME]
  *
@@ -46,6 +48,7 @@ static void usage(void)
 		"       bootflag restore <saved-block-file> [--write]\n"
 		"       bootflag commit-slot1|commit-slot0 [--write --save-dir DIR]\n"
 		"       bootflag clear-fail-count [--write]\n"
+		"       bootflag trial-slot1 [--write --save-dir DIR]\n"
 		"  test/file mode: --proc-mtd FILE --dev-dir DIR "
 		"[--test-inject-corrupt flag|flagback]\n");
 }
@@ -302,8 +305,10 @@ int main(int argc, char **argv)
 	int cmd_c1 = !strcmp(pos[0], "commit-slot1");
 	int cmd_c0 = !strcmp(pos[0], "commit-slot0");
 	int cmd_clr = !strcmp(pos[0], "clear-fail-count");
-	int needs_save = cmd_one || cmd_c1 || cmd_c0;
-	if ((!cmd_show && !cmd_one && !cmd_rest && !cmd_c1 && !cmd_c0 && !cmd_clr) ||
+	int cmd_tr = !strcmp(pos[0], "trial-slot1");
+	int needs_save = cmd_one || cmd_c1 || cmd_c0 || cmd_tr;
+	if ((!cmd_show && !cmd_one && !cmd_rest && !cmd_c1 && !cmd_c0 && !cmd_clr &&
+	     !cmd_tr) ||
 	    (cmd_rest ? npos != 2 : npos != 1)) {
 		usage();
 		return EX_USAGE;
@@ -326,8 +331,8 @@ int main(int argc, char **argv)
 		return EX_USAGE;
 	}
 	if (!needs_save && save_dir) {
-		fprintf(stderr, "refuse: --save-dir is only for oneshot-slot1 and "
-			"commit-slot0/1\n");
+		fprintf(stderr, "refuse: --save-dir is only for oneshot-slot1, "
+			"trial-slot1 and commit-slot0/1\n");
 		return EX_USAGE;
 	}
 
@@ -428,6 +433,41 @@ int main(int argc, char **argv)
 		printf("change: w1 next_active %u->1, w3 image1_is_valid %u->1, "
 		       "w4 boot_fail_num %u->0; all other bytes unchanged\n",
 		       w1, le32(bf + 0x0c), le32(bf + 0x10));
+		print_record("new record", NULL, nf);
+	} else if (cmd_tr) {
+		/* Before sysupgrade rewrites slot B: the next boot tries B once
+		 * and falls back to stock unless the new system commits itself. */
+		int ok = 1;
+		static const uint32_t want[6] = { 1, 1, 1, 1, ~0u, 1 };
+
+		print_record("flag (current)", &pf, bf);
+		if (!rec_same) {
+			fprintf(stderr, "precondition: flag and flagback records differ\n");
+			ok = 0;
+		}
+		for (int i = 0; i < 6; i++)
+			if (want[i] != ~0u && le32(bf + 4 * i) != want[i]) {
+				fprintf(stderr, "precondition: w%d %s = %u, need %u (slot B "
+					"committed and running, stock valid)\n", i, wname[i],
+					le32(bf + 4 * i), want[i]);
+				ok = 0;
+			}
+		if (le32(bf + 0x10) > 8) {
+			fprintf(stderr, "precondition: w4 boot_fail_num = %u > 8\n",
+				le32(bf + 0x10));
+			ok = 0;
+		}
+		if (!ok) {
+			fprintf(stderr, "refuse: preconditions not met, nothing changed\n");
+			rc = EX_REFUSE;
+			goto out;
+		}
+		memcpy(nf, bf, BLK);
+		memcpy(nb, bb, BLK);
+		put_le32(nf, 0); put_le32(nf + 0x10, 0);
+		put_le32(nb, 0); put_le32(nb + 0x10, 0);
+		printf("change: w0 commit 1->0, w4 boot_fail_num %u->0 (next_active "
+		       "stays 1); all other bytes unchanged\n", le32(bf + 0x10));
 		print_record("new record", NULL, nf);
 	} else if (cmd_c1 || cmd_c0 || cmd_clr) {
 		uint32_t w[6];

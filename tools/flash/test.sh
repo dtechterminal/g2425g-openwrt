@@ -324,7 +324,63 @@ for f in $D/mtd10 $D/mtd11; do setw $f 4 2; done
 mkdir -p $T/sc5
 run "commit-slot0 (back to stock)" 0 $BF commit-slot0 $FL --write --save-dir $T/sc5
 check "  commit=0 next=0 fail=0, image1 still valid" '[ "$(getw $D/mtd10 0)$(getw $D/mtd10 1)$(getw $D/mtd10 4)$(getw $D/mtd10 3)" = 0001 ]'
+booted_b; mkdir -p $T/sc6 $T/sc7 $T/sc8
+run "trial-slot1 refused when not committed" 1 $BF trial-slot1 $FL --write --save-dir $T/sc6
+$BF commit-slot1 $FL --write --save-dir $T/sc6 >/dev/null 2>&1
+for f in $D/mtd10 $D/mtd11; do setw $f 4 3; done
+run "trial-slot1 --write w/o --save-dir" 2 $BF trial-slot1 $FL --write
+run "trial-slot1 from committed B" 0 $BF trial-slot1 $FL --write --save-dir $T/sc7
+check "  commit=0 next=1 img0=1 img1=1 fail=0 active=1 (both)" '[ "$(getw $D/mtd10 0)$(getw $D/mtd10 1)$(getw $D/mtd10 2)$(getw $D/mtd10 3)$(getw $D/mtd10 4)$(getw $D/mtd10 5)" = 011101 ] && cmp -s -n 124 $D/mtd10 $D/mtd11'
+run "trial-slot1 refused twice" 1 $BF trial-slot1 $FL --write --save-dir $T/sc8
+run "commit-slot1 re-commits after a trial" 0 $BF commit-slot1 $FL --write --save-dir $T/sc8
+check "  commit=1 next=1" '[ "$(getw $D/mtd10 0)$(getw $D/mtd10 1)" = 11 ]'
 reset_flags
+
+echo "=== kernelwrite (sysupgrade kernel region)"
+KW=$HERE/build/host/kernelwrite
+SU=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin
+REF=$TOP/images/g2425g-slotb-test-bootram.trx	# compose-slot.py output of the same build
+if [ -f "$SU" ] && [ -f "$REF" ]; then
+	KD=$T/devK; mkdir -p $KD
+	{ cat "$PM"; printf 'mtd15: 01b00000 00020000 "ubi"\n'; } > $T/pm_owrt
+	KF="--proc-mtd $T/pm_owrt --dev-dir $KD"
+	tar xOf "$SU" sysupgrade-nokia_g-2425g/kernel > $I/owrt-kernel.hdr2
+	install -m 444 "$BK/mtd2_linux.bin" $KD/mtd2
+	# image1 as it is now on the box: old kernel + UBI at 7 MiB, rest erased
+	newslot() { python3 -I -c "
+import sys; r=open(sys.argv[1],'rb').read(); r=r+b'\xff'*(0x2200000-len(r))
+r=b'OLD!'*(0x400000//4)+r[0x400000:]; open(sys.argv[2],'wb').write(r)" "$REF" $KD/mtd4; }
+	newslot
+	run "kernelwrite dry run" 0 $KW $I/owrt-kernel.hdr2 $KF
+	check "  dry run left image1 untouched" '[ "$(head -c 4 $KD/mtd4)" = "OLD!" ]'
+	run "kernelwrite" 0 $KW $I/owrt-kernel.hdr2 $KF --write
+	check "  kernel region == compose-slot.py output" "cmp -n $((0x700000)) $KD/mtd4 $REF"
+	check "  UBI and everything after 7 MiB unchanged" "cmp -s -i $((0x700000)):$((0x700000)) $KD/mtd4 <(python3 -I -c \"
+import sys; r=open(sys.argv[1],'rb').read(); sys.stdout.buffer.write(r+b'\xff'*(0x2200000-len(r)))\" $REF)"
+	cp $D/mtd10 $D/mtd11 $KD/
+	run "bootflag's slot-B check accepts the result" 0 $BF oneshot-slot1 $KF
+	grep -q "slot B check: .* OK" $OUT && ok "  slot B check OK" || bad "  slot B check OK"
+	newslot; run "--write with injected corruption -> VERIFY FAILED" 3 $KW $I/owrt-kernel.hdr2 $KF --write --test-inject-corrupt
+	grep -q "VERIFY FAILED" $OUT && ok "  message: VERIFY FAILED" || bad "  message: VERIFY FAILED"
+	newslot; python3 -I -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(0x700000); f.write(b'\xff'*4)" $KD/mtd4
+	run "refuse: no UBI at 7 MiB" 1 $KW $I/owrt-kernel.hdr2 $KF --write
+	check "  refused write left image1 untouched" '[ "$(head -c 4 $KD/mtd4)" = "OLD!" ]'
+	newslot
+	run "refuse: fake bad block" 1 $KW $I/owrt-kernel.hdr2 $KF --write --fake-bad-block 0x60000
+	cp $I/owrt-kernel.hdr2 $I/k-badcrc; printf 'X' | dd of=$I/k-badcrc bs=1 seek=$((0x2000)) conv=notrunc status=none
+	run "refuse: kernel CRC" 1 $KW $I/k-badcrc $KF --write
+	head -c $(( $(stat -c %s $I/owrt-kernel.hdr2) - 100 )) $I/owrt-kernel.hdr2 > $I/k-short
+	run "refuse: truncated kernel" 1 $KW $I/k-short $KF --write
+	run "refuse: composed slot image as input (has trailer)" 1 $KW $REF $KF --write
+	cp $KD/mtd2 $T/mtd2.k; chmod 644 $T/mtd2.k; printf 'X' | dd of=$T/mtd2.k bs=1 seek=$((0x100000)) conv=notrunc status=none
+	mkdir -p $T/devK2; cp $T/mtd2.k $T/devK2/mtd2; cp $KD/mtd4 $T/devK2/mtd4
+	run "refuse: slot A CRC bad" 1 $KW $I/owrt-kernel.hdr2 --proc-mtd $T/pm_owrt --dev-dir $T/devK2 --write
+	sed '/"ubi"/d' $T/pm_owrt > $T/pm_noubi
+	run "refuse: no ubi partition" 1 $KW $I/owrt-kernel.hdr2 --proc-mtd $T/pm_noubi --dev-dir $KD --write
+	run "test hook without file mode" 2 $KW $I/owrt-kernel.hdr2 --test-inject-corrupt
+else
+	echo "SKIP kernelwrite: no built sysupgrade.bin / composed reference image"
+fi
 
 check "backups/ unchanged (SHA256SUMS)" "(cd $BK && sha256sum --quiet -c SHA256SUMS)"
 
