@@ -151,13 +151,27 @@ Robustness checks on the box (local server):
 - Module absent, `mode auto`: `modprobe` fails quietly, the userspace engine runs, `engine: "userspace"`
   (94.1/94.0 Mbit/s). `--engine kernel` without the module: a failed test with that message (host test).
 - The hotplug rules create `/dev/cortex-speedtest` as `crw------- root` (no devtmpfs on this kernel).
-- No warnings, oopses, soft lockups or stalls in dmesg from the module across ~12 runs.
+- No warnings, oopses, soft lockups or stalls in dmesg from the module across ~12 runs (per the session logs;
+  no reviewer has re-checked this).
 - Unrelated: one box reboot during this work came from another session's auto-revert (`accel-qos: still no
   ok -> reboot` in console-ramoops); none of these tests were running then.
 
-Box state left: new `cortex-speedtest` CLI, `cortex.speedtest` library and LuCI `speedtest.js` (the
-userspace fallback is what runs until an image ships the kmod); the module is unloaded and not installed;
-`/etc/config/cortex-speedtest` unchanged (no `mode` option → `auto`); schedule off, no crontab line.
+Box state (corrected 2026-12-01, after review). The first session (f741028) copied the new CLI
+(`/usr/sbin/cortex-speedtest`), library (`/usr/share/ucode/cortex/speedtest.uc`) and LuCI `speedtest.js`
+over the box's persistent files and left them there, with the originals only in `/tmp/cst-orig` (lost on
+reboot). That broke the "files in /tmp only, then restore" rule, and the "box state restored" claim in that
+report was wrong. The UI run (run 3 above) also appended one history line (job `1796138225-3cb71e`,
+trigger `manual`) to `/etc/cortex/speedtest.jsonl`. Per that session's own log the module was unloaded, not
+in `/lib/modules`, schedule off, no crontab line, `/etc/config/cortex-speedtest` unchanged; nobody else
+has verified this.
+
+**Still to do on the box:** put back the three originals (identical to f741028~1 in git; md5
+`1b49bc9f…` CLI, `ea60894b…` library, `a57b5eab…` speedtest.js) and drop that one history line. The
+restore script and the staged originals are ready (`cst-sess5.sh` / `cst-stage2.tar` in the agent
+scratchpad), but the box stopped answering TCP and DNS (IPv4 and IPv6) around 21:05 and was still
+unreachable at 22:00, though it answered ping. So neither the restore nor a re-test of the fixed module
+(07671c3) has run. Until the restore runs, the box serves the f741028 client: `auto` tries `modprobe
+cortex_speedtest`, fails (the kmod is not installed) and uses the userspace loop, as tested above.
 
 Not tested: IPv6 servers (all runs went over IPv4), rates above 100 Mbit/s (lan1 link), the
 GPON WAN (dark), the kmod installed from an image apk (only hand-loaded).
