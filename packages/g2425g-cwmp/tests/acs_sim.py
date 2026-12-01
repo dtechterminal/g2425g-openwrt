@@ -7,7 +7,7 @@ RPCs of a scenario one per empty POST / CPE response, and ends the session
 with 204 No Content. Every CPE message is summarised on stdout (method,
 fault codes, parameter names and values) and appended to --log as JSON.
 
-  ./acs_sim.py --listen 192.168.1.229:7557 --scenario voice-only.json
+  ./acs_sim.py --listen 192.168.1.100:7557 --scenario voice-only.json
 
 A scenario is a JSON list of sessions; each session is a list of RPCs:
   [ [ {"rpc": "GetParameterValues", "names": ["InternetGatewayDevice.DeviceInfo."]},

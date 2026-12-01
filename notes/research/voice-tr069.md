@@ -377,14 +377,14 @@ Python) that answers Inform and plays a scenario of RPCs
 (`tests/scenarios/*.json`, fake data only). Procedure used:
 
 ```
-# PC (192.168.1.229 here)
+# PC (192.168.1.100 here)
 ./acs_sim.py --listen 127.0.0.1:7557 --scenario scenarios/e2e-igd.json --log acs.log
 ssh -N -R 127.0.0.1:7557:127.0.0.1:7557 root@192.168.1.254 &
 # box
 uci set g2425g-cwmp.main.mode=voice-only
 uci set g2425g-cwmp.main.interface=lan
 uci set g2425g-cwmp.acs.url=http://127.0.0.1:7557/
-uci set g2425g-cwmp.connreq.lan_source=192.168.1.229
+uci set g2425g-cwmp.connreq.lan_source=192.168.1.100
 uci commit g2425g-cwmp && /etc/init.d/g2425g-cwmp restart
 # PC: connection request with the generated credentials
 python3 -c 'import acs_sim; print(acs_sim.connection_request("http://192.168.1.254:7547/", USER, PASS))'
