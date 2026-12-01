@@ -12,12 +12,14 @@
 #  - no MaxLinear blobs. The upstream tarball carries copies of DXS_FW.bin
 #    and the BBD files; they are deleted in Build/Prepare and never
 #    packaged. Package g2425g-dxs-firmware installs the owner's own copies.
-#  - only the DXS path is packaged (no Le9642/ProSLIC packages).
+#  - only the DXS path is packaged (no Le9642/ProSLIC packages);
+#  - patches 002-005 and src/en75xx-looptest.c come from the 2026-12-01
+#    bring-up on the box (fxs.md §9).
 #
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=en75xx-voip
-PKG_RELEASE:=1
+PKG_RELEASE:=5
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/Sirherobrine23/airoha_voip.git
@@ -94,7 +96,8 @@ endef
 define Package/en75xx-fxs-bench-test/description
  Standalone ioctl/PCM exerciser for /dev/en75xx-fxsN: hook and ring
  control, tone/record/play over the PCM path. For bring-up and PCM slot
- discovery outside Asterisk.
+ discovery outside Asterisk. en75xx-looptest checks the PCM round trip
+ through the DXS 8 kHz test loop without a phone.
 endef
 
 DXS_SRC_DIR:=$(PKG_BUILD_DIR)/vendor/maxlinear/drv_tapi_dxs-1.0.0.0
@@ -141,11 +144,16 @@ define Build/Compile
 		-I$(BENCH_DIR)/include \
 		-o $(PKG_BUILD_DIR)/en75xx-test \
 		$(BENCH_DIR)/en75xx-test.c -lm
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+		-I$(BENCH_DIR) \
+		-o $(PKG_BUILD_DIR)/en75xx-looptest \
+		./src/en75xx-looptest.c -lm
 endef
 
 define Package/en75xx-fxs-bench-test/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/en75xx-test $(1)/usr/bin/en75xx-test
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/en75xx-looptest $(1)/usr/bin/en75xx-looptest
 endef
 
 $(eval $(call KernelPackage,en75xx-lec))
