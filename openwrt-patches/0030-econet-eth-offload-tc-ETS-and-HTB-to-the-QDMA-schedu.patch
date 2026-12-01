@@ -1,0 +1,1097 @@
+From 495d3389f94b3135efeb4ef8ccb92634281c3d50 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 22:13:32 +0530
+Subject: [PATCH 30/30] econet-eth: offload tc ETS and HTB to the QDMA
+ scheduler and rate limiters
+
+Patch 110 programs the per-channel QDMA scheduler (strict priority / WRR)
+from an offloaded ETS qdisc, and the per-channel egress rate limiter from
+an offloaded HTB class (1:N -> channel N, which is DSA port N on the
+conduit). All of it is inert until "ethtool -K eth0 hw-tc-offload on",
+which is off by default. Every register is saved and restored.
+
+The register layout comes from the stock qdma_lan.ko (EcoNet SDK); the
+mapping follows mainline airoha_eth.
+
+Tested on a G-2425G with a hand-loaded module, lan1 at 100 Mbit/s:
+ - htb offload class 1:1 rate 20mbit: box TX 18.8 (TCP) and 19.1 (UDP)
+   Mbit/s, against 94.1 Mbit/s unshaped;
+ - ETS strict, two bands, under 1:1: a 12 Mbit/s UDP flow at priority 6
+   kept 12.0 Mbit/s and TCP got 7.0. With ETS WRR (quanta 1514 1514) they
+   split 9.6 / 9.4;
+ - the module was swapped back and the registers were restored.
+
+Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../110-qdma-hw-qos-ets-htb-offload.patch     | 1057 +++++++++++++++++
+ 1 file changed, 1057 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
+
+diff --git a/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch b/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
+new file mode 100644
+index 0000000000..8de7d27bb0
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
+@@ -0,0 +1,1057 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: offload tc ETS and HTB to the QDMA scheduler and
++ rate limiters
++
++Each QDMA has 32 TX channels of 8 queues. Every channel has a scheduler
++(strict priority, WRR, or WRR on the low N queues and strict above them)
++and an egress token-bucket rate limiter. econet_eth already puts netdev
++TX queue N on channel N / 8, queue N % 8, but nothing configured either.
++
++Program them from tc, as airoha_eth does on EN7581:
++
++ - TC_SETUP_QDISC_ETS: strict bands go to queues 7, 6, ... (queue 7 is
++   served first), WRR bands to queues 0, 1, ... with the ETS weights
++   (percent) as WRR weights. An ETS qdisc at the root applies to every
++   channel. One under an offloaded HTB class 1:N applies to channel N.
++   The skb priority picks the band through the ETS priomap.
++ - TC_SETUP_QDISC_HTB: classes 1:N directly below the root limit channel
++   N % 32 to their ceil. The channel is the DSA port on the conduit, so
++   class 1:1 limits lan1. A 320 us tick gives 25 kbit/s steps up to
++   1.6 Gbit/s, with a bucket of 4 ms of traffic (at least 4.5 KiB).
++   An skb whose priority is the HTB classid uses that class's channel.
++   Nested classes are not offloaded.
++
++The register layout and the programming sequences come from the vendor
++QDMA driver of the stock firmware: qdmaSetTxQosScheduler,
++qdma_set_tx_ratelimit and qdma_dev_init, in qdma_lan.ko, which is not
++stripped. EN7528 has a per-channel tick select (0x600) that EN751221 lacks.
++
++All of this is inert unless the user turns on hw-tc-offload. The feature
++is available but off by default, and with it off the TX path and the
++registers are unchanged. ndo_select_queue only deviates from
++netdev_pick_tx while an offloaded qdisc is installed. Every register this
++touches is saved first and restored when the qdisc goes away or the
++device is removed. The extra 32 TX queues are the HTB leaf queues. They
++are only real while a leaf exists, because HTB puts its direct qdiscs on
++every real queue it finds when it is created.
++
++/sys/kernel/debug/econet_qos_qdma<N>/state shows the state, read back
++from the hardware.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++ Kbuild        |   2 +-
++ econet_eth.c  |   1 +
++ econet_eth.h  |   5 +
++ econet_port.c |  71 +++++-
++ econet_qdma.c |  15 ++
++ econet_qos.c  | 691 ++++++++++++++++++++++++++++++++++++++++++++++++++
++ econet_qos.h  |  85 +++++++
++ 7 files changed, 863 insertions(+), 7 deletions(-)
++ create mode 100644 econet_qos.c
++ create mode 100644 econet_qos.h
++
++diff --git a/Kbuild b/Kbuild
++index c78a34b..62709f3 100644
++--- a/Kbuild
+++++ b/Kbuild
++@@ -1,2 +1,2 @@
++ obj-m := econet-eth.o
++-econet-eth-y := econet_eth.o econet_eth_debug.o econet_qdma.o econet_port.o econet_ppe.o econet_ppe_debug.o econet_foe.o econet_ppe_offload.o
++\ No newline at end of file
+++econet-eth-y := econet_eth.o econet_eth_debug.o econet_qdma.o econet_port.o econet_ppe.o econet_ppe_debug.o econet_foe.o econet_ppe_offload.o econet_qos.o
++\ No newline at end of file
++diff --git a/econet_eth.c b/econet_eth.c
++index e35fcaf..f7eaf4f 100644
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -483,6 +483,7 @@ static const struct en75_soc_data en751221_soc_data = {
++ 
++ static const struct en75_soc_data en7528_soc_data = {
++ 	.dscp_byte_swap = false,
+++	.qos_ticksel = true,
++ };
++ 
++ static const struct of_device_id of_en75_match[] = {
++diff --git a/econet_eth.h b/econet_eth.h
++index 5d3d053..aeb7686 100644
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -16,6 +16,8 @@ struct en75_debug;
++ 
++ struct en75_soc_data {
++ 	bool dscp_byte_swap;
+++	/* QDMA has the per-channel rate limiter tick select (EN7528) */
+++	bool qos_ticksel;
++ };
++ 
++ /* Number of QDMA engines in this ethernet device. */
++@@ -201,6 +203,9 @@ int en75_qdma_unuse(struct en75_qdma *qdma);
++ int en75_qdma_destroy(struct en75_qdma *qdma);
++ void en75_qdma_get_rx_coalesce(struct en75_qdma *qdma, u32 *usecs, u32 *frames);
++ int en75_qdma_set_rx_coalesce(struct en75_qdma *qdma, u32 usecs, u32 frames);
+++void __iomem *en75_qdma_get_regs(struct en75_qdma *qdma);
+++int en75_qdma_get_id(struct en75_qdma *qdma);
+++bool en75_qdma_qos_ticksel(struct en75_qdma *qdma);
++ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
++ 		   union desc_msg *msg, int qid, struct netdev_queue *txq);
++ 
++diff --git a/econet_port.c b/econet_port.c
++index d4e0213..82bb0e8 100644
++--- a/econet_port.c
+++++ b/econet_port.c
++@@ -17,6 +17,7 @@
++ 
++ #include "econet_eth.h"
++ #include "econet_ppe.h"
+++#include "econet_qos.h"
++ #include "gdm_regs.h"
++ #include "qdma_desc.h"
++ 
++@@ -86,6 +87,9 @@ struct en75_hw_stats {
++ 	enum etx_fport fport;
++ 
++ 	int qid;
+++
+++	/* QDMA hardware QoS (tc ETS / HTB offload), inert by default. */
+++	struct en75_qos qos;
++ };
++ 
++ static void en75_set_macaddr(struct en75_gdm_port *port, const u8 *addr)
++@@ -277,8 +281,15 @@ static netdev_tx_t en75_dev_xmit(struct sk_buff *skb, struct net_device *dev)
++ 	union desc_msg msg = {0};
++ 
++ 	qid = skb_get_queue_mapping(skb);
++-	set_etx_channel(&msg.etx, qid / EN75_NUM_QUEUES);
++-	set_etx_queue(&msg.etx, qid % EN75_NUM_QUEUES);
+++	if (likely(qid < EN75_NUM_SOFT_QUEUES)) {
+++		set_etx_channel(&msg.etx, qid / EN75_NUM_QUEUES);
+++		set_etx_queue(&msg.etx, qid % EN75_NUM_QUEUES);
+++	} else {
+++		/* An HTB offload leaf queue; en75_dev_select_queue() never
+++		 * picks these, but a socket could still pin one. */
+++		set_etx_channel(&msg.etx, qid - EN75_QOS_HTB_QID_BASE);
+++		set_etx_queue(&msg.etx, 0);
+++	}
++ 	set_etx_fport(&msg.etx, port->fport);
++ 
++ 	/* The QDMA generates the IP/TCP/UDP checksums on demand (the ICO/
++@@ -546,25 +557,62 @@ static int en75_dev_setup_tc(struct net_device *dev, enum tc_setup_type type,
++ {
++ 	struct en75_gdm_port *port = netdev_priv(dev);
++ 
++-	if (IS_ERR_OR_NULL(port->ppe))
++-		return -EOPNOTSUPP;
++-
++ 	switch (type) {
+++	case TC_SETUP_QDISC_ETS:
+++		return en75_qos_setup_ets(&port->qos, type_data);
+++	case TC_SETUP_QDISC_HTB:
+++		return en75_qos_setup_htb(&port->qos, type_data);
++ 	case TC_SETUP_BLOCK:
++ 	case TC_SETUP_FT:
+++		if (IS_ERR_OR_NULL(port->ppe))
+++			return -EOPNOTSUPP;
++ 		return en75_setup_tc_block(dev, type_data);
++ 	default:
++ 		return -EOPNOTSUPP;
++ 	}
++ }
++ 
+++static u16 en75_dev_select_queue(struct net_device *dev, struct sk_buff *skb,
+++				 struct net_device *sb_dev)
+++{
+++	struct en75_gdm_port *port = netdev_priv(dev);
+++
+++	/* Without offloaded QoS keep the stock hash over the 256 queues. */
+++	if (likely(!en75_qos_active(&port->qos)))
+++		return netdev_pick_tx(dev, skb, sb_dev);
+++
+++	return en75_qos_select_queue(&port->qos, dev, skb);
+++}
+++
+++static int en75_dev_set_features(struct net_device *dev,
+++				 netdev_features_t features)
+++{
+++	struct en75_gdm_port *port = netdev_priv(dev);
+++
+++	if (!(features & NETIF_F_HW_TC) && en75_qos_active(&port->qos)) {
+++		netdev_err(dev, "remove the offloaded ETS/HTB qdiscs first\n");
+++		return -EBUSY;
+++	}
+++	return 0;
+++}
+++
+++static void en75_dev_uninit(struct net_device *dev)
+++{
+++	struct en75_gdm_port *port = netdev_priv(dev);
+++
+++	en75_qos_uninit(&port->qos);
+++}
+++
++ static const struct net_device_ops en75_netdev_ops = {
++ 	.ndo_init		= en75_dev_init,
+++	.ndo_uninit		= en75_dev_uninit,
++ 	.ndo_open		= en75_dev_open,
++ 	.ndo_stop		= en75_dev_stop,
++ 	.ndo_change_mtu		= en75_dev_change_mtu,
++ 	.ndo_start_xmit		= en75_dev_xmit,
++ 	.ndo_setup_tc		= en75_dev_setup_tc,
+++	.ndo_select_queue	= en75_dev_select_queue,
+++	.ndo_set_features	= en75_dev_set_features,
++ 	.ndo_get_stats64        = en75_dev_get_stats64,
++ 	.ndo_set_mac_address	= en75_dev_set_macaddr,
++ };
++@@ -620,12 +668,18 @@ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++ 	int err;
++ 
++ 	ndev = devm_alloc_etherdev_mqs(eth->dev, sizeof(*port),
++-				       EN75_NUM_SOFT_QUEUES,
+++				       EN75_QOS_NUM_TX_QUEUES,
++ 				       EN75_NUM_SOFT_QUEUES);
++ 	if (!ndev) {
++ 		dev_err(eth->dev, "alloc_etherdev failed\n");
++ 		return ERR_PTR(-ENOMEM);
++ 	}
+++	/* The extra EN75_NUM_CHANNELS TX queues are HTB offload leaf queues;
+++	 * they are only enabled while a leaf exists (econet_qos.c). HTB puts
+++	 * its direct qdiscs on the queues that are real when it is created,
+++	 * so they must start disabled.
+++	 */
+++	netif_set_real_num_tx_queues(ndev, EN75_NUM_SOFT_QUEUES);
++ 
++ 	ndev->netdev_ops = &en75_netdev_ops;
++ 	ndev->ethtool_ops = &en75_ethtool_ops;
++@@ -652,6 +706,9 @@ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++ 
++ 	ndev->features |= ndev->hw_features;
++ 	ndev->vlan_features = ndev->hw_features;
+++	/* tc ETS / HTB offload to the QDMA scheduler and rate limiters:
+++	 * available, off until "ethtool -K <dev> hw-tc-offload on". */
+++	ndev->hw_features |= NETIF_F_HW_TC;
++ 	ndev->dev.of_node = np;
++ 	SET_NETDEV_DEV(ndev, eth->dev);
++ 
++@@ -675,6 +732,8 @@ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++ 	port->fport = fport;
++ 	port->qdma = qdma;
++ 	port->eth = eth;
+++	en75_qos_init(&port->qos, ndev, en75_qdma_get_regs(qdma),
+++		      en75_qdma_get_id(qdma), en75_qdma_qos_ticksel(qdma));
++ 
++ 	// TODO: This is pretty easy to enable
++ // 	err = airoha_metadata_dst_alloc(port);
++diff --git a/econet_qdma.c b/econet_qdma.c
++index ad32336..affc02e 100644
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -724,6 +724,21 @@ static int en75_poll_tx_complete(struct napi_struct *napi, int budget)
++ 	return done;
++ }
++ 
+++void __iomem *en75_qdma_get_regs(struct en75_qdma *qdma)
+++{
+++	return (void __iomem *)qdma->regs;
+++}
+++
+++int en75_qdma_get_id(struct en75_qdma *qdma)
+++{
+++	return qdma->id;
+++}
+++
+++bool en75_qdma_qos_ticksel(struct en75_qdma *qdma)
+++{
+++	return qdma->soc->qos_ticksel;
+++}
+++
++ /*
++  * en75_qdma_xmit() - queue @skb on TX ring @qid.
++  *
++diff --git a/econet_qos.c b/econet_qos.c
++new file mode 100644
++index 0000000..b4f6132
++--- /dev/null
+++++ b/econet_qos.c
++@@ -0,0 +1,691 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * QDMA hardware QoS for EcoNet EN751221 / EN7528.
+++ *
+++ * Each QDMA has 32 channels of 8 queues. Every channel has its own
+++ * scheduler (strict priority, WRR, or a mix: the low queues WRR and the
+++ * high queues strict) and its own egress token-bucket rate limiter.
+++ * Frames enter a channel/queue from the CPU TX descriptor (econet_port.c
+++ * puts netdev TX queue N into channel N / 8, queue N % 8).
+++ *
+++ * The register layout below comes from the vendor QDMA driver of the Nokia
+++ * G-2425G stock firmware (qdma_lan.ko, EcoNet SDK; the symbol names are in
+++ * the binary): qdmaSetTxQosScheduler, qdmaGetTxQosScheduler,
+++ * qdmaSetTxRateLimitConfig, qdmaGetTxRateLimitConfig,
+++ * qdma_set_tx_ratelimit, qdma_enable_tx_ratelimit and qdma_dev_init. The
+++ * ETS / HTB mapping follows mainline airoha_eth (EN7581 has the same
+++ * scheduler with different register offsets).
+++ *
+++ * Nothing here touches the hardware until a tc qdisc asks for offload, and
+++ * that needs the hw-tc-offload feature, which is off by default.
+++ *
+++ *   tc qdisc replace dev eth0 root handle 1: htb offload
+++ *   tc class add dev eth0 parent 1: classid 1:1 htb rate 20mbit
+++ *	-> QDMA channel 1 (= DSA port 1 on the conduit) limited to 20 Mbit/s
+++ *   tc qdisc replace dev eth0 parent 1:1 ets bands 8 strict 8
+++ *	-> channel 1 strict priority, skb->priority 7 first
+++ *   tc qdisc replace dev eth0 root ets bands 4 strict 2 quanta 3000 1500
+++ *	-> every channel: 2 strict + 2 WRR (2:1) queues
+++ */
+++
+++#include <linux/bitfield.h>
+++#include <linux/debugfs.h>
+++#include <linux/iopoll.h>
+++#include <linux/io.h>
+++#include <linux/seq_file.h>
+++#include <net/dsa.h>
+++
+++#include "econet_qos.h"
+++
+++/* QDMA_CSR_TXWRR_MODE_CFG */
+++#define QOS_REG_WRR_MODE		0x080
+++/* QDMA_CSR_TXWRR_WEIGHT_CFG: indirect access to the per-queue WRR weight */
+++#define QOS_REG_WRR_WEIGHT		0x088
+++#define  QOS_WRR_CMD_WRITE		BIT(31)
+++#define  QOS_WRR_CMD_DONE		BIT(30)
+++#define  QOS_WRR_CHAN			GENMASK(23, 19)
+++#define  QOS_WRR_QUEUE			GENMASK(18, 16)
+++#define  QOS_WRR_VALUE			GENMASK(7, 0)
+++/* QDMA_CSR_EGRESS_RATELIMIT_CFG: global enable, bucket scale, tick 1 */
+++#define QOS_REG_TXRL_CFG		0x098
+++#define  QOS_TXRL_EN			BIT(31)
+++#define  QOS_TXRL_BUCKET_SCALE		GENMASK(19, 16)
+++#define  QOS_TXRL_TICK			GENMASK(15, 0)	/* microseconds */
+++/* QDMA_CSR_RATELIMIT_PARAMETER_CFG: indirect access to CIR/CBS/PIR/PBS */
+++#define QOS_REG_TXRL_PARAM		0x09c
+++#define  QOS_TXRL_PARAM_WRITE		BIT(31)
+++#define  QOS_TXRL_PARAM_DONE		BIT(30)
+++#define  QOS_TXRL_PARAM_TYPE		GENMASK(29, 28)
+++#define  QOS_TXRL_PARAM_CHAN		GENMASK(20, 16)
+++#define  QOS_TXRL_PARAM_VALUE		GENMASK(15, 0)
+++#define  QOS_TXRL_PARAM_MAX		0xffffU
+++#define  QOS_TXRL_PIR			2	/* tokens (bytes) per tick */
+++#define  QOS_TXRL_PBS			3	/* bucket, << bucket scale */
+++/* Per-channel rate limit enable, one bit per channel */
+++#define QOS_REG_CH_LIM_EN		0x160
+++/* QDMA_CSR_PERCHNL_QOS_MODE: 4 bits per channel, mode in the low 3 */
+++#define QOS_REG_CH_QOS_MODE(ch)		(0x180 + ((ch) >> 3) * 4)
+++#define  QOS_CH_QOS_MODE_SHIFT(ch)	(((ch) & 7) * 4)
+++#define  QOS_CH_QOS_MODE_MASK		0x7
+++/* EN7528 only: QDMA_CSR_RATELIMIT_PER_CHNL_TICKSEL. A set bit makes the
+++ * channel use the tick of QOS_REG_TXRL_CFG ("tick 1", the vendor driver
+++ * uses it above 1 Mbit/s), a clear bit the tick of QOS_REG_TXRL_CFG2.
+++ */
+++#define QOS_REG_TXRL_TICKSEL		0x600
+++#define QOS_REG_TXRL_CFG2		0x620
+++
+++/* Scheduler modes, as the vendor enum: WRR on all 8 queues, strict priority
+++ * on all 8, or WRR on the low N queues (N = 7..2) and strict above them.
+++ * Queue 7 is the highest strict priority.
+++ */
+++#define QOS_MODE_WRR8			0
+++#define QOS_MODE_SP			1
+++#define QOS_MODE_SPWRR(n)		(2 + 7 - (n))	/* n = 2..7 WRR queues */
+++
+++/* Rate limiter set-up used while any channel is limited: a 320 us tick
+++ * gives 25 kbit/s per token-per-tick (8000 / 320), up to 0xffff tokens =
+++ * 1.6 Gbit/s; a 2-byte bucket scale gives buckets up to 128 KiB. This is the
+++ * set-up the vendor driver picks for a ~1 Gbit/s maximum (airoha_all uses the
+++ * same on EN751221).
+++ */
+++#define QOS_TXRL_TICK_US		320
+++#define QOS_TXRL_UNIT_KBPS		(8000 / QOS_TXRL_TICK_US)
+++#define QOS_TXRL_BSCALE			1
+++#define QOS_TXRL_MIN_BUCKET		(3 * 1536)
+++#define QOS_TXRL_BUCKET_MS		4
+++
+++static u32 qos_rr(struct en75_qos *qos, u32 reg)
+++{
+++	return readl(qos->regs + reg);
+++}
+++
+++static void qos_wr(struct en75_qos *qos, u32 reg, u32 val)
+++{
+++	writel(val, qos->regs + reg);
+++}
+++
+++static int qos_poll(struct en75_qos *qos, u32 reg, u32 done, u32 *out)
+++{
+++	u32 v;
+++	int err;
+++
+++	err = readl_poll_timeout(qos->regs + reg, v, v & done, 10,
+++				 10 * USEC_PER_MSEC);
+++	if (out)
+++		*out = v;
+++	return err;
+++}
+++
+++/* --- scheduler --------------------------------------------------------- */
+++
+++static int qos_wrr_get(struct en75_qos *qos, int ch, int q, u8 *w)
+++{
+++	u32 v;
+++	int err;
+++
+++	qos_wr(qos, QOS_REG_WRR_WEIGHT, FIELD_PREP(QOS_WRR_CHAN, ch) |
+++					FIELD_PREP(QOS_WRR_QUEUE, q));
+++	err = qos_poll(qos, QOS_REG_WRR_WEIGHT, QOS_WRR_CMD_DONE, &v);
+++	if (!err)
+++		*w = FIELD_GET(QOS_WRR_VALUE, v);
+++	return err;
+++}
+++
+++static int qos_wrr_set(struct en75_qos *qos, int ch, int q, u8 w)
+++{
+++	qos_wr(qos, QOS_REG_WRR_WEIGHT, QOS_WRR_CMD_WRITE |
+++					FIELD_PREP(QOS_WRR_CHAN, ch) |
+++					FIELD_PREP(QOS_WRR_QUEUE, q) |
+++					FIELD_PREP(QOS_WRR_VALUE, w));
+++	return qos_poll(qos, QOS_REG_WRR_WEIGHT, QOS_WRR_CMD_DONE, NULL);
+++}
+++
+++static u8 qos_mode_get(struct en75_qos *qos, int ch)
+++{
+++	u32 v = qos_rr(qos, QOS_REG_CH_QOS_MODE(ch));
+++
+++	return (v >> QOS_CH_QOS_MODE_SHIFT(ch)) & QOS_CH_QOS_MODE_MASK;
+++}
+++
+++static void qos_mode_set(struct en75_qos *qos, int ch, u8 mode)
+++{
+++	u32 reg = QOS_REG_CH_QOS_MODE(ch);
+++	u32 v = qos_rr(qos, reg);
+++
+++	v &= ~(QOS_CH_QOS_MODE_MASK << QOS_CH_QOS_MODE_SHIFT(ch));
+++	v |= (mode & QOS_CH_QOS_MODE_MASK) << QOS_CH_QOS_MODE_SHIFT(ch);
+++	qos_wr(qos, reg, v);
+++}
+++
+++static int qos_chan_save(struct en75_qos *qos, int ch)
+++{
+++	struct en75_qos_chan_saved *s = &qos->saved[ch];
+++	int q, err;
+++
+++	if (qos->ets_saved & BIT(ch))
+++		return 0;
+++
+++	s->mode = qos_mode_get(qos, ch);
+++	for (q = 0; q < EN75_NUM_QUEUES; q++) {
+++		err = qos_wrr_get(qos, ch, q, &s->weight[q]);
+++		if (err)
+++			return err;
+++	}
+++	qos->ets_saved |= BIT(ch);
+++	return 0;
+++}
+++
+++static int qos_chan_restore(struct en75_qos *qos, int ch)
+++{
+++	struct en75_qos_chan_saved *s = &qos->saved[ch];
+++	int q, err = 0;
+++
+++	if (!(qos->ets_saved & BIT(ch)))
+++		return 0;
+++
+++	for (q = 0; q < EN75_NUM_QUEUES; q++)
+++		err |= qos_wrr_set(qos, ch, q, s->weight[q]);
+++	qos_mode_set(qos, ch, s->mode);
+++	qos->ets_saved &= ~BIT(ch);
+++	return err ? -ETIMEDOUT : 0;
+++}
+++
+++struct qos_ets_plan {
+++	u8 mode;
+++	u8 weight[EN75_NUM_QUEUES];
+++	u8 prio2queue[TC_PRIO_MAX + 1];
+++};
+++
+++/* Map an ETS configuration onto the channel scheduler.
+++ *
+++ * ETS bands 0..nstrict-1 are strict (band 0 first), the rest share the
+++ * remaining bandwidth by their weights. The hardware has the WRR queues at
+++ * the bottom (0..nwrr-1) and strict queues above them, queue 7 first. So
+++ * strict band b goes to queue 7 - b and WRR band nstrict + j to queue j.
+++ * One WRR band alone is just the lowest priority, so it runs in SP mode on
+++ * queue 0. Every ETS configuration with up to 8 bands fits.
+++ */
+++static int qos_ets_plan(const struct tc_ets_qopt_offload_replace_params *p,
+++			struct qos_ets_plan *plan)
+++{
+++	u8 band2queue[TCQ_ETS_MAX_BANDS];
+++	unsigned int nstrict = 0, nwrr, b;
+++	int i;
+++
+++	if (!p->bands || p->bands > EN75_NUM_QUEUES)
+++		return -EOPNOTSUPP;
+++
+++	for (b = 0; b < p->bands; b++)
+++		if (!p->quanta[b])
+++			nstrict++;
+++	/* sch_ets puts strict bands first; rely on it but check. */
+++	for (b = 0; b < nstrict; b++)
+++		if (p->quanta[b])
+++			return -EOPNOTSUPP;
+++	nwrr = p->bands - nstrict;
+++
+++	memset(plan, 0, sizeof(*plan));
+++	if (nwrr <= 1)
+++		plan->mode = QOS_MODE_SP;
+++	else if (nwrr == EN75_NUM_QUEUES)
+++		plan->mode = QOS_MODE_WRR8;
+++	else
+++		plan->mode = QOS_MODE_SPWRR(nwrr);
+++
+++	for (b = 0; b < nstrict; b++)
+++		band2queue[b] = EN75_NUM_QUEUES - 1 - b;
+++	for (b = 0; b < nwrr; b++) {
+++		band2queue[nstrict + b] = b;
+++		/* ETS weights are percentages of the WRR share. */
+++		plan->weight[b] = clamp_t(unsigned int,
+++					  p->weights[nstrict + b], 1, 255);
+++	}
+++	for (i = 0; i <= TC_PRIO_MAX; i++) {
+++		b = p->priomap[i];
+++		plan->prio2queue[i] = b < p->bands ? band2queue[b] : 0;
+++	}
+++	return 0;
+++}
+++
+++static int qos_ets_apply(struct en75_qos *qos, int ch,
+++			 const struct qos_ets_plan *plan)
+++{
+++	int q, err;
+++
+++	err = qos_chan_save(qos, ch);
+++	if (err)
+++		return err;
+++
+++	for (q = 0; q < EN75_NUM_QUEUES; q++) {
+++		/* Unused or strict queues keep weight 1. */
+++		err = qos_wrr_set(qos, ch, q, plan->weight[q] ?: 1);
+++		if (err)
+++			return err;
+++	}
+++	qos_mode_set(qos, ch, plan->mode);
+++	qos->ets_mode[ch] = plan->mode;
+++	memcpy(qos->prio2queue[ch], plan->prio2queue,
+++	       sizeof(qos->prio2queue[ch]));
+++	return 0;
+++}
+++
+++static void qos_update_active(struct en75_qos *qos)
+++{
+++	WRITE_ONCE(qos->active, qos->ets_chans || qos->htb_major);
+++}
+++
+++/* Which channels an ETS qdisc speaks for: at the root, all of them; below
+++ * an offloaded HTB class 1:N, channel N.
+++ */
+++static int qos_ets_chans(struct en75_qos *qos, u32 parent, u32 *chans)
+++{
+++	if (parent == TC_H_ROOT) {
+++		*chans = GENMASK(EN75_NUM_CHANNELS - 1, 0);
+++		return 0;
+++	}
+++	if (qos->htb_major && TC_H_MAJ(parent) == (u32)qos->htb_major << 16 &&
+++	    TC_H_MIN(parent)) {
+++		*chans = BIT(TC_H_MIN(parent) % EN75_NUM_CHANNELS);
+++		return 0;
+++	}
+++	return -EOPNOTSUPP;
+++}
+++
+++int en75_qos_setup_ets(struct en75_qos *qos, struct tc_ets_qopt_offload *opt)
+++{
+++	struct qos_ets_plan plan;
+++	unsigned long chans_l;
+++	u32 chans = 0;
+++	int ch, err = 0;
+++
+++	guard(mutex)(&qos->lock);
+++
+++	switch (opt->command) {
+++	case TC_ETS_REPLACE:
+++		err = qos_ets_chans(qos, opt->parent, &chans);
+++		if (!err)
+++			err = qos_ets_plan(&opt->replace_params, &plan);
+++		if (err)
+++			break;
+++		chans_l = chans;
+++		for_each_set_bit(ch, &chans_l, EN75_NUM_CHANNELS) {
+++			err = qos_ets_apply(qos, ch, &plan);
+++			if (err)
+++				break;
+++			qos->ets_chans |= BIT(ch);
+++			qos->ets_handle[ch] = opt->handle;
+++		}
+++		break;
+++	case TC_ETS_DESTROY:
+++		/* By handle: the parent HTB may already be gone. */
+++		chans_l = qos->ets_chans;
+++		for_each_set_bit(ch, &chans_l, EN75_NUM_CHANNELS) {
+++			if (qos->ets_handle[ch] != opt->handle)
+++				continue;
+++			memset(qos->prio2queue[ch], 0,
+++			       sizeof(qos->prio2queue[ch]));
+++			qos->ets_chans &= ~BIT(ch);
+++			qos->ets_handle[ch] = 0;
+++			err |= qos_chan_restore(qos, ch);
+++		}
+++		break;
+++	case TC_ETS_STATS:
+++		/* No per-queue hardware counters are wired up (yet). */
+++		return 0;
+++	case TC_ETS_GRAFT:
+++		return 0;
+++	default:
+++		return -EOPNOTSUPP;
+++	}
+++
+++	qos->ets_last_err = err;
+++	qos_update_active(qos);
+++	if (err)
+++		netdev_warn(qos->dev, "qos: ETS offload (parent %x) failed: %d\n",
+++			    opt->parent, err);
+++	return err;
+++}
+++
+++/* --- rate limiter ------------------------------------------------------ */
+++
+++static int qos_rl_param_set(struct en75_qos *qos, int ch, u32 type, u32 val)
+++{
+++	qos_wr(qos, QOS_REG_TXRL_PARAM, QOS_TXRL_PARAM_WRITE |
+++					FIELD_PREP(QOS_TXRL_PARAM_TYPE, type) |
+++					FIELD_PREP(QOS_TXRL_PARAM_CHAN, ch) |
+++					FIELD_PREP(QOS_TXRL_PARAM_VALUE, val));
+++	return qos_poll(qos, QOS_REG_TXRL_PARAM, QOS_TXRL_PARAM_DONE, NULL);
+++}
+++
+++static int qos_rl_param_get(struct en75_qos *qos, int ch, u32 type, u32 *val)
+++{
+++	u32 v;
+++	int err;
+++
+++	qos_wr(qos, QOS_REG_TXRL_PARAM, FIELD_PREP(QOS_TXRL_PARAM_TYPE, type) |
+++					FIELD_PREP(QOS_TXRL_PARAM_CHAN, ch));
+++	err = qos_poll(qos, QOS_REG_TXRL_PARAM, QOS_TXRL_PARAM_DONE, &v);
+++	if (!err)
+++		*val = FIELD_GET(QOS_TXRL_PARAM_VALUE, v);
+++	return err;
+++}
+++
+++static int qos_rl_calc(u64 rate_Bps, u32 *kbps, u32 *pir, u32 *pbs)
+++{
+++	u64 k = div_u64(rate_Bps * 8, 1000);
+++	u64 bucket;
+++
+++	if (k < QOS_TXRL_UNIT_KBPS ||
+++	    k > (u64)QOS_TXRL_PARAM_MAX * QOS_TXRL_UNIT_KBPS)
+++		return -ERANGE;
+++
+++	*kbps = k;
+++	*pir = DIV_ROUND_CLOSEST((u32)k, QOS_TXRL_UNIT_KBPS);
+++	bucket = div_u64(rate_Bps * QOS_TXRL_BUCKET_MS, 1000);
+++	bucket = clamp_t(u64, bucket, QOS_TXRL_MIN_BUCKET,
+++			 (u64)QOS_TXRL_PARAM_MAX << QOS_TXRL_BSCALE);
+++	*pbs = DIV_ROUND_UP((u32)bucket, 1U << QOS_TXRL_BSCALE);
+++	return 0;
+++}
+++
+++static int qos_rl_enable(struct en75_qos *qos, int ch, u32 pir, u32 pbs)
+++{
+++	u32 cfg;
+++	int err;
+++
+++	if (!qos->rl_saved) {
+++		qos->saved_rl_cfg = qos_rr(qos, QOS_REG_TXRL_CFG);
+++		qos->saved_ch_lim_en = qos_rr(qos, QOS_REG_CH_LIM_EN);
+++		if (qos->has_ticksel)
+++			qos->saved_ticksel = qos_rr(qos, QOS_REG_TXRL_TICKSEL);
+++		qos->rl_saved = true;
+++	}
+++
+++	cfg = QOS_TXRL_EN | FIELD_PREP(QOS_TXRL_BUCKET_SCALE, QOS_TXRL_BSCALE) |
+++	      FIELD_PREP(QOS_TXRL_TICK, QOS_TXRL_TICK_US);
+++	if (qos_rr(qos, QOS_REG_TXRL_CFG) != cfg)
+++		qos_wr(qos, QOS_REG_TXRL_CFG, cfg);
+++
+++	err = qos_rl_param_set(qos, ch, QOS_TXRL_PBS, pbs);
+++	if (!err)
+++		err = qos_rl_param_set(qos, ch, QOS_TXRL_PIR, pir);
+++	if (err)
+++		return err;
+++
+++	if (qos->has_ticksel)
+++		qos_wr(qos, QOS_REG_TXRL_TICKSEL,
+++		       qos_rr(qos, QOS_REG_TXRL_TICKSEL) | BIT(ch));
+++	qos_wr(qos, QOS_REG_CH_LIM_EN, qos_rr(qos, QOS_REG_CH_LIM_EN) | BIT(ch));
+++	return 0;
+++}
+++
+++static void qos_rl_disable(struct en75_qos *qos, int ch)
+++{
+++	u32 v;
+++
+++	if (!qos->rl_saved)
+++		return;
+++
+++	v = qos_rr(qos, QOS_REG_CH_LIM_EN) & ~BIT(ch);
+++	v |= qos->saved_ch_lim_en & BIT(ch);
+++	qos_wr(qos, QOS_REG_CH_LIM_EN, v);
+++
+++	if (qos->has_ticksel) {
+++		v = qos_rr(qos, QOS_REG_TXRL_TICKSEL) & ~BIT(ch);
+++		v |= qos->saved_ticksel & BIT(ch);
+++		qos_wr(qos, QOS_REG_TXRL_TICKSEL, v);
+++	}
+++
+++	if (!qos->htb_chans) {
+++		qos_wr(qos, QOS_REG_TXRL_CFG, qos->saved_rl_cfg);
+++		qos->rl_saved = false;
+++	}
+++}
+++
+++/* --- HTB --------------------------------------------------------------- */
+++
+++static void qos_htb_update_txqs(struct en75_qos *qos)
+++{
+++	unsigned int n = EN75_NUM_SOFT_QUEUES;
+++	int err;
+++
+++	if (qos->htb_chans)
+++		n = EN75_QOS_HTB_QID_BASE + fls(qos->htb_chans);
+++	if (n == qos->dev->real_num_tx_queues)
+++		return;
+++	err = netif_set_real_num_tx_queues(qos->dev, n);
+++	if (err)
+++		netdev_warn(qos->dev, "qos: real_num_tx_queues %u: %d\n", n, err);
+++}
+++
+++static int qos_htb_set(struct en75_qos *qos, struct tc_htb_qopt_offload *opt,
+++		       int ch)
+++{
+++	u32 kbps, pir, pbs;
+++	int err;
+++
+++	/* The hardware only caps a channel; there is no guaranteed rate
+++	 * between channels, so the class ceil (= rate unless given) is the
+++	 * limit.
+++	 */
+++	err = qos_rl_calc(max(opt->rate, opt->ceil), &kbps, &pir, &pbs);
+++	if (err) {
+++		NL_SET_ERR_MSG_FMT_MOD(opt->extack,
+++				       "rate must be %u kbit/s .. %u kbit/s",
+++				       QOS_TXRL_UNIT_KBPS,
+++				       QOS_TXRL_PARAM_MAX * QOS_TXRL_UNIT_KBPS);
+++		return err;
+++	}
+++
+++	err = qos_rl_enable(qos, ch, pir, pbs);
+++	if (err) {
+++		NL_SET_ERR_MSG_MOD(opt->extack, "QDMA rate limiter timed out");
+++		return err;
+++	}
+++	qos->htb_rate_kbps[ch] = kbps;
+++	qos->htb_pir[ch] = pir;
+++	qos->htb_pbs[ch] = pbs;
+++	return 0;
+++}
+++
+++static void qos_htb_del(struct en75_qos *qos, int ch)
+++{
+++	qos->htb_chans &= ~BIT(ch);
+++	qos->htb_rate_kbps[ch] = 0;
+++	qos_rl_disable(qos, ch);
+++}
+++
+++int en75_qos_setup_htb(struct en75_qos *qos, struct tc_htb_qopt_offload *opt)
+++{
+++	int ch = TC_H_MIN(opt->classid) % EN75_NUM_CHANNELS;
+++	unsigned long chans;
+++	int err = 0;
+++
+++	guard(mutex)(&qos->lock);
+++
+++	switch (opt->command) {
+++	case TC_HTB_CREATE:
+++		/* HTB grafts a direct qdisc on every real TX queue; a leaf
+++		 * queue among them would leak that qdisc (and a netdev ref).
+++		 */
+++		if (qos->dev->real_num_tx_queues != EN75_QOS_HTB_QID_BASE) {
+++			NL_SET_ERR_MSG_MOD(opt->extack,
+++					   "unexpected number of TX queues");
+++			return -EINVAL;
+++		}
+++		qos->htb_major = opt->parent_classid;
+++		break;
+++	case TC_HTB_DESTROY:
+++		chans = qos->htb_chans;
+++		for_each_set_bit(ch, &chans, EN75_NUM_CHANNELS)
+++			qos_htb_del(qos, ch);
+++		qos->htb_major = 0;
+++		qos_htb_update_txqs(qos);
+++		break;
+++	case TC_HTB_LEAF_ALLOC_QUEUE:
+++		if (opt->parent_classid != TC_HTB_CLASSID_ROOT) {
+++			NL_SET_ERR_MSG_MOD(opt->extack,
+++					   "only classes directly below the root are offloaded");
+++			return -EOPNOTSUPP;
+++		}
+++		if (qos->htb_chans & BIT(ch)) {
+++			NL_SET_ERR_MSG_MOD(opt->extack,
+++					   "QDMA channel (classid minor % 32) already in use");
+++			return -EBUSY;
+++		}
+++		err = qos_htb_set(qos, opt, ch);
+++		if (err)
+++			break;
+++		qos->htb_chans |= BIT(ch);
+++		qos_htb_update_txqs(qos);
+++		opt->qid = EN75_QOS_HTB_QID_BASE + ch;
+++		break;
+++	case TC_HTB_NODE_MODIFY:
+++		if (!(qos->htb_chans & BIT(ch)))
+++			return -ENOENT;
+++		err = qos_htb_set(qos, opt, ch);
+++		break;
+++	case TC_HTB_LEAF_TO_INNER:
+++		NL_SET_ERR_MSG_MOD(opt->extack,
+++				   "nested HTB classes are not offloaded");
+++		return -EOPNOTSUPP;
+++	case TC_HTB_LEAF_DEL:
+++	case TC_HTB_LEAF_DEL_LAST:
+++	case TC_HTB_LEAF_DEL_LAST_FORCE:
+++		if (!(qos->htb_chans & BIT(ch)))
+++			return -ENOENT;
+++		qos_htb_del(qos, ch);
+++		qos_htb_update_txqs(qos);
+++		break;
+++	case TC_HTB_LEAF_QUERY_QUEUE:
+++		if (!(qos->htb_chans & BIT(ch)))
+++			return -ENOENT;
+++		opt->qid = EN75_QOS_HTB_QID_BASE + ch;
+++		break;
+++	default:
+++		return -EOPNOTSUPP;
+++	}
+++
+++	qos_update_active(qos);
+++	return err;
+++}
+++
+++/* --- TX queue selection ------------------------------------------------ */
+++
+++/* Only called while offload state is installed. The channel is the DSA
+++ * port behind the conduit (tag_mtk leaves the user port index in the queue
+++ * mapping), or, for skb->priority set to an offloaded HTB class (1:N, e.g.
+++ * with tc skbedit or SO_PRIORITY), channel N. The queue comes from the
+++ * channel's ETS priomap, queue 0 without one.
+++ */
+++u16 en75_qos_select_queue(struct en75_qos *qos, struct net_device *dev,
+++			  struct sk_buff *skb)
+++{
+++	u32 prio = skb->priority;
+++	u16 htb_major = READ_ONCE(qos->htb_major);
+++	int ch = 0;
+++
+++	if (htb_major && TC_H_MAJ(prio) == (u32)htb_major << 16) {
+++		ch = TC_H_MIN(prio) % EN75_NUM_CHANNELS;
+++		prio = 0;
+++	} else if (netdev_uses_dsa(dev)) {
+++		ch = skb_get_queue_mapping(skb) % EN75_NUM_CHANNELS;
+++	}
+++
+++	return ch * EN75_NUM_QUEUES +
+++	       READ_ONCE(qos->prio2queue[ch][prio & TC_PRIO_MAX]);
+++}
+++
+++/* --- debugfs ----------------------------------------------------------- */
+++
+++static int qos_state_show(struct seq_file *m, void *v)
+++{
+++	struct en75_qos *qos = m->private;
+++	unsigned long chans;
+++	int i, ch, q;
+++
+++	guard(mutex)(&qos->lock);
+++
+++	seq_printf(m, "dev=%s qdma=%d active=%d hw-tc-offload=%d\n",
+++		   netdev_name(qos->dev), qos->qdma_id, qos->active,
+++		   !!(qos->dev->features & NETIF_F_HW_TC));
+++	seq_printf(m, "htb_major=%x htb_chans=%08x ets_chans=%08x ets_last_err=%d real_num_tx_queues=%u\n",
+++		   qos->htb_major, qos->htb_chans, qos->ets_chans,
+++		   qos->ets_last_err, qos->dev->real_num_tx_queues);
+++	seq_printf(m, "wrr_mode=%08x txrl_cfg=%08x ch_lim_en=%08x\n",
+++		   qos_rr(qos, QOS_REG_WRR_MODE), qos_rr(qos, QOS_REG_TXRL_CFG),
+++		   qos_rr(qos, QOS_REG_CH_LIM_EN));
+++	if (qos->has_ticksel)
+++		seq_printf(m, "txrl_ticksel=%08x txrl_cfg2=%08x\n",
+++			   qos_rr(qos, QOS_REG_TXRL_TICKSEL),
+++			   qos_rr(qos, QOS_REG_TXRL_CFG2));
+++	for (i = 0; i < EN75_NUM_CHANNELS / 8; i++)
+++		seq_printf(m, "qos_mode[%d..%d]=%08x\n", i * 8, i * 8 + 7,
+++			   qos_rr(qos, QOS_REG_CH_QOS_MODE(i * 8)));
+++
+++	chans = qos->ets_chans | qos->htb_chans;
+++	for_each_set_bit(ch, &chans, EN75_NUM_CHANNELS) {
+++		u32 pir = 0, pbs = 0;
+++		u8 w;
+++
+++		seq_printf(m, "ch%d: mode=%u weights=", ch, qos_mode_get(qos, ch));
+++		for (q = 0; q < EN75_NUM_QUEUES; q++) {
+++			if (qos_wrr_get(qos, ch, q, &w))
+++				seq_puts(m, " ?");
+++			else
+++				seq_printf(m, " %u", w);
+++		}
+++		qos_rl_param_get(qos, ch, QOS_TXRL_PIR, &pir);
+++		qos_rl_param_get(qos, ch, QOS_TXRL_PBS, &pbs);
+++		seq_printf(m, " rate=%ukbit pir=%u pbs=%u (hw pir=%u pbs=%u) prio2queue=",
+++			   qos->htb_rate_kbps[ch], qos->htb_pir[ch],
+++			   qos->htb_pbs[ch], pir, pbs);
+++		for (i = 0; i <= TC_PRIO_MAX; i++)
+++			seq_printf(m, "%u", qos->prio2queue[ch][i]);
+++		seq_putc(m, '\n');
+++	}
+++	return 0;
+++}
+++DEFINE_SHOW_ATTRIBUTE(qos_state);
+++
+++int en75_qos_init(struct en75_qos *qos, struct net_device *dev,
+++		  void __iomem *qdma_regs, int qdma_id, bool has_ticksel)
+++{
+++	char name[32];
+++
+++	memset(qos, 0, sizeof(*qos));
+++	mutex_init(&qos->lock);
+++	qos->dev = dev;
+++	qos->regs = qdma_regs;
+++	qos->qdma_id = qdma_id;
+++	qos->has_ticksel = has_ticksel;
+++
+++	snprintf(name, sizeof(name), "econet_qos_qdma%d", qdma_id);
+++	qos->debugfs = debugfs_create_dir(name, NULL);
+++	debugfs_create_file("state", 0400, qos->debugfs, qos, &qos_state_fops);
+++	return 0;
+++}
+++
+++void en75_qos_uninit(struct en75_qos *qos)
+++{
+++	unsigned long chans;
+++	int ch;
+++
+++	debugfs_remove_recursive(qos->debugfs);
+++	qos->debugfs = NULL;
+++
+++	/* The qdiscs are normally gone by now (unregister_netdev destroys
+++	 * them, and their destroy hooks restore everything); this only
+++	 * catches leftovers.
+++	 */
+++	guard(mutex)(&qos->lock);
+++	chans = qos->ets_saved;
+++	for_each_set_bit(ch, &chans, EN75_NUM_CHANNELS)
+++		qos_chan_restore(qos, ch);
+++	chans = qos->htb_chans;
+++	for_each_set_bit(ch, &chans, EN75_NUM_CHANNELS)
+++		qos_htb_del(qos, ch);
+++	qos->ets_chans = 0;
+++	qos->htb_major = 0;
+++	WRITE_ONCE(qos->active, false);
+++}
++diff --git a/econet_qos.h b/econet_qos.h
++new file mode 100644
++index 0000000..a1e47db
++--- /dev/null
+++++ b/econet_qos.h
++@@ -0,0 +1,85 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * QDMA hardware QoS for EN751221 / EN7528: per-channel strict-priority /
+++ * WRR scheduling of the 8 queues (tc ETS offload) and per-channel egress
+++ * rate limiting (tc HTB offload).
+++ */
+++#ifndef ECONET_QOS_H
+++#define ECONET_QOS_H
+++
+++#include <linux/types.h>
+++#include <linux/mutex.h>
+++#include <linux/netdevice.h>
+++#include <linux/skbuff.h>
+++#include <net/pkt_sched.h>
+++#include <net/pkt_cls.h>
+++
+++#include "econet_eth.h"
+++
+++/* The 256 netdev TX queues are channel * 8 + queue. HTB offload leaves get
+++ * one extra netdev queue per channel above that (the qid the HTB core
+++ * attaches the leaf qdisc to); traffic itself keeps using the per-queue
+++ * netdev queues, so each hardware queue keeps its own BQL state.
+++ */
+++#define EN75_QOS_HTB_QID_BASE	EN75_NUM_SOFT_QUEUES
+++#define EN75_QOS_NUM_TX_QUEUES	(EN75_NUM_SOFT_QUEUES + EN75_NUM_CHANNELS)
+++
+++struct en75_qos_chan_saved {
+++	u8 mode;
+++	u8 weight[EN75_NUM_QUEUES];
+++};
+++
+++struct en75_qos {
+++	/* Serialises register programming; ndo_setup_tc runs under RTNL, the
+++	 * debugfs reader does not.
+++	 */
+++	struct mutex lock;
+++
+++	struct net_device *dev;
+++	void __iomem *regs;	/* QDMA register base */
+++	bool has_ticksel;	/* EN7528: per-channel tick select at 0x600 */
+++	int qdma_id;
+++
+++	/* Non-zero while any offloaded ETS or HTB state is installed; the
+++	 * xmit-side queue selection only deviates from the stock hash then.
+++	 */
+++	bool active;
+++
+++	/* ETS state */
+++	u32 ets_chans;				/* channels with an ETS config */
+++	u32 ets_saved;				/* channels whose state is saved */
+++	struct en75_qos_chan_saved saved[EN75_NUM_CHANNELS];
+++	u8 prio2queue[EN75_NUM_CHANNELS][TC_PRIO_MAX + 1];
+++	u8 ets_mode[EN75_NUM_CHANNELS];
+++	u32 ets_handle[EN75_NUM_CHANNELS];	/* qdisc that configured it */
+++	int ets_last_err;
+++
+++	/* HTB state */
+++	u16 htb_major;				/* 0 = no offloaded HTB root */
+++	u32 htb_chans;				/* channels with a rate limit */
+++	u32 htb_rate_kbps[EN75_NUM_CHANNELS];
+++	u32 htb_pir[EN75_NUM_CHANNELS];
+++	u32 htb_pbs[EN75_NUM_CHANNELS];
+++	bool rl_saved;
+++	u32 saved_rl_cfg;
+++	u32 saved_ch_lim_en;
+++	u32 saved_ticksel;
+++
+++	struct dentry *debugfs;
+++};
+++
+++int en75_qos_init(struct en75_qos *qos, struct net_device *dev,
+++		  void __iomem *qdma_regs, int qdma_id, bool has_ticksel);
+++void en75_qos_uninit(struct en75_qos *qos);
+++
+++static inline bool en75_qos_active(const struct en75_qos *qos)
+++{
+++	return READ_ONCE(qos->active);
+++}
+++
+++u16 en75_qos_select_queue(struct en75_qos *qos, struct net_device *dev,
+++			  struct sk_buff *skb);
+++int en75_qos_setup_ets(struct en75_qos *qos, struct tc_ets_qopt_offload *opt);
+++int en75_qos_setup_htb(struct en75_qos *qos, struct tc_htb_qopt_offload *opt);
+++
+++#endif
+-- 
+2.56.1
+
