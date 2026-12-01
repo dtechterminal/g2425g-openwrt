@@ -165,13 +165,33 @@ trigger `manual`) to `/etc/cortex/speedtest.jsonl`. Per that session's own log t
 in `/lib/modules`, schedule off, no crontab line, `/etc/config/cortex-speedtest` unchanged; nobody else
 has verified this.
 
-**Still to do on the box:** put back the three originals (identical to f741028~1 in git; md5
-`1b49bc9f…` CLI, `ea60894b…` library, `a57b5eab…` speedtest.js) and drop that one history line. The
-restore script and the staged originals are ready (`cst-sess5.sh` / `cst-stage2.tar` in the agent
-scratchpad), but the box stopped answering TCP and DNS (IPv4 and IPv6) around 21:05 and was still
-unreachable at 22:00, though it answered ping. So neither the restore nor a re-test of the fixed module
-(07671c3) has run. Until the restore runs, the box serves the f741028 client: `auto` tries `modprobe
-cortex_speedtest`, fails (the kmod is not installed) and uses the userspace loop, as tested above.
+**Restored, and the fixed module re-tested (2026-12-01 ~17:28 UTC, box up 56 min after a power
+cycle, integration step of the accel batch).** One session under `.box.lock` ran the prepared script
+(`cst-sess5.sh` + `cst-stage2.tar`, kept in the agent scratchpad):
+- Before: the three f741028 files were still deployed (CLI md5 `ed9aaa95…`), the module was not loaded and
+  not in `/lib/modules`, schedule off, no crontab line, and the history ended with the test line.
+- The **fixed module (07671c3)** was hand-loaded from `/tmp` with the auto-revert armed (`accel-speedtest:`
+  markers), then three runs from `/tmp` (4 streams, 10 s per phase, same sampler as above):
+
+| Run | Engine | Down Mbit/s | Down CPU (usr/sys/irq+softirq) | Up Mbit/s | Up CPU | CPU % per Mbit/s down / up |
+|---|---|---|---|---|---|---|
+| local fake server | kernel | 94.1 | 125% (6/32/86), per CPU 93/25/2/3 | 94.3 | 73% (5/6/61) | 1.33 / 0.77 |
+| local fake server | userspace | 94.2 | 137% (26/48/63), per CPU 88/19/27/2 | 93.9 | 112% (28/18/66) | 1.45 / 1.19 |
+| real speedtest.net server (the 4th real run overall) | kernel | 93.3 | 121% (2/40/78), per CPU 90/27/1/1 | 94.3 | 65% (6/6/52) | 1.30 / 0.69 |
+
+  The real run's history record (in `/tmp`) has `engine: "kernel"`, `engines: {down: kernel, up: kernel}`.
+  The kernel-engine rows repeat the earlier ones within a few %. The userspace download cost less this time
+  (137% against 176-179% earlier: one run, freshly booted box, no other agent on it), so the download
+  saving in this session is ~8% total CPU per Mbit/s, against ~30% before; the process-side cost
+  (usr + sys) still drops from 74% to 38%. Upload: -35%.
+- `rmmod` after the runs: rc 0, no `cst/` threads left; no WARNING/BUG/Oops/lockup/stall in dmesg.
+- **Restore:** the three originals were copied back and verified by md5 (`1b49bc9f…` CLI,
+  `ea60894b…` library, `a57b5eab…` speedtest.js), the one test history line was removed (6 → 5 lines,
+  nothing else touched), `/tmp/cst2` and the run directories were deleted. `/dev/cortex-speedtest` gone,
+  module not loaded, nothing in `/lib/modules`, schedule off, no crontab line.
+
+So the box is back to its pre-f741028 state for this item. The kernel engine reaches the owner's box only
+through the combined accel-batch image (`accel-batch.md`), which carries `kmod-cortex-speedtest`.
 
 Not tested: IPv6 servers (all runs went over IPv4), rates above 100 Mbit/s (lan1 link), the
 GPON WAN (dark), the kmod installed from an image apk (only hand-loaded).

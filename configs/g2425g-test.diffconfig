@@ -76,6 +76,9 @@ CONFIG_PACKAGE_g2425g-gpon=y
 CONFIG_PACKAGE_g2425g-ims=m
 CONFIG_PACKAGE_g2425g-voice=y
 CONFIG_PACKAGE_ip-tiny=y
+# ethtool: needed to switch on hw-tc-offload (econet-eth patch 110), to read and set
+# RX interrupt moderation (patch 108) and to check offload/GRO flags (ethtool -k).
+CONFIG_PACKAGE_ethtool=y
 # In-kernel speed-test data path; not autoloaded, cortex-speedtest loads it on demand.
 CONFIG_PACKAGE_kmod-cortex-speedtest=y
 CONFIG_PACKAGE_kmod-crypto-cbc=m
@@ -98,6 +101,8 @@ CONFIG_PACKAGE_kmod-ifb=y
 CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y
 CONFIG_PACKAGE_kmod-sched-cake=y
 CONFIG_PACKAGE_kmod-sched-core=y
+# sch_ets for the QDMA ETS offload (patch 110); inert until a qdisc is added.
+CONFIG_PACKAGE_kmod-sched-ets=y
 CONFIG_PACKAGE_kmod-udptunnel4=y
 CONFIG_PACKAGE_kmod-udptunnel6=y
 CONFIG_PACKAGE_kmod-wireguard=y

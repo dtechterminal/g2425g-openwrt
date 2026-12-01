@@ -10,7 +10,7 @@ Evidence tags as elsewhere: **[V]** verified on this box or in code/binaries, **
 | Block | On EN7528? | Evidence | Driver status | Gain on this box | Effort | Risk |
 |---|---|---|---|---|---|---|
 | PPE / FoE HW NAT (FE 0x1fb50c00) | yes | stock `hw_nat.ko`/`fe_core.ko`; SDK `foe_fdb_7528.h`; FE map in econet_eth | **ported**: econet-eth patch 102 (from community PR #18), off unless `en75_ppe=1` [V, §8]; per-flow counters (patch 105) [V, §10]; GDM2/WAN egress (patch 107, entry encoding checked, **not tested with traffic**, §13) | large: a NATed UDP flow at 85k pps for 1% CPU, where the CPU path tops out at ~60k pps for 86% of a CPU | done (≈2.9k LOC) | medium: driver on the only network path; off by default |
-| QDMA hardware QoS (stock API: 32 channels × 8 queues, SP/WRR, per-channel rate limit; on EN7528 only 8 channels have their own scheduler mode, the mode words alias [V, §15.1]) | yes | stock `qdma_lan.ko` symbols; register readback on the box [V, §15] | **ported**: econet-eth patch 110, tc ETS + HTB offload on channels 0..7, off unless `hw-tc-offload` is on (needs `ethtool`, not in the image) [V, §15] | a 20 Mbit/s cap held within 6%. Strict priority versus a FIFO baseline, and WRR 3:1 / 1:3, measured. Ping under load: 2.3 ms with an fq_codel leaf, 47 ms with the default pfifo leaf. No CPU saving for box-generated traffic at 20 Mbit/s (§15.3) | done | low (inert by default) |
+| QDMA hardware QoS (stock API: 32 channels × 8 queues, SP/WRR, per-channel rate limit; on EN7528 only 8 channels have their own scheduler mode, the mode words alias [V, §15.1]) | yes | stock `qdma_lan.ko` symbols; register readback on the box [V, §15] | **ported**: econet-eth patch 110, tc ETS + HTB offload on channels 0..7, off unless `hw-tc-offload` is on (needs `ethtool`; `ethtool` and `kmod-sched-ets` are in the test diffconfig from the accel-batch image on, `accel-batch.md`) [V, §15] | a 20 Mbit/s cap held within 6%. Strict priority versus a FIFO baseline, and WRR 3:1 / 1:3, measured. Ping under load: 2.3 ms with an fq_codel leaf, 47 ms with the default pfifo leaf. No CPU saving for box-generated traffic at 20 Mbit/s (§15.3) | done | low (inert by default) |
 | QDMA (2 engines, 4 IRQ banks each) | yes | stock `/proc/interrupts` qdma_lan 4 IRQs; airoha_all en7528.dtsi | econet_eth uses 1 IRQ per QDMA | small at 100 Mbit/s; IRQ banks could split RX/TX-done | medium | medium |
 | RX checksum (GDM) | partly | GDM1 FWD_CFG 0x02300000 (TCP/UDP check bits 20-21 on). RX descriptor parser flags are **zero while the PPE is off** [V, §4.3] | econet_eth: was "trust everything"; now flag-checked (patch 101) | none until the PPE runs | — | — |
 | TX checksum / SG / TSO | yes (TX desc ICO/UCO/TCO; TSO v1 per airoha_all) | `qdma_desc.h`; airoha_all `airoha_tso.c`; PR #13 commit cb9d4cf | TX csum **on** with patch 102 (GDM +0x0 bit 0 for DSA), SG/TSO not | small: box TCP TX 94 → 81 cpu%/100Mb [V] | done | low (`ethtool -K eth0 tx off`) |
@@ -1405,8 +1405,9 @@ The first version also allocated 32 leaf queues; the revision allocates 8.
   test loaded `ethtool` and an out-of-tree `sch_ets.ko` built from the 6.18.66 source into `/tmp`, and
   removed them afterwards.
 
-  `configs/g2425g-test.diffconfig` was not changed. Adding `ethtool-tiny` and `kmod-sched-ets` is for
-  the combined-image step to decide.
+  The combined-image step (`accel-batch.md`) added `ethtool` (the tiny variant) and `kmod-sched-ets`
+  to `configs/g2425g-test.diffconfig`, so from that image on the feature can be switched on without
+  copying tools in. It stays off: `hw-tc-offload` defaults to off and nothing adds a qdisc.
 - **Memory cost while off.** The 8 extra TX queues are not real until a leaf exists, so `mq` gives them
   `pfifo_fast`, not `fq_codel`. Each has three 1000-entry pointer rings (about 12 KB), so about 100 KB
   in total. That is **calculated, not measured**: MemAvailable fell by 1.9 MB across the module swap,
