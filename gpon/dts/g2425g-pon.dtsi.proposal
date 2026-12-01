@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * PROPOSAL ONLY - not included by any DTS, not built, not tested.
+ * Nokia G-2425G PON additions on top of target/linux/econet/dts/
+ * en7528_nokia_g-2425g.dts. See notes/research/gpon.md section 7.
+ *
+ * Gate: apply the i2c/ux3320 part only for milestone G2 (read-only I2C probe
+ * in a RAM-booted image), and the tx-disable/xpon part only after G2b (laser
+ * off verified with a power meter). Nothing here may go into an image that
+ * is flashed before those gates pass.
+ *
+ * Facts used ([V] = seen in a stock binary or GPL source):
+ *  - SIF I2C master 0 at 0x1fbf8000, register layout = MT7621 SM0       [V sif.ko]
+ *  - stock clkDiv 0xc7 -> 100 kHz with a 20 MHz SIF clock               [V soc.ko / I rate]
+ *  - UX3320B1 at 7-bit address 0x51                                      [V bosa_ux3320.ko]
+ *  - OPT_TXDIS = logical 73 = SoC GPIO21, write 1 = TX off               [V gpio_mgr.ko + down_bosa_tx.sh]
+ *  - BOSA input (RX LOS / SD or TX fault) = logical 10 = SoC GPIO18      [V]
+ *  - RI: MfrID@0x02/4, Password@0x4e/10, G984Serial@0x58/4, SLID@0xe4/16 [V scfg.ko]
+ *  - bosa partition: 0x55AA head, 128 B params (CRC-16/MODBUS), LUT @0x100 [V bosa_ux3320.ko]
+ */
+
+/ {
+	sif_clock: sif-clock {
+		#clock-cells = <0>;
+		compatible = "fixed-clock";
+		clock-frequency = <20000000>;	/* [I] 20 MHz, consistent with stock clkDiv 199 @ 100 kHz */
+	};
+};
+
+&{/} {
+	/*
+	 * i2c-mt7621 needs (a) Kconfig: depends on ... || ECONET, and (b) the
+	 * "airoha,en7523-i2c" caps (no SM0CFG2, atomic poll, 12-bit divider)
+	 * from Sirherobrine23/airoha_kernel (GPL-2.0-only) or the on-list
+	 * EcoNet enable patch. The reset is optional in that driver
+	 * (device_reset failure only logs).
+	 */
+	sif0: i2c@1fbf8000 {
+		compatible = "airoha,en7523-i2c", "mediatek,mt7621-i2c";
+		reg = <0x1fbf8000 0x100>;
+		clocks = <&sif_clock>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";	/* G2: enable in a RAM-boot test image only */
+
+		bosa: optical-frontend@51 {
+			/* GPL driver: drivers/net/optical/ux/ux3320.c (Sirherobrine23) */
+			compatible = "ux,ux3320b1";
+			reg = <0x51>;
+			#optical-frontend-cells = <0>;
+			/*
+			 * Calibration: 768-byte final register image. No stock
+			 * dump is possible here (stock must not be booted), so
+			 * it has to be produced offline from the bosa partition
+			 * by emulating stock ux3320_chip_init (gpon.md §8, step 3).
+			 */
+			firmware-name = "ux/g2425g-ux3320b1-hwconfig.bin";
+		};
+	};
+};
+
+&pinctrl {
+	/*
+	 * G2b candidate: hold the optical transmitter off in every image that
+	 * has no validated PON stack. Polarity per stock down_bosa_tx.sh
+	 * ("write 1 to ... disable tx"). Stock snapshot had GPIO21 as output,
+	 * driven low (TX enabled) while running.
+	 * DO NOT enable before the owner approves: GPIO21 is on the
+	 * never-touch list until G2b.
+	 */
+	opt-txdis-hog {
+		gpio-hog;
+		gpios = <21 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "pon-tx-disable";
+		status = "disabled";
+	};
+};
+
+/* GPON identity cells inside the existing ri partition node (read-only). */
+&{/ ... /partition@6e40000/nvmem-layout} {	/* path placeholder: merge into the ri node */
+	gpon_vendor_id: gpon-vendor-id@2 {
+		reg = <0x02 0x4>;		/* MfrID, ASCII, e.g. "ALCL" */
+	};
+
+	gpon_vssn: gpon-vssn@58 {
+		reg = <0x58 0x4>;		/* G984Serial, binary */
+	};
+
+	ploam_password: ploam-password@4e {
+		reg = <0x4e 0xa>;		/* Password, 10 bytes [I: confirm vs SLID] */
+	};
+
+	gpon_slid: slid@e4 {
+		reg = <0xe4 0x10>;		/* SLID, 16 bytes */
+	};
+};
+
+/*
+ * The MAC/PHY nodes (airoha,en7528-xpon @0x1fb60000, airoha,en7528-xpon-phy
+ * @0x1faf0000 with tx-disable-gpios = <&pinctrl 21 GPIO_ACTIVE_HIGH>) come
+ * with Sirherobrine23's EN7528 dtsi and need his airoha ethernet driver
+ * (GDM2 + QDMA1) instead of econet-eth. See gpon.md §7 for the choice.
+ */
