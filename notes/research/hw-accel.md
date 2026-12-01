@@ -628,16 +628,38 @@ as it does for a received frame after the non-coherent DMA invalidate. ns per ca
 
 ## 12. IGMP/MLD snooping on br-lan (chip-docs plan #3)
 
-**What ships** (image default for fresh installs, `configs/files/etc/uci-defaults/90-g2425g-igmp-snooping`):
-on the LAN bridge device, only while `igmp_snooping` is unset, `igmp_snooping 1`, `multicast_querier 1`,
-`snoop_igmp_version 3`, `snoop_mld_version 2`. An explicit `igmp_snooping '0'` survives upgrades. The UI
-toggle is in Settings › Networks › (LAN) › Advanced: "Multicast Snooping" and "Multicast Querier". Off
-writes `igmp_snooping '0'`, so the default does not turn it back on.
+**Status: partial, gated on patch 730.** The default is **not** in the image. It is staged in
+`configs/staged/uci-defaults/90-g2425g-igmp-snooping`, outside `configs/files`, until the go/no-go test in
+§12.3 passes on an image that contains openwrt patch 730 (§12.1). Patch 730 has not run on hardware.
+Snooping without it drops LAN-joined groups before the CPU, which breaks IPv6 mDNS/ND for Wi-Fi and for
+the box (§12.1).
+
+**What the staged default does:** on the LAN bridge device, only while `igmp_snooping` is unset, it sets
+`igmp_snooping 1`, `multicast_querier 1`, `snoop_igmp_version 3`, `snoop_mld_version 2`. uci-defaults
+run on the first boot of an image **and on the first boot after every sysupgrade, including one that
+keeps settings**. So once shipped it applies to every existing config where `igmp_snooping` is unset, not
+only to fresh installs. **That includes the owner's box**: `igmp_snooping` is unset there (checked
+read-only 2026-12-01), so the first image that ships the file switches the owner's LAN to snooping and
+the box to IGMP/MLD querier. Its release notes must say so.
+
+An explicit `igmp_snooping '0'` is kept. The Cortex toggle writes one; stock LuCI does not: unchecking its
+"Enable IGMP snooping" flag removes the option, so the default would turn snooping back on at the next
+upgrade. The Cortex toggle is in Settings › Networks › (LAN) › Advanced: "Multicast Snooping" and
+"Multicast Querier". It ships in the image (opt-in), so on an image without patch 730 turning it on
+hits the §12.1 bug.
+
+Which groups the bridge snoops (kernel 6.18 `br_multicast.c`, `br_ip4_multicast_add_group` /
+`br_ip6_multicast_add_group`): IPv4 skips 224.0.0.x (`ipv4_is_local_multicast`), so IPv4 mDNS
+(224.0.0.251) is never snooped. IPv6 skips only the all-nodes group ff02::1
+(`ipv6_addr_is_ll_all_nodes`). ff02::fb (mDNS), ff02::c (SSDP), ff02::1:3 (LLMNR) and the
+solicited-node groups ff02::1:ffXX:XXXX (IPv6 neighbour discovery) are snooped like any other group.
 
 - **Why v3/v2 queries.** The mt7530 driver does not trap IGMP/MLD to the CPU. IGMPv3/MLDv2 reports go
   to 224.0.0.22 / ff02::16. Those are never in the MDB, so they always reach the CPU. IGMPv2/MLDv1
   reports go to the group address, which the switch may forward in hardware without the CPU. The bridge
-  default (v2/v1 queries) would push hosts into v2/v1 mode.
+  default (v2/v1 queries) would push hosts into v2/v1 mode. Without patch 730 a v2/v1-only host on a
+  second LAN port is never learned once a group has an entry: its report goes to the group address,
+  which the entry forwards only to the ports already in it, not to the CPU.
 - **Querier source.** netifd has no `multicast_query_use_ifaddr` option, so IGMP queries go out from
   0.0.0.0. The bridge gives way to any other querier with a real address (`br_multicast_select_querier`).
 
@@ -678,12 +700,22 @@ affected.
 - LAN ports still get only their groups. The CPU still gets known groups, as it does today without
   snooping.
 
-`mt7530` is built into the kernel, so the patch could not be loaded by hand. It compiled with the
-kernel's own command line and `-Werror` (mipsel gcc 15.3). **Not tested on the box. It needs the
-combined image.** Test there: rerun the table above, and expect the 239.7.7.7 row to reach the CPU
-(about +2000).
+`mt7530` is built into the kernel, so the patch could not be loaded by hand. Build check: the patch
+applied to the 6.18.66 `build_dir` `mt7530.c` and the file compiled with the kernel's own command line
+for that object (taken from the kbuild `.cmd` file; it includes `-Werror`; mipsel gcc 15.3.0). Re-run
+2026-12-01 under `.build.lock`, again clean. **Not tested on the box. It needs an image.** The test and
+the go/no-go rule are in §12.3.
 
 ### 12.2 Live test (temporary, 2026-12-01, runtime sysfs only; uci untouched; auto-revert armed at 600 s)
+
+Tools: the box image has no `bridge` binary. For the test I copied `/usr/sbin/bridge` from the
+`ip-bridge-7.3.0-r1` apk of this tree's build to `/tmp/igmp/bridge` and used it for every `bridge mdb`
+command; it was removed with `/tmp/igmp` afterwards. The querier state came from
+`ip -d link show br-lan` (`mcast_querier_state_ipv4/ipv6`), the counters from
+`/sys/class/net/{eth0,lan1,br-lan}/statistics/`, and the traffic from a Python UDP sender on the PC
+behind lan1 (2000 frames at 500 pps, TTL 1). Time: about 14:16-14:37 UTC (from the test scripts'
+file times; the scripts also log `accel-igmp: ...` lines to the kernel log). The box had rebooted at about 13:12 UTC, about an hour **before** this test began; this test
+did not cause that reboot, and I did not find its cause (not in my scope, not investigated here).
 
 Steps: `multicast_igmp_version 3`, `multicast_mld_version 2`, `multicast_snooping 1`,
 `multicast_querier 1` on br-lan. A `start-stop-daemon` job would restore the saved values after 600 s.
@@ -708,10 +740,36 @@ querier role on the home LAN, and the MDB/offload state.
   SSDP between home devices crosses the box here. The PC-side M-SEARCH/NOTIFY listeners heard nothing
   either before or during the test (the PC firewall, without root), so there is no end-to-end SSDP
   measurement.
-- **Revert verified:** sysfs back to 0/0/2/1, `ip -d link` the same, lan1 MDB entries gone at once.
-  The 4 host entries expired by themselves (timers about 12 s; `bridge mdb show` empty afterwards).
+- **Revert verified (at the time):** sysfs back to 0/0/2/1, `ip -d link` the same, lan1 MDB entries
+  gone at once. The 4 host entries expired by themselves (timers about 12 s; `/tmp/igmp/bridge mdb show`
+  empty afterwards; that binary is gone now, so this one reading cannot be repeated without copying it
+  again).
   The ATU entries went with them: 2000 frames to 233.89.188.1, which had been offloaded on lan1, reached
   the CPU again (eth0 RX +2046). `/etc/config/network` md5 was
   unchanged, `igmp_snooping` still unset in uci, the auto-revert job ended, and `/tmp/igmp` was removed.
 - **Not tested:** Wi-Fi members (no Wi-Fi test client, radios off); IPTV; per-port switch MIB with
   several LAN hosts (only lan1 has a link).
+
+### 12.3 Go/no-go before the default ships
+
+The default (§12, staged file) ships only in an image that also carries patch 730, and only after
+these pass on that image. Never ship one without the other. Run them at runtime through sysfs with the
+§12.2 auto-revert, so the owner's config is not changed.
+
+1. **Patch present:** the image was built from an openwrt branch that contains
+   `econet: mt7530: keep the CPU port in offloaded MDB entries`.
+2. **Gate 1, the 239.7.7.7 rerun:** snooping and querier on, a temporary static entry
+   `239.7.7.7 → lan1`, 2000 frames at 500 pps from a host behind lan1. Pass: eth0 RX grows by about
+   +2000 (it was +70, background only, without the patch). Also check 239.7.7.8 (no entry) still gives
+   about +2000, and that the frames are not sent back out of lan1.
+3. **Gate 2, IPv6 ND and mDNS across LAN and Wi-Fi:** with a LAN host and a Wi-Fi client both joined to
+   ff02::fb and their solicited-node groups (both learned with `offload` on the LAN side): `ping -6` from
+   the LAN host to the Wi-Fi client's link-local and global addresses and back, `ping -6` to the box's
+   link-local address from both, and an mDNS lookup of each from the other (e.g. `avahi-resolve` /
+   `dns-sd`), with snooping on and after several query intervals. Pass: everything answers as with
+   snooping off. This needs a Wi-Fi client; without one, gate 2 is untested and the default stays staged.
+4. **If both pass:** move the file to `configs/files/etc/uci-defaults/` for the next image, and say in
+   its release notes that existing configs with `igmp_snooping` unset, the owner's box included, switch
+   to snooping on with the box as querier. Turning it off in Cortex keeps it off.
+5. **If either fails:** leave the file staged and fix or drop patch 730. If someone already turned the
+   Cortex toggle on, turn it off.

@@ -1,0 +1,55 @@
+#!/bin/sh
+# IGMP/MLD snooping on the LAN bridge, with the router as the querier.
+#
+# STAGED, NOT IN THE IMAGE. This file is outside configs/files on purpose.
+# Snooping is only safe on this switch with openwrt patch 730
+# (target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-
+# MDB-entries.patch), and that patch has not run on hardware yet. Without it,
+# every group a LAN host joins is dropped by the switch before the CPU, so
+# Wi-Fi members and the router itself lose that group (ff02::fb mDNS, SSDP,
+# LLMNR, IPv6 solicited-node groups). See notes/research/hw-accel.md §12.
+# Move it to configs/files/etc/uci-defaults/ only after the go/no-go test in
+# hw-accel.md §12.3 passes on an image that contains patch 730, and never
+# ship it in an image without that patch.
+#
+# When it runs: uci-defaults run on the first boot of an image, and again on
+# the first boot after every sysupgrade, including one that keeps settings.
+# So this turns snooping on for every existing config where igmp_snooping is
+# unset on the LAN bridge, not only on fresh installs.
+#
+# Without snooping every multicast frame (IPTV, SSDP, a busy LAN's
+# discovery traffic) is flooded to every LAN port and both radios. With it
+# the bridge learns which ports joined which group, the mt7530 switch
+# forwards known groups in hardware (MDB offload) and the Wi-Fi radios only
+# carry the groups a station asked for. The kernel exempts only IPv4
+# link-local groups (224.0.0.x, such as mDNS 224.0.0.251) and the IPv6
+# all-nodes group ff02::1. Other IPv6 link-local groups (ff02::fb, ff02::c,
+# ff02::1:3, ff02::1:ffXX:XXXX) are snooped like any other group.
+#
+# The querier keeps the membership table alive on a LAN without another
+# querier. It sends its queries from 0.0.0.0, so any other querier on the
+# LAN (an upstream router) takes over. IGMPv3/MLDv2 queries keep the hosts
+# reporting to 224.0.0.22 / ff02::16, which always reach the CPU; IGMPv2 and
+# MLDv1 reports go to the group address itself.
+#
+# Only when unset. An explicit igmp_snooping '0' (written by the Cortex
+# toggle in Settings > Networks > LAN) is kept. Unchecking the option in
+# stock LuCI removes it instead, so this script would turn snooping back on
+# at the next upgrade.
+
+br=$(uci -q get network.lan.device)
+[ -n "$br" ] || exit 0
+
+for s in $(uci -q show network | sed -n "s/^\(network\.[^.=]*\)\.name='$br'$/\1/p"); do
+	[ "$(uci -q get "$s.type")" = bridge ] || continue
+	[ -n "$(uci -q get "$s.igmp_snooping")" ] && break
+
+	uci set "$s.igmp_snooping=1"
+	[ -n "$(uci -q get "$s.multicast_querier")" ] || uci set "$s.multicast_querier=1"
+	[ -n "$(uci -q get "$s.snoop_igmp_version")" ] || uci set "$s.snoop_igmp_version=3"
+	[ -n "$(uci -q get "$s.snoop_mld_version")" ] || uci set "$s.snoop_mld_version=2"
+	uci commit network
+	break
+done
+
+exit 0
