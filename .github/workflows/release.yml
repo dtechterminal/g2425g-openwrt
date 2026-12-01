@@ -1,0 +1,147 @@
+# Build the G-2425G OpenWrt release.
+#   tag v*             -> build, test and publish a GitHub release
+#   workflow_dispatch  -> build and test; the bundle is a workflow artifact
+# All build logic is in ci/build.sh, which runs the same way on a PC.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_DIR: ${{ github.workspace }}/openwrt
+  FLAVOUR: release
+  # keep in step with OPENWRT_BASE in ci/build.sh (cache keys only)
+  OPENWRT_BASE: 43276866f7fd98951943de8110351b317e382f82
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: write   # gh release create (tags only)
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev python3-setuptools rsync swig \
+            unzip zlib1g-dev file wget busybox-static
+          python3 -c 'import lzma' # tools/flash/mkfixture.py
+
+      - name: Host tests (flash tools, installer)
+        run: |
+          make -C tools/flash host
+          tools/flash/test-compose.sh
+          BUSYBOX=/bin/busybox installer/test.sh
+
+      - name: Prepare OpenWrt (base + patches, feeds, release overlay, config)
+        run: ci/build.sh prepare
+
+      - name: Cache keys
+        id: keys
+        run: |
+          {
+            echo "config=$(sha256sum "$OPENWRT_DIR/.config" | cut -c1-16)"
+            echo "patches=$(cat openwrt-patches/*.patch | sha256sum | cut -c1-16)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore downloads
+        id: dl
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: dl-${{ env.OPENWRT_BASE }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
+          restore-keys: |
+            dl-${{ env.OPENWRT_BASE }}-
+            dl-
+
+      - name: Restore host tools and toolchain
+        id: tc
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt/staging_dir/host
+            openwrt/staging_dir/toolchain-*
+          key: tc-${{ env.OPENWRT_BASE }}-${{ steps.keys.outputs.patches }}-${{ steps.keys.outputs.config }}
+
+      - name: Mark the restored toolchain as up to date
+        if: steps.tc.outputs.cache-hit == 'true'
+        run: |
+          # OpenWrt rebuilds a stage when its sources are newer than its stamp;
+          # the checkout just made every source file new.
+          find "$OPENWRT_DIR/staging_dir" -path '*/stamp/.*' -type f -exec touch {} +
+          touch "$OPENWRT_DIR"/staging_dir/host/.prereq-build 2>/dev/null || true
+
+      - name: Downloads, host tools, toolchain
+        run: ci/build.sh toolchain
+
+      - name: Save downloads
+        if: always() && steps.dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/dl
+          key: dl-${{ env.OPENWRT_BASE }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
+
+      - name: Save host tools and toolchain
+        if: steps.tc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt/staging_dir/host
+            openwrt/staging_dir/toolchain-*
+          key: tc-${{ env.OPENWRT_BASE }}-${{ steps.keys.outputs.patches }}-${{ steps.keys.outputs.config }}
+
+      - name: Build the image
+        run: ci/build.sh image
+
+      - name: Bundle and check
+        run: ci/build.sh bundle
+
+      - name: Upload the bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2425g-${{ github.ref_name }}
+          path: dist/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ github.run_id }}
+          path: openwrt/logs/
+          if-no-files-found: ignore
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          gh release create "$TAG" --verify-tag --title "OpenWrt for the Nokia G-2425G $TAG" \
+            --notes-file release-notes.md \
+            install.sh install-from-pc.sh slotcompose slotwrite bootflag SHA256SUMS \
+            openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin \
+            openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin
