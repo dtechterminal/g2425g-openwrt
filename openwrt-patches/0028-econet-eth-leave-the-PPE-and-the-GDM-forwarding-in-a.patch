@@ -1,0 +1,177 @@
+From 96a1f4e45348d0c89b8d04b65f6b663b458339b4 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 21:20:52 +0530
+Subject: [PATCH 28/29] econet-eth: leave the PPE and the GDM forwarding in a
+ known state
+
+Nothing reset the PPE at probe. en75_ppe_stop() cleared GLO_CFG and the
+cache enable, but left FLOW_CFG and the table base pointing at the FOE
+table it was about to free, and the GDM ports kept forwarding to the
+PPE (PSE port 4) after the engine was off. Whatever loads next, whether
+this driver without en75_ppe=1, another build of it, or another driver,
+inherited that. The forwarding is rewritten when the ports register,
+but the engine is not, and a different PPE user (a Wi-Fi offload
+experiment, say) can leave more than this driver programs.
+
+On remove, point the GDM ports back at the CPU before stopping the
+engine. On stop and at every probe, whether or not the PPE is going to
+be used, disable the engine, wait for it to go idle, clear the flow
+types, gate the cache off and zero the table base. Probe then starts
+from the same state after a module swap as after a power-on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../109-ppe-gdm-reset-to-known-state.patch    | 141 ++++++++++++++++++
+ 1 file changed, 141 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch
+
+diff --git a/package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch b/package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch
+new file mode 100644
+index 0000000000..9b19df95d1
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch
+@@ -0,0 +1,141 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: leave the PPE and the GDM forwarding in a known state
++
++Nothing reset the PPE at probe. en75_ppe_stop() cleared GLO_CFG and the
++cache enable, but left FLOW_CFG and the table base pointing at the FOE
++table it was about to free, and the GDM ports kept forwarding to the
++PPE (PSE port 4) after the engine was off. Whatever loads next, whether
++this driver without en75_ppe=1, another build of it, or another driver,
++inherited that. The forwarding is rewritten when the ports register,
++but the engine is not, and a different PPE user (a Wi-Fi offload
++experiment, say) can leave more than this driver programs.
++
++On remove, point the GDM ports back at the CPU before stopping the
++engine. On stop and at every probe, whether or not the PPE is going to
++be used, disable the engine, wait for it to go idle, clear the flow
++types, gate the cache off and zero the table base. Probe then starts
++from the same state after a module swap as after a power-on.
++
++---
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -311,6 +311,10 @@ static void en75_remove(struct platform_device *pdev)
++ 	if (!eth)
++ 		return;
++ 
+++	if (eth->ppe)
+++		for (i = 0; i < ARRAY_SIZE(eth->ports); i++)
+++			if (eth->ports[i])
+++				en75_port_disable_ppe_fwd(eth->ports[i]);
++ 	en75_ppe_stop(eth->ppe);
++ 
++ 	en75_debugfs_exit(eth->debug);
++@@ -432,6 +436,14 @@ static int en75_probe(struct platform_device *pdev)
++ 
++ 	eth->debug = en75_debugfs_init(&debug_conf);
++ 
+++	/* Whatever ran before this probe (an earlier instance of this
+++	 * driver with en75_ppe=1, another driver, the boot loader) may have
+++	 * left the PPE enabled on a table that is gone. Start from a disabled
+++	 * engine either way; the GDM forwarding was already set to the CPU
+++	 * when the ports registered (en75_dev_init).
+++	 */
+++	en75_ppe_quiesce(eth->regs->ppe);
+++
++ 	/* The PPE is optional: if it cannot be brought up (e.g. the FOE
++ 	 * table allocation fails) carry on without hardware offload rather
++ 	 * than failing the whole device. */
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -215,6 +215,7 @@ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++ struct en75_ppe;
++ struct en75_ppe *en75_eth_ppe(struct en75_eth *eth);
++ void en75_port_enable_ppe_fwd(struct net_device *dev, struct en75_ppe *ppe);
+++void en75_port_disable_ppe_fwd(struct net_device *dev);
++ 
++ #define en75_rreg(reg) __extension__({ \
++ 		BUILD_BUG_ON(sizeof(*(reg)) != sizeof(u32)); \
++--- a/econet_port.c
+++++ b/econet_port.c
++@@ -172,6 +172,19 @@ void en75_port_enable_ppe_fwd(struct net_device *dev, struct en75_ppe *ppe)
++ 		    get_gdm_fwd_cfg_default_fport(&fc));
++ }
++ 
+++/*
+++ * Undo en75_port_enable_ppe_fwd(): send everything the GDM receives straight
+++ * to the CPU again. Called before the PPE is stopped, so no frame is handed
+++ * to a disabled engine; the next driver instance then starts from the same
+++ * forwarding as a fresh probe.
+++ */
+++void en75_port_disable_ppe_fwd(struct net_device *dev)
+++{
+++	struct en75_gdm_port *port = netdev_priv(dev);
+++
+++	en75_set_gdm_port_fwd_cfg(port, ETX_FPORT_QDMA0_CPU);
+++}
+++
++ static int en75_dev_init(struct net_device *dev)
++ {
++ 	struct en75_gdm_port *port = netdev_priv(dev);
++--- a/econet_ppe.c
+++++ b/econet_ppe.c
++@@ -308,6 +308,30 @@ void en75_ppe_start(struct en75_ppe *ppe)
++ 		 ppe_r32(ppe, EN75_PPE_TB_CFG));
++ }
++ 
+++static void __en75_ppe_quiesce(void __iomem *base)
+++{
+++	u32 val;
+++
+++	/* Engine off first, then the flow types, the cache and the table
+++	 * base, so nothing points at a FOE table that is about to be freed
+++	 * (or was freed by an earlier driver instance).
+++	 */
+++	en75_wreg(0U, (u32 __iomem *)(base + EN75_PPE_GLO_CFG));
+++	readl_poll_timeout(base + EN75_PPE_GLO_CFG, val,
+++			   !(val & EN75_PPE_GLO_CFG_BUSY),
+++			   20, EN75_PPE_WAIT_TIMEOUT_US);
+++	en75_wreg(0U, (u32 __iomem *)(base + EN75_PPE_FLOW_CFG));
+++	val = en75_rreg((u32 __iomem *)(base + EN75_PPE_CACHE_EN));
+++	en75_wreg((u32)(val & ~EN75_PPE_CACHE_EN_EBL),
+++		  (u32 __iomem *)(base + EN75_PPE_CACHE_EN));
+++	en75_wreg(0U, (u32 __iomem *)(base + EN75_PPE_TB_BASE));
+++}
+++
+++void en75_ppe_quiesce(void __iomem *base)
+++{
+++	__en75_ppe_quiesce(base);
+++}
+++
++ void en75_ppe_stop(struct en75_ppe *ppe)
++ {
++ 	if (IS_ERR_OR_NULL(ppe))
++@@ -318,8 +342,5 @@ void en75_ppe_stop(struct en75_ppe *ppe)
++ 	debugfs_remove_recursive(ppe->debugfs);
++ 	ppe->debugfs = NULL;
++ 
++-	ppe_w32(ppe, EN75_PPE_CACHE_EN,
++-		ppe_r32(ppe, EN75_PPE_CACHE_EN) & ~EN75_PPE_CACHE_EN_EBL);
++-	ppe_w32(ppe, EN75_PPE_GLO_CFG, 0);
++-	ppe_wait_busy(ppe);
+++	__en75_ppe_quiesce(ppe->base);
++ }
++--- a/econet_ppe.h
+++++ b/econet_ppe.h
++@@ -256,6 +256,16 @@ void en75_ppe_start(struct en75_ppe *ppe);
++ /** en75_ppe_stop() - disable the engine (safe to call before module unload). */
++ void en75_ppe_stop(struct en75_ppe *ppe);
++ 
+++/**
+++ * en75_ppe_quiesce() - put the engine in a known, disabled state.
+++ * @base: ioremapped base of the ppe[] register window.
+++ *
+++ * For probe, before deciding whether to use the PPE: a previous driver
+++ * instance (or the boot loader) may have left it enabled and pointing at a
+++ * FOE table that no longer exists.
+++ */
+++void en75_ppe_quiesce(void __iomem *base);
+++
++ /* econet_ppe_debug.c: econet_ppe/{foe,foe_slot,test_bind} debugfs files. */
++ void en75_ppe_debugfs_init(struct en75_ppe *ppe);
++ 
+-- 
+2.56.1
+

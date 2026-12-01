@@ -1,0 +1,184 @@
+From 4febf4cc9d051f5cdf52cecf87a31be7ad9fcad5 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 21:21:42 +0530
+Subject: [PATCH 29/29] econet: mips-gic: program all-VPE local interrupts on a
+ single cluster
+
+Patch 130 alone does not deliver the 1004K perf counter interrupt. Since
+v6.13 (d1cb1437b785) the GIC driver skips the per-VP(E) map and
+mask/unmask writes for the all-VPEs local chip (timer, PERFCTR, FDC) on
+single-cluster systems. A local interrupt requested after the CPUs came
+up, as perf_event_mipsxx does on the first event, is therefore never
+unmasked. Mainline master still has this.
+
+Restore the pre-v6.13 path for single-cluster systems: select each VP(E)
+through GIC_VL_OTHER, then write its VO map/smask/rmask. Multi-cluster
+systems keep for_each_online_cpu_gic(). On EN7528 (MIPS R2),
+cpu_cluster() is the constant 0, so only the VL_OTHER path is compiled.
+
+Without CONFIG_PERF_EVENTS no all-VPE local interrupt is mapped on
+econet (no CEVT_R4K, no EJTAG FDC), so normal images are unaffected.
+
+Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...local-interrupts-on-a-single-cluster.patch | 146 ++++++++++++++++++
+ 1 file changed, 146 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
+
+diff --git a/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch b/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
+new file mode 100644
+index 0000000000..1ece91dd4f
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
+@@ -0,0 +1,146 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] irqchip/mips-gic: program all-VPE local interrupts on a
++ single cluster
++
++Since commit d1cb1437b785 ("irqchip/mips-gic: Prevent indirect access to
++clusters without CPU cores", v6.13) the all-VPEs local interrupt chip
++(timer, perf counter, FDC) returns early from mask/unmask on single
++cluster systems, and gic_irq_domain_map() only writes the per-VP(E) map
++registers on multi-cluster systems. The early return also avoids
++for_each_online_cpu_gic(), whose CM redirect does not select the GIC
++VP-other window on CM < 3.
++
++On a single cluster this means a local interrupt that is requested after
++the CPUs came online is never unmasked (cd->mask stays false, so not even
++gic_cpu_startup() unmasks it), and CPU0's map register keeps the value
++written at GIC init, before the interrupt was mapped. On the EN7528 (1004K,
++CM2, one cluster) the perf counter interrupt (GIC local PERFCTR) would stay
++masked: perf registers its IRQ, request_irq() succeeds, and no overflow
++interrupt ever arrives.
++
++Restore the pre-v6.13 behaviour for single cluster systems: select each
++online VP(E) through GIC_VL_OTHER and write its map, smask or rmask
++register. Multi-cluster systems keep for_each_online_cpu_gic().
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++--- a/drivers/irqchip/irq-mips-gic.c
+++++ b/drivers/irqchip/irq-mips-gic.c
++@@ -103,6 +103,57 @@
++ 	     (cpu) < nr_cpu_ids;			\
++ 	     (cpu) = __gic_with_next_online_cpu(cpu))
++ 
+++enum gic_all_vpes_op {
+++	GIC_ALL_VPES_MAP,
+++	GIC_ALL_VPES_SMASK,
+++	GIC_ALL_VPES_RMASK,
+++};
+++
+++/**
+++ * gic_write_local_all_vpes() - Write a local register of every online VP(E)
+++ * @intr: the local interrupt to configure
+++ * @map: the map value to write when @op is GIC_ALL_VPES_MAP
+++ * @op: which register to write
+++ *
+++ * Multi-cluster systems reach each VP(E)'s local registers through the CM
+++ * redirect block (for_each_online_cpu_gic()). With CM < 3, as on a single
+++ * cluster 1004K, that redirect does not steer the GIC VP-other window: the
+++ * VP(E) is selected through GIC_VL_OTHER, as this driver did before the
+++ * multi-cluster rework. Without this, single cluster systems never program
+++ * or unmask the per-VP(E) local interrupts (perf counter, timer, FDC) that
+++ * are mapped or requested after a CPU came online.
+++ */
+++static void gic_write_local_all_vpes(unsigned int intr, u32 map,
+++				     enum gic_all_vpes_op op)
+++{
+++	unsigned long flags;
+++	int cpu;
+++
+++	if (mips_cps_multicluster_cpus()) {
+++		for_each_online_cpu_gic(cpu, &gic_lock) {
+++			if (op == GIC_ALL_VPES_MAP)
+++				write_gic_vo_map(mips_gic_vx_map_reg(intr), map);
+++			else if (op == GIC_ALL_VPES_SMASK)
+++				write_gic_vo_smask(BIT(intr));
+++			else
+++				write_gic_vo_rmask(BIT(intr));
+++		}
+++		return;
+++	}
+++
+++	raw_spin_lock_irqsave(&gic_lock, flags);
+++	for_each_online_cpu(cpu) {
+++		write_gic_vl_other(mips_cm_vp_id(cpu));
+++		if (op == GIC_ALL_VPES_MAP)
+++			write_gic_vo_map(mips_gic_vx_map_reg(intr), map);
+++		else if (op == GIC_ALL_VPES_SMASK)
+++			write_gic_vo_smask(BIT(intr));
+++		else
+++			write_gic_vo_rmask(BIT(intr));
+++	}
+++	raw_spin_unlock_irqrestore(&gic_lock, flags);
+++}
+++
++ /**
++  * gic_irq_lock_cluster() - Lock redirect block access to IRQ's cluster
++  * @d: struct irq_data corresponding to the interrupt we're interested in
++@@ -523,33 +574,25 @@
++ static void gic_mask_local_irq_all_vpes(struct irq_data *d)
++ {
++ 	struct gic_all_vpes_chip_data *cd;
++-	int intr, cpu;
++-
++-	if (!mips_cps_multicluster_cpus())
++-		return;
+++	int intr;
++ 
++ 	intr = GIC_HWIRQ_TO_LOCAL(d->hwirq);
++ 	cd = irq_data_get_irq_chip_data(d);
++ 	cd->mask = false;
++ 
++-	for_each_online_cpu_gic(cpu, &gic_lock)
++-		write_gic_vo_rmask(BIT(intr));
+++	gic_write_local_all_vpes(intr, 0, GIC_ALL_VPES_RMASK);
++ }
++ 
++ static void gic_unmask_local_irq_all_vpes(struct irq_data *d)
++ {
++ 	struct gic_all_vpes_chip_data *cd;
++-	int intr, cpu;
++-
++-	if (!mips_cps_multicluster_cpus())
++-		return;
+++	int intr;
++ 
++ 	intr = GIC_HWIRQ_TO_LOCAL(d->hwirq);
++ 	cd = irq_data_get_irq_chip_data(d);
++ 	cd->mask = true;
++ 
++-	for_each_online_cpu_gic(cpu, &gic_lock)
++-		write_gic_vo_smask(BIT(intr));
+++	gic_write_local_all_vpes(intr, 0, GIC_ALL_VPES_SMASK);
++ }
++ 
++ static void gic_all_vpes_irq_cpu_online(void)
++@@ -649,7 +692,7 @@
++ {
++ 	struct gic_all_vpes_chip_data *cd;
++ 	unsigned int intr;
++-	int err, cpu;
+++	int err;
++ 	u32 map;
++ 
++ 	if (hwirq >= GIC_SHARED_HWIRQ_BASE) {
++@@ -711,10 +754,7 @@
++ 	if (!gic_local_irq_is_routable(intr))
++ 		return -EPERM;
++ 
++-	if (mips_cps_multicluster_cpus()) {
++-		for_each_online_cpu_gic(cpu, &gic_lock)
++-			write_gic_vo_map(mips_gic_vx_map_reg(intr), map);
++-	}
+++	gic_write_local_all_vpes(intr, map, GIC_ALL_VPES_MAP);
++ 
++ 	return 0;
++ }
+-- 
+2.56.1
+

@@ -316,7 +316,7 @@ repeated as work items here; where an item depends on them it says so.
 | 6 | **QDMA interrupt coalescing via `ethtool -C`** (the QDMA RX/TX delay-interrupt registers). Hand this to the econet_eth session rather than doing it here. Mainline airoha_eth has no `.set_coalesce` to copy either [W]. | small-packet RX is IRQ/softirq-bound on CPU0 (39k pps of 64-byte RX = 100% CPU0); batching polls maybe gives 10-30% more pps [I] | 0.5 d | low (defaults stay 0) | 64-byte UDP RX pps at 0% loss, IRQ counts in `/proc/interrupts` |
 | 7 | **Wi-Fi flows in the PPE**: port `airoha_whnat.c` (airoha_all, GPL) onto econet_eth + a small mt76 RX/TX hook. This is the GPL counterpart of stock's `ra_sw_nat_hook_*` / `qdma_to_wifi_fast_tx` path. Do it only after #1 and #2, and only if #1's measurements show Wi-Fi NAT still CPU-bound. | Ethernet→Wi-Fi frames arrive already NATed and go driver-to-driver; Wi-Fi→WAN NAT runs in the PPE. Maybe 1.3-2x less CPU per Wi-Fi packet than the software flowtable [I] | 1-2 weeks | medium-high (two drivers, out-of-tree hooks) | Wi-Fi client iperf3 to WAN/LAN at the radios' real rates, with per-CPU load |
 | 8 | **QDMA hardware QoS** ported from mainline `airoha_eth`: ETS (SP/WRR per channel), HTB leaf rates on the channel trTCMs, matchall police on RX. Then a "HW SQM-lite" profile: voice/EF in a strict queue, bulk shaped just under the GPON rate, short queue thresholds. | shaping and priority at line rate that coexist with HW NAT; CPU cake caps the line at roughly what one VPE can do [I] | 3-5 d | medium (QDMA is the only network path; off by default) | `tc -s qdisc` counters; latency under load (flent `rrul`, or ping during an upload); CPU |
-| 9 | **Kernel profiling in a debug image**: `CONFIG_PERF_EVENTS=y` + `perf`. The 1004K has the counters and their interrupt. **Done (build-only), §9**: `configs/debug.diffconfig` + kernel patch 130. | indirect but large: real call graphs for every later change, instead of the hrtimer sampler `hw-accel.md` §4.4 had to write | 0.5 d | low (debug image only) | `perf top` during the §8.3 hairpin |
+| 9 | **Kernel profiling in a debug image**: `CONFIG_PERF_EVENTS=y` + `perf`. The 1004K has the counters and their interrupt (measured: 2 per VPE, per-TC; overflow sets the VPE's GIC PERFCTR pending). **Done (build-only), §9**: `configs/debug.diffconfig` + kernel patches 130 and 131 (131: the GIC never unmasked PERFCTR on a single cluster). Counter → GIC PERFCTR wiring measured on the box. Interrupt delivery is untested. | indirect but large: real call graphs for every later change, instead of the hrtimer sampler `hw-accel.md` §4.4 had to write | 0.5 d | low (debug image only) | `perf top` during the §8.3 hairpin |
 | 10 | **Wi-Fi CPU steering**: pin the mt76 NAPI threads (`napi/phy0-*`, `napi/phy1-*`) to the other core (CPU2/3) in the board packet-steering hook, agreed with the econet_eth RPS work so they do not fight over CPU0. Stock did the same with `sw_rps_for_wifi.ko`. | Wi-Fi throughput while Ethernet RX already loads CPU0; mostly visible once #1 is on | 0.5 d | low | Wi-Fi iperf3 with a parallel wired load; per-CPU `/proc/stat` |
 
 Not ranked; revisit later:
@@ -356,8 +356,9 @@ stock's Ookla test was Ookla's userspace binary. Details and measurements: `spee
 
 ## 9. Profiling debug image (plan #9): what was done
 
-Status: **built and link-checked off the box; not booted.** It needs a debug image, which a later step
-builds. Nothing on the box was changed.
+Status: **built and link-checked off the box. The counter → GIC wiring was measured on the box with a
+probe module. A perf kernel was never booted, and interrupt delivery to a handler is untested.** It needs a
+debug image, which a later step builds.
 
 **Config.** `configs/debug.diffconfig` layers onto `g2425g-test.diffconfig` (build line in the README):
 `KERNEL_PERF_EVENTS` (then `HW_PERF_EVENTS` defaults to y), `KERNEL_PROFILING` (sets `CONFIG_PROFILING`;
@@ -369,51 +370,120 @@ sysupgrade image is 15.4 MB and the UBI slot is 27 MiB, so `=y` fits. The debug 
 different vermagic, so kmods from a normal build do not load on it, and the other way round.
 
 **Counters: kernel support.** `arch/mips/kernel/perf_event_mipsxx.c` (6.18.66) has `CPU_1004K` as
-`mips/1004K`, with the 24K/34K event and cache maps plus the 1004K raw-event ranges. `CONFIG_MIPS_PERF_SHARED_TC_COUNTERS=y`
-(from MT SMP) splits each core's counters between its two VPEs unless Config7.PCT says they are per-TC.
-The boot line to look for on the debug image is `Performance counters: mips/1004K PMU enabled, N 32-bit
-counters available to each CPU, irq M`.
+`mips/1004K`, with the 24K/34K event and cache maps plus the 1004K raw-event ranges.
+`CONFIG_MIPS_PERF_SHARED_TC_COUNTERS=y` (from MT SMP) would split each core's counters between its two
+VPEs, but `cpu-probe.c` skips the split when Config7 bit 19 (`MTI_CONF7_PTC`, per-TC counters) is set.
+**Measured on the box: Config7 = 0x80090500 (PTC set) on all four VPEs, with Config1.PC = 1 and two counters
+in the PerfCtl M chain.** So each CPU gets its own 2 counters, and the debug image should print
+`Performance counters: mips/1004K PMU enabled, 2 32-bit counters available to each CPU, irq N`.
 
-**Counters: overflow interrupt.** It is not wired without a patch. The box's cpuinfo shows `veic`, and the
-GIC driver therefore runs in EIC mode (`/proc/interrupts` has only `MIPS GIC` lines). The econet platform
-code has no `get_c0_perfcount_int()`, so `init_hw_perf_events()` would fall back to
-`MIPS_CPU_IRQ_BASE + IntCtl.IPPCI`. In EIC mode the overflow interrupt is a GIC *local* interrupt (PERFCTR),
-so that CPU line never fires. Counting would still work, but sampling would get no overflow interrupts
-and counts longer than one 2^31 wrap would be lost. A DT change cannot fix it: GIC local interrupts are
-not described in DT, and the MIPS PMU has no DT node. The fix is kernel patch
-`130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch` (openwrt commit "econet: route
-the 1004K perf counter interrupt through the GIC"). It is the same hook MT7621 (`arch/mips/ralink/irq-gic.c`)
-and the generic platform use: `gic_get_c0_perfcount_int()` when a GIC is present (it maps GIC local PERFCTR
-as a per-CPU interrupt on all VPEs), else the old IPPCI line. EN751221 has no GIC, so it is unchanged.
+**Counters: overflow interrupt — two patches are needed.**
+
+1. *Which IRQ perf asks for* (patch `130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch`).
+   The box's cpuinfo shows `veic`, and the GIC runs in EIC mode. The econet platform code had no
+   `get_c0_perfcount_int()`, so `init_hw_perf_events()` would fall back to `MIPS_CPU_IRQ_BASE + IntCtl.IPPCI`,
+   a CPU line that never fires in EIC mode. Patch 130 adds the hook MT7621 and the generic platform use:
+   `gic_get_c0_perfcount_int()` when a GIC is present, else the IPPCI line. All it does is create the
+   irq-domain mapping for GIC local PERFCTR. A DT change could not do this: GIC local interrupts are not
+   in DT, and the MIPS PMU has no DT node.
+2. *Programming the GIC for it* (patch `131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch`,
+   added after review). An earlier version of this section said patch 130 "maps GIC local PERFCTR as a
+   per-CPU interrupt on all VPEs". **That was wrong.** Since v6.13 (commit d1cb1437b785, still in mainline
+   master), `irq-mips-gic.c` behaves like this on single-cluster systems:
+   - `gic_mask_local_irq_all_vpes()` and `gic_unmask_local_irq_all_vpes()` return early, and
+     `gic_irq_domain_map()` writes no per-VPE map register.
+   - perf calls `request_irq()` on the first event, after all CPUs are up. So `cd->mask` stays false, and
+     the PERFCTR mask/map registers are never written. `gic_cpu_startup()` only re-unmasks lines whose
+     `cd->mask` is set, and CPU0's map was written at GIC init, before the mapping existed.
+   - The result would have been: the PMU registers an irq, `request_irq` succeeds, and no overflow
+     interrupt ever arrives.
+   - The early return also avoids `for_each_online_cpu_gic()`. Its CM "other" redirect does not steer the
+     GIC VP-other window on CM < 3, so it cannot simply be dropped.
+
+   Patch 131 restores the v6.12 code for single-cluster systems: `write_gic_vl_other(mips_cm_vp_id(cpu))`,
+   then the VO map, smask or rmask register, for each online CPU, under `gic_lock`. Multi-cluster systems
+   keep the iterator. On MIPS R2, `cpu_cluster()` is the constant 0, so the EN7528 build compiles only the
+   VL_OTHER path. Without `CONFIG_PERF_EVENTS` the econet kernel maps no all-VPE local interrupt (no
+   `CEVT_R4K`, no EJTAG FDC), so patch 131 changes nothing in normal images.
+
+**Measured on the box (running non-perf kernel, `tools/test/pmu-probe`, module loaded once, 2026-12-01; it
+returns `-ECANCELED`, so it never stays loaded).** On each CPU in turn, with interrupts off, it loads counter 0
+with 0x7fffff00, counts cycles for this VPE with IE set, lets it overflow, then clears it. GIC registers are
+only read, apart from GIC_VL_OTHER, which it saves and puts back. The PERFCTR line stays masked throughout.
+
+| | cpu0 (core0 vpe0) | cpu1 (core0 vpe1) | cpu2 (core1 vpe0) | cpu3 (core1 vpe1) |
+|---|---|---|---|---|
+| GIC VL ctl / VL mask / PERFCTR map | 0x1f / 0 / 0 | same | same | same |
+| Cause.PCI on overflow, then after clearing | 1, then 0 | 1, then 0 | 1, then 0 | 1, then 0 |
+| GIC pend bit 3 (PERFCTR) on overflow, then after clearing | set, then clear | set, then clear | set, then clear | set, then clear |
+| VO pend of the four VPEs during overflow | 0xc/0x4/0x4/0x4 | 0x4/0xc/0x4/0x4 | 0x4/0x4/0xc/0x4 | 0x4/0x4/0x4/0xc |
+
+What this shows:
+- A counter overflow reaches the GIC as the local PERFCTR interrupt of the VPE that owns the counter, and
+  of no other VPE. The pending bit follows the counter's level.
+- The VP numbering is core × 2 + vpe, which matches `mips_cm_vp_id()`. Bit 2 (CP0 timer) is always
+  pending and masked; it is unused here.
+- VL ctl 0x1f means EIC mode with every local interrupt routable. VL mask 0 means no local interrupt is
+  unmasked on any VPE, which is what the analysis above predicts for this kernel.
+
+**Not measured:** delivery of the interrupt to a handler. The probe has a second mode, `irq_test=1`. It maps
+PERFCTR through the real GIC domain, requests it with perf's flags, programs map/smask through
+VL_OTHER/VO exactly as patch 131 does, overflows a counter on each CPU in turn, and waits up to 100 ms
+for the handler. A controller on another CPU masks the line again afterwards. **It was built but never
+ran.** Before it could be loaded, the box rebooted (about 15:00 UTC) and later stopped answering SSH and
+HTTP while still answering ping (from about 15:25 UTC). Possibly that reboot came from this item's own
+auto-revert guard. It was armed for 300 s after the passive probe, the reboot came at about that moment,
+and the guard was stopped with `kill` while the ok file was then deleted. If the kill failed, the guard
+rebooted the box; this was not confirmed. The second outage happened while this item had nothing loaded.
+Lesson for the guard pattern: leave `/tmp/<item>-ok` in place until the guard's deadline has passed.
 
 **Call graphs.** MIPS has no `CONFIG_FRAME_POINTER` (not an `ARCH_WANT_FRAME_POINTERS` arch). Kernel
 call graphs (`perf record -g`) use `perf_callchain_kernel()`, which unwinds by prologue analysis
 through kallsyms. That is why KALLSYMS stays on. There are no user-space call graphs: perf is built
 `NO_LIBUNWIND=1`, perf's libdw DWARF unwinder does not support MIPS, and the userland is sstripped and
-MIPS16. User samples resolve to `.dynsym` names at best. The hrtimer `cpu-clock` software event works
-even if the PMU interrupt does not, so it is a fallback for sampling.
+MIPS16. User samples resolve to `.dynsym` names at best.
 
-**Verification done:**
-- The patch applies to the prepared 6.18.66 tree (`patch --dry-run`). Patched `init.c` compiles with the
-  kernel's own flags (`-Werror`).
-- Full `vmlinux` build of a copy of the prepared kernel tree, with the build's `.config` plus
-  `PERF_EVENTS=y`, `PROFILING=y`, then `olddefconfig` (which added `HW_PERF_EVENTS=y`): it built and linked.
-  `init_hw_perf_events` calls the econet `get_c0_perfcount_int` (`jal` in the disassembly), and that
-  tail-calls `gic_get_c0_perfcount_int`.
+**Verification done (off the box, 2026-12-01):**
+- Patches 130 and 131 apply to the prepared 6.18.66 tree (the GIC file there is identical to mainline
+  master). A copy of the tree had the build's `.config` plus `PERF_EVENTS=y`, `PROFILING=y`, then
+  `olddefconfig`, which added `HW_PERF_EVENTS=y`. In that copy:
+  - `irq-mips-gic.o` and `econet/init.o` compile at W=1 with no warnings, and `kernel-doc` is clean.
+  - The full `vmlinux` built and linked (rc 0).
+- Disassembly of that vmlinux:
+  - `init_hw_perf_events` calls the econet `get_c0_perfcount_int`, which tail-calls
+    `gic_get_c0_perfcount_int`.
+  - `gic_{mask,unmask}_local_irq_all_vpes` tail-call the new `gic_write_local_all_vpes`. For each online
+    CPU, it computes core × (PVPE+1) + vpe, writes GIC + 0x8080 (VL_OTHER), then the VO map (0xc0xx),
+    rmask (0xc00c) or smask (0xc010).
+- EN751221, built from the same copy after `mrproper`: generic + `en751221/config-6.18`, plus
+  `PERF_EVENTS=y`, `PROFILING=y`.
+  - There is no `MIPS_GIC`. `init.o` compiles at W=1, and `vmlinux` links (rc 0).
+  - Its `get_c0_perfcount_int` returns the IPPCI line or -1, with no reference to
+    `gic_get_c0_perfcount_int`.
 - The `perf` package and its dependencies built (perf 6.18.66-r8). The shared `.config` was changed only
   for that build, under the build lock, and restored byte for byte.
-- On the box, the running (non-debug) kernel, perf run from `/tmp` with its libraries, then removed:
-  `perf version 6.18.66` runs. `perf stat -e cycles,instructions` gives "No supported events found ...
-  sys_perf_event_open() ... Function not implemented". `perf record` gets ENOSYS. `task-clock` is not even
-  listed. There is no `/proc/sys/kernel/perf_event_paranoid` or `/sys/bus/event_source`. This is the
-  expected answer from a kernel without PERF_EVENTS.
+- On the box, running the non-perf kernel: perf was run from `/tmp` and then removed. `perf version 6.18.66`
+  runs, and `perf stat`/`perf record` get ENOSYS, as expected without PERF_EVENTS.
 
-**Not tested (needs the debug image):** that the PMU probes as `mips/1004K` with an irq; that overflow
-interrupts arrive on all four VPEs (`mips_perf_pmu` counts in `/proc/interrupts` during `perf record`);
-sampling accuracy with the shared-TC counter split; kernel call-graph quality; `perf top` during the
-§8.3 hairpin of `hw-accel.md` (the plan's measurement). First commands on the debug image:
-`dmesg | grep -i 'performance counters'`, `perf stat -a -e cycles,instructions sleep 5`,
-`grep perf /proc/interrupts`, `perf record -a -g -- sleep 10`, `perf report --stdio | head -50`.
+**Not tested (needs the debug image):**
+- that the PMU probes as `mips/1004K` with 2 counters and an irq;
+- that overflow interrupts are delivered on all four VPEs with patches 130 + 131;
+- sampling accuracy;
+- kernel call-graph quality;
+- `perf top` during the §8.3 hairpin of `hw-accel.md` (the plan's measurement).
+
+First commands on the debug image:
+1. `dmesg | grep -i 'performance counters'`
+2. `perf stat -a -e cycles,instructions sleep 5`
+3. **The gate:** run `perf record -a -e cycles -- sleep 5`, then `grep mips_perf_pmu /proc/interrupts`. It
+   must show a non-zero count on all four CPUs.
+4. `perf record -a -g -- sleep 10`
+5. `perf report --stdio | head -50`
+
+If the gate fails, `-e cycles` sampling gets no samples, and 32-bit counts wrap every 2^31 events
+(about 2.4 s of cycles at 900 MHz). Until it passes, use `-e cpu-clock` (the hrtimer software event)
+as the sampler: `perf record -a -g -e cpu-clock -F 999 -- sleep 10`. `perf stat` of short runs is
+still fine.
 
 ## 10. MIPS16 off for hot userspace (plan #4): what was done
 

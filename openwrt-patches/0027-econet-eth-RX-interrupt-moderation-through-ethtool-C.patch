@@ -1,0 +1,261 @@
+From 1d905f3b9d26af0ad9711c0df5ce68430b5aa69e Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 21:20:52 +0530
+Subject: [PATCH 27/29] econet-eth: RX interrupt moderation through ethtool -C
+
+The QDMA raised one RX interrupt per received frame: rx_int_delay was
+written 0 at init and nothing else touched it. Below the rate where the
+NAPI poll keeps running, every small packet costs an interrupt and a
+softirq round on the interrupt CPU.
+
+The QDMA RX delay-interrupt register (QDMA+0x5c on EN7528; int_status is
+at +0x50, int_enable +0x54, tx_int_delay +0x58) has the RX half of the
+MediaTek frame engine's DELAY_INT layout: bit 15 enable, bits 14:8 the
+number of frames, bits 7:0 the timeout in 20 us ticks. Probed on the
+Nokia G-2425G at 10 kpps of 64-byte frames: 0x8f10 (15 frames or 320 us)
+cut the RX interrupts from one per frame to one per ~4 frames and added
+~300 us to an idle ping; 0x8404 (4 frames or 80 us) changed nothing at a
+100 us frame spacing, as expected; without bit 15 nothing changes.
+
+Expose it as ethtool -C rx-usecs / rx-frames (0 / 1 turns it off). The
+setting is per QDMA, so ports sharing one share it. A zero in one field
+with the other set uses that field's maximum, so the remaining one still
+bounds the delay. rx_coal_usecs / rx_coal_frames set the value applied at
+init; the default is 100 us / 64 frames.
+
+Measured on the G-2425G with a CPU-path NAT hairpin, 4 UDP flows of
+64-byte frames, RPS on CPUs 1-3, the setting changed between runs on
+one boot:
+
+  setting      40 kpps delivered  econet IRQs/s  idle ping
+  off          94.0% / 92.6%      31.6k / 32.5k  0.47 / 0.33 ms
+  20 us / 16   91.8% / 93.4%      31.1k / 30.6k  0.38 / 0.29 ms
+  100 us / 64  100.0% / 100.0%    27.8k / 27.7k  0.43 / 0.39 ms
+
+At 60 kpps 100 us / 64 cut the interrupts from 27k to 20k a second.
+On another boot, with the flows hashed away from the interrupt CPU's
+core, CPU0 went from 76% at 20 us / 16 (no different from off above)
+to 65% at 100 us / 64, at 40 kpps. The interrupt counts include the
+TX-done interrupts, which are not moderated.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../108-qdma-rx-interrupt-moderation.patch    | 206 ++++++++++++++++++
+ 1 file changed, 206 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch
+
+diff --git a/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch b/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch
+new file mode 100644
+index 0000000000..49bf261b49
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch
+@@ -0,0 +1,206 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: RX interrupt moderation through ethtool -C
++
++The QDMA raised one RX interrupt per received frame: rx_int_delay was
++written 0 at init and nothing else touched it. Below the rate where the
++NAPI poll keeps running, every small packet costs an interrupt and a
++softirq round on the interrupt CPU.
++
++The QDMA RX delay-interrupt register (QDMA+0x5c on EN7528; int_status is
++at +0x50, int_enable +0x54, tx_int_delay +0x58) has the RX half of the
++MediaTek frame engine's DELAY_INT layout: bit 15 enable, bits 14:8 the
++number of frames, bits 7:0 the timeout in 20 us ticks. Probed on the
++Nokia G-2425G at 10 kpps of 64-byte frames: 0x8f10 (15 frames or 320 us)
++cut the RX interrupts from one per frame to one per ~4 frames and added
++~300 us to an idle ping; 0x8404 (4 frames or 80 us) changed nothing at a
++100 us frame spacing, as expected; without bit 15 nothing changes.
++
++Expose it as ethtool -C rx-usecs / rx-frames (0 / 1 turns it off). The
++setting is per QDMA, so ports sharing one share it. A zero in one field
++with the other set uses that field's maximum, so the remaining one still
++bounds the delay. rx_coal_usecs / rx_coal_frames set the value applied at
++init; the default is 100 us / 64 frames.
++
++Measured on the G-2425G with a CPU-path NAT hairpin, 4 UDP flows of
++64-byte frames, RPS on CPUs 1-3, the setting changed between runs on
++one boot:
++
++  setting      40 kpps delivered  econet IRQs/s  idle ping
++  off          94.0% / 92.6%      31.6k / 32.5k  0.47 / 0.33 ms
++  20 us / 16   91.8% / 93.4%      31.1k / 30.6k  0.38 / 0.29 ms
++  100 us / 64  100.0% / 100.0%    27.8k / 27.7k  0.43 / 0.39 ms
++
++At 60 kpps 100 us / 64 cut the interrupts from 27k to 20k a second.
++On another boot, with the flows hashed away from the interrupt CPU's
++core, CPU0 went from 76% at 20 us / 16 (no different from off above)
++to 65% at 100 us / 64, at 40 kpps. The interrupt counts include the
++TX-done interrupts, which are not moderated.
++
++---
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -199,6 +199,8 @@ struct en75_qdma *en75_qdma_new(struct en75_eth *eth,
++ int en75_qdma_use(struct en75_qdma *qdma);
++ int en75_qdma_unuse(struct en75_qdma *qdma);
++ int en75_qdma_destroy(struct en75_qdma *qdma);
+++void en75_qdma_get_rx_coalesce(struct en75_qdma *qdma, u32 *usecs, u32 *frames);
+++int en75_qdma_set_rx_coalesce(struct en75_qdma *qdma, u32 usecs, u32 frames);
++ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
++ 		   union desc_msg *msg, int qid, struct netdev_queue *txq);
++ 
++--- a/econet_port.c
+++++ b/econet_port.c
++@@ -556,8 +556,41 @@ static const struct net_device_ops en75_netdev_ops = {
++ 	.ndo_set_mac_address	= en75_dev_set_macaddr,
++ };
++ 
+++/* The RX delay interrupt is per QDMA, so ports sharing one share it too */
+++static int en75_ethtool_get_coalesce(struct net_device *dev,
+++				     struct ethtool_coalesce *ec,
+++				     struct kernel_ethtool_coalesce *kec,
+++				     struct netlink_ext_ack *extack)
+++{
+++	struct en75_gdm_port *port = netdev_priv(dev);
+++
+++	en75_qdma_get_rx_coalesce(port->qdma, &ec->rx_coalesce_usecs,
+++				  &ec->rx_max_coalesced_frames);
+++	return 0;
+++}
+++
+++static int en75_ethtool_set_coalesce(struct net_device *dev,
+++				     struct ethtool_coalesce *ec,
+++				     struct kernel_ethtool_coalesce *kec,
+++				     struct netlink_ext_ack *extack)
+++{
+++	struct en75_gdm_port *port = netdev_priv(dev);
+++	int err;
+++
+++	err = en75_qdma_set_rx_coalesce(port->qdma, ec->rx_coalesce_usecs,
+++					ec->rx_max_coalesced_frames);
+++	if (err == -ERANGE)
+++		NL_SET_ERR_MSG(extack,
+++			       "rx-usecs is at most 5100, rx-frames at most 127");
+++	return err;
+++}
+++
++ static const struct ethtool_ops en75_ethtool_ops = {
+++	.supported_coalesce_params = ETHTOOL_COALESCE_RX_USECS |
+++				     ETHTOOL_COALESCE_RX_MAX_FRAMES,
++ 	.get_drvinfo		= en75_ethtool_get_drvinfo,
+++	.get_coalesce		= en75_ethtool_get_coalesce,
+++	.set_coalesce		= en75_ethtool_set_coalesce,
++ 	.get_eth_mac_stats      = en75_ethtool_get_mac_stats,
++ 	.get_rmon_stats		= en75_ethtool_get_rmon_stats,
++ };
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -77,6 +77,47 @@ static int rx_desc_dump;
++ module_param(rx_desc_dump, int, 0644);
++ MODULE_PARM_DESC(rx_desc_dump, "Log the RX descriptor message words of the next N frames (diagnostic)");
++ 
+++/*
+++ * RX interrupt moderation. The QDMA RX delay interrupt register holds the
+++ * same fields as the MediaTek frame engine's PDMA/QDMA DELAY_INT RX half:
+++ * an enable bit, the number of received frames after which the interrupt
+++ * fires, and a timeout in 20 us ticks after the first unserviced frame.
+++ * Measured on EN7528: 0x8f10 (15 frames / 320 us) cut the RX interrupt
+++ * rate at 10 kpps from one per frame to one per ~4 frames.
+++ */
+++#define QDMA_RX_DELAY_EN		BIT(15)
+++#define QDMA_RX_DELAY_PINT		GENMASK(14, 8)
+++#define QDMA_RX_DELAY_PTIME		GENMASK(7, 0)
+++#define QDMA_RX_DELAY_TICK_US		20
+++
+++static uint rx_coal_usecs = 100;
+++module_param(rx_coal_usecs, uint, 0444);
+++MODULE_PARM_DESC(rx_coal_usecs, "Initial RX interrupt delay in us, 20 us steps (ethtool -C rx-usecs; 0 = off)");
+++
+++static uint rx_coal_frames = 64;
+++module_param(rx_coal_frames, uint, 0444);
+++MODULE_PARM_DESC(rx_coal_frames, "Initial RX interrupt frame threshold (ethtool -C rx-frames)");
+++
+++static u32 en75_qdma_rx_delay_reg(u32 usecs, u32 frames)
+++{
+++	u32 ticks, pint;
+++
+++	if (!usecs && frames <= 1)
+++		return 0;
+++
+++	/* A zero in either field would leave the other one unbounded */
+++	ticks = usecs ? DIV_ROUND_UP(usecs, QDMA_RX_DELAY_TICK_US) :
+++			FIELD_MAX(QDMA_RX_DELAY_PTIME);
+++	pint = frames ? frames : FIELD_MAX(QDMA_RX_DELAY_PINT);
+++
+++	return QDMA_RX_DELAY_EN |
+++	       FIELD_PREP(QDMA_RX_DELAY_PINT,
+++			  min_t(u32, pint, FIELD_MAX(QDMA_RX_DELAY_PINT))) |
+++	       FIELD_PREP(QDMA_RX_DELAY_PTIME,
+++			  min_t(u32, ticks, FIELD_MAX(QDMA_RX_DELAY_PTIME)));
+++}
+++
+++
++ static unsigned long rx_csum_hw;
++ module_param(rx_csum_hw, ulong, 0444);
++ MODULE_PARM_DESC(rx_csum_hw, "RX frames marked checksum-verified (diagnostic)");
++@@ -191,6 +232,9 @@ struct en75_qdma {
++ 	struct net_device 		*napi_dev;
++ 	struct en75_qdma_cfg 		cfg;
++ 	const struct en75_soc_data	*soc;
+++
+++	/* RX delay interrupt (coalescing) setting, under @lock */
+++	u32				rx_int_delay;
++ };
++ 
++ static void en75_fill_rx_queue(struct en75_q_rx *q, u32 end_i)
++@@ -1100,7 +1144,7 @@ static int en75_init_final(struct en75_qdma *qdma)
++ 	set_qregs_qcfg_burst_size(&qcfg, QREGS_QCFG_BURST_SIZE_128_BYTES);
++ 	en75_wreg(qcfg, &qdma->regs->qdma_cfg);
++ 
++-	en75_wreg(0U, &qdma->regs->rx_int_delay);
+++	en75_wreg(qdma->rx_int_delay, &qdma->regs->rx_int_delay);
++ 
++ 	struct qregs_tx_congest_cfg cngst_cfg = {0};
++ 	set_qregs_tx_congest_cfg_tail_drop_en(&cngst_cfg, true);
++@@ -1213,6 +1257,34 @@ int en75_qdma_destroy(struct en75_qdma *qdma)
++ 	return en75_qdma_destroy_locked(qdma);
++ }
++ 
+++void en75_qdma_get_rx_coalesce(struct en75_qdma *qdma, u32 *usecs, u32 *frames)
+++{
+++	u32 val;
+++
+++	scoped_guard(mutex, &qdma->lock)
+++		val = qdma->rx_int_delay;
+++
+++	if (!(val & QDMA_RX_DELAY_EN)) {
+++		*usecs = 0;
+++		*frames = 1;
+++		return;
+++	}
+++	*usecs = FIELD_GET(QDMA_RX_DELAY_PTIME, val) * QDMA_RX_DELAY_TICK_US;
+++	*frames = FIELD_GET(QDMA_RX_DELAY_PINT, val);
+++}
+++
+++int en75_qdma_set_rx_coalesce(struct en75_qdma *qdma, u32 usecs, u32 frames)
+++{
+++	if (usecs > FIELD_MAX(QDMA_RX_DELAY_PTIME) * QDMA_RX_DELAY_TICK_US ||
+++	    frames > FIELD_MAX(QDMA_RX_DELAY_PINT))
+++		return -ERANGE;
+++
+++	guard(mutex)(&qdma->lock);
+++	qdma->rx_int_delay = en75_qdma_rx_delay_reg(usecs, frames);
+++	en75_wreg(qdma->rx_int_delay, &qdma->regs->rx_int_delay);
+++	return 0;
+++}
+++
++ int en75_qdma_use(struct en75_qdma *qdma)
++ {
++ 	struct qregs_qcfg qcfg;
++@@ -1314,6 +1386,7 @@ struct en75_qdma *en75_qdma_new(struct en75_eth *eth,
++ 	memcpy(&qdma->cfg, cfg, sizeof(*cfg));
++ 	qdma->soc = cfg->soc;
++ 	qdma->eth = eth;
+++	qdma->rx_int_delay = en75_qdma_rx_delay_reg(rx_coal_usecs, rx_coal_frames);
++ 
++ 	qdma->napi_dev = alloc_netdev_dummy(0);
++ 	if (!qdma->napi_dev)
+-- 
+2.56.1
+

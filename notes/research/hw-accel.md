@@ -269,6 +269,7 @@ authenc).
   `36ad1d6a00df3b2cdca54f3b1f07895026b10791`, based exactly on econet_eth `3ba0abe` (the commit OpenWrt
   builds) and on PR #13 (`a31f0c4451e5643bbc35ffb2e7dc05053eb6d755`). Authors Emre Yavuzalp and Sergey.
   Every new file is `SPDX-License-Identifier: GPL-2.0-only`, the same as econet_eth. Modelled on mainline
+Leave the ok file in place until the guard's reboot deadline has passed, even after `kill`ing the guard. On 2026-12-01 the box rebooted almost exactly 300 s after a guard (`chip-docs.md` §9) had been killed and its ok file deleted at the end of the session. Whether that guard caused it was not confirmed.
   `mtk_ppe.c` / `mtk_ppe_offload.c`.
 - Rebased onto patches 100 + 101 (no rejects). The merged RX path was then fixed by hand.
 
