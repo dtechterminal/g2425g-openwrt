@@ -9,11 +9,11 @@ Evidence tags as elsewhere: **[V]** verified on this box or in code/binaries, **
 
 | Block | On EN7528? | Evidence | Driver status | Gain on this box | Effort | Risk |
 |---|---|---|---|---|---|---|
-| PPE / FoE HW NAT (FE 0x1fb50c00) | yes | stock `hw_nat.ko`/`fe_core.ko`; SDK `foe_fdb_7528.h`; FE map in econet_eth | **ported**: econet-eth patch 102 (from community PR #18), off unless `en75_ppe=1` [V, §8] | large: a NATed UDP flow at 85k pps for 1% CPU, where the CPU path tops out at ~60k pps for 86% of a CPU | done (≈2.9k LOC) | medium: driver on the only network path; off by default |
+| PPE / FoE HW NAT (FE 0x1fb50c00) | yes | stock `hw_nat.ko`/`fe_core.ko`; SDK `foe_fdb_7528.h`; FE map in econet_eth | **ported**: econet-eth patch 102 (from community PR #18), off unless `en75_ppe=1` [V, §8]; per-flow counters (patch 105) [V, §10]; GDM2/WAN egress (patch 107, entry encoding checked, **not tested with traffic**, §13) | large: a NATed UDP flow at 85k pps for 1% CPU, where the CPU path tops out at ~60k pps for 86% of a CPU | done (≈2.9k LOC) | medium: driver on the only network path; off by default |
 | QDMA (2 engines, 4 IRQ banks each) | yes | stock `/proc/interrupts` qdma_lan 4 IRQs; airoha_all en7528.dtsi | econet_eth uses 1 IRQ per QDMA | small at 100 Mbit/s; IRQ banks could split RX/TX-done | medium | medium |
 | RX checksum (GDM) | partly | GDM1 FWD_CFG 0x02300000 (TCP/UDP check bits 20-21 on). RX descriptor parser flags are **zero while the PPE is off** [V, §4.3] | econet_eth: was "trust everything"; now flag-checked (patch 101) | none until the PPE runs | — | — |
 | TX checksum / SG / TSO | yes (TX desc ICO/UCO/TCO; TSO v1 per airoha_all) | `qdma_desc.h`; airoha_all `airoha_tso.c`; PR #13 commit cb9d4cf | TX csum **on** with patch 102 (GDM +0x0 bit 0 for DSA), SG/TSO not | small: box TCP TX 94 → 81 cpu%/100Mb [V] | done | low (`ethtool -K eth0 tx off`) |
-| Interrupt coalescing | yes (QDMA `rx_int_delay`/`tx_int_delay`) | econet_eth debugfs `regs` shows both 0 [V] | not exposed (no ethtool -C) | small at 100 Mbit/s | small | low |
+| Interrupt coalescing | yes (QDMA `rx_int_delay` +0x5c, `tx_int_delay` +0x58) | probed with devmem: MTK DELAY_INT RX layout [V, §5.2] | **exposed**: econet-eth patch 108, `ethtool -C eth0 rx-usecs/rx-frames`, default 100 µs / 64 frames | 12-27% fewer interrupts; 93% → 100% delivered at an overloaded 40k pps; +0.1 ms idle latency | done | low |
 | MT7530 switch: bridge/FDB offload | yes | DSA mt7530-mmio | upstream, active (bridged LAN-LAN never touches the CPU) | already used | — | — |
 | Switch VLAN filtering / IGMP snooping | yes | mt7530 DSA | upstream; VLAN handled by the VLAN agent; IGMP snooping = bridge `multicast_snooping` + mt7530 MDB offload | already available | — | — |
 | EIP-93 crypto (0x1fb70000, GIC shared 28) | **yes** | stock `crypto_k.ko` (EIP93v2, base 0xbfb7xxxx); live read: REVISION 0x0301A25D (EIP 93 v3.0p1), OPTION_1 0x000FE007, out of reset [V] | upstream `drivers/crypto/inside-secure/eip93` + econet patches 047, 321-326 (5 driver fixes for non-coherent DMA/CTR/direction); all 36 self-tests pass [V, §7]; DT node on, kmod `=m` | IPsec ESP 5-6x at 1420 B (sha1+aes 44.8 vs 7.5 MB/s), dm-crypt AES-CBC; **not** WireGuard, **not** userspace TLS | done | low (optional package, not on the boot path) |
@@ -111,23 +111,142 @@ only toggles are software ones. Measured (TCP, cpu%/100Mb, RX / TX), all reverte
 All within run-to-run noise (±10%). At 100 Mbit/s frames arrive about one per interrupt, so there is
 nothing to aggregate. Defaults kept.
 
-Receive steering, 64-byte UDP, 4 flows, ~62.5k pps offered, received rate:
+### 5.1 Receive steering (updated 2026-12-01, after patch 103)
 
-| eth0 rx-0 rps_cpus | received pps | loss |
+**Earlier result, now obsolete.** Before patch 103 (threaded NAPI), RPS made things worse: 64-byte UDP,
+4 flows, ~62.5k pps offered gave 62.5k received with RPS off, 60.8k with `1`, 58.6k with `e`, 53.4k
+with `c` and 18.7k with `f`. A board hook therefore forced RPS off on eth0 and lan*.
+
+**Patch 103 changed that.** The NAPI is now a softirq on the CPU that takes the econet_eth interrupt
+(CPU0). All receive work, from the IP stack to forwarding and NAT, then runs on CPU0 unless RPS moves it.
+Measured with the 104-107 module, PPE off:
+
+| Load | RPS off (old board hook) | RPS `e` (CPUs 1-3) |
 |---|---|---|
-| 0 (RPS off) | **62.5k** | **0%** |
-| 1 (what OpenWrt's packet steering chose) | 60.8k | 2.8% |
-| e (CPUs 1-3) | 58.6k | 6.2% |
-| c (core 1) | 53.4k | 14.6% |
-| f (all) | 18.7k | 70% |
+| CPU-path NAT hairpin, 4 UDP flows × 10k pps, 64 B | **13% delivered**, CPU0 100% softirq | **100% delivered**; CPU0 93%, CPU2 100%, CPU3 100% (CPU1 got no flow: 4 flows, 3 CPUs) |
+| same, 4 × 2000 pps, 1400 B | 100%, CPU0 100% softirq | 100%, CPU0 3%, CPU3 98% |
+| box TCP RX, iperf3 -P 4, 94 Mbit/s | 140.5 cpu%/100Mb, CPU0 93% (si 90%) | 149.0 cpu%/100Mb, CPU0 24%, CPU1 1%, CPU2 60%, CPU3 55% |
+| box TCP TX, iperf3 -P 4 -R | 85.2, CPU0 69% | 110.8, no CPU above 38% |
 
-Why the generic script chose CPU0: `packet-steering.uc` maps DT interrupts to hwirqs with ARM GIC
-numbering (SPI + 32); the MIPS GIC numbers shared interrupts at +7, so it never finds the econet_eth IRQ
-CPU and falls back to "least loaded" = CPU0, the IRQ CPU. Fixing the numbering would make it pick
-CPUs 1-3, which measures worse than RPS off. So the board gets a platform hook instead:
-`configs/files/usr/libexec/platform/packet-steering.sh` runs the generic script (Wi-Fi keeps its steering)
-and then sets RPS to 0 on eth0 and lan*. IRQ affinity: left on CPU0 (econet_eth has one IRQ per QDMA;
-irqbalance would only move it around).
+The image driver (patches 100-103) measured the same: RX 140.5 → 149.1 and TX 89.5 → 106.5 cpu%/100Mb,
+with RPS `c` (core 1 only) at 144.8 / 106.5. So RPS costs 6-25% more CPU in total for box-terminated
+TCP. In exchange no CPU saturates, and the CPU-path forwarding ceiling goes up several times. The
+lockup repro of §9 (1400 B offered at 84k pps, CPU path) passed with the new module and RPS `e`: 100.3%
+delivered, PAUSE-limited at 8.5k pps, CPU0 32%, CPU2 62%, no warnings.
+
+**Generic script fixed instead of a board override** (openwrt commit "netifd: find the interrupts of
+devices behind a MIPS GIC"). `packet-steering.uc` looked for the interrupt CPU with ARM GIC
+numbering. The MIPS GIC differs in two ways:
+- its chip name in `/proc/interrupts` is two words ("MIPS GIC");
+- its shared interrupts are numbered after the 7 local ones (hwirq = spec + 7).
+
+So it never found the econet_eth interrupt. It then chose by load alone, which gave CPU0. With the fix,
+its default mode gives eth0 `rps_cpus` = `e`. The lan* DSA ports keep 0, because the script skips
+devices with `lower_*` links. This box has no `/sys/kernel/irq` (no SPARSE_IRQ), so the fix parses
+`/proc/interrupts`.
+
+The board hook no longer forces RPS off; see §5.3 for what it does now. IRQ affinity: the MIPS GIC
+can move the econet_eth interrupt (`smp_affinity_list` writes work). It was left on CPU0, because the
+softirq NAPI has to run somewhere and RPS spreads the rest.
+
+**RX hash (patch 104).** With the PPE on, the RX descriptor's `ppe_entry` is the FoE slot of the
+packet's 5-tuple. That is a free flow hash for RPS. Patch 101 had dropped it, because frames the PPE
+does not look up carry a constant there: 0 with the PPE off, and 1 or 2 for CPU reason 0x1e (bypass:
+ARP, IPv6, broadcast, VLAN).
+
+A descriptor dump showed that each TCP or ICMP flow keeps one `ppe_entry` across CPU reasons 0x0c,
+0x0d, 0x0e and 0x0f. Patch 104 therefore sets `skb->hash` only for reasons 0x0c-0x16 and leaves the
+other frames to the stack's own hash. `rx_ppe_hash` now defaults to on.
+
+With the PPE on and RPS `e`, box TCP RX -P 4 measured 140.6 cpu%/100Mb, spread over CPU0 31%, CPU1
+29%, CPU2 18% and CPU3 55%. The CPU reason counters for that run: 0x0f 163k, 0x0e 3.9k, 0x1e 525.
+
+### 5.2 QDMA RX interrupt moderation (econet-eth patch 108, chip-docs plan #6)
+
+**Register.** QDMA+0x5c (`rx_int_delay`). QDMA0 is at 0x1fb54000. `struct qregs` in `qdma_regs.h` puts
+`int_status` at +0x50, `int_enable` at +0x54 and `tx_int_delay` at +0x58. devmem agreed: it read the
+same `int_status` as debugfs.
+
+**Layout.** It is the RX half of the MediaTek frame engine's DELAY_INT (SDK `mtk_eth_soc.h`
+`MTK_PDMA_DELAY_RX_*`): bit 15 enable, bits 14:8 frames, bits 7:0 timeout in 20 µs ticks.
+
+Probed with devmem at 10 kpps of 64 B to the box. A guard restored 0 after 40 s.
+
+| value | RX IRQs/s | idle ping avg |
+|---|---|---|
+| 0 | 9956 | 0.32 ms |
+| 0x8404 (4 frames / 80 µs; the frames are 100 µs apart) | 9973 | 0.36 ms |
+| 0x8001, 0x8101 | ~9900 | 0.30-0.32 ms |
+| 0x0404 (no enable bit) | 10004 | 0.29 ms |
+| **0x8f10** (15 frames / 320 µs) | **2520** | 0.60 ms |
+
+**Patch 108** exposes it as `ethtool -C eth0 rx-usecs N rx-frames M` (`-c` reads it back):
+- `rx-usecs 0 rx-frames 1` turns it off.
+- A zero in one field with the other set uses that field's maximum: 5100 µs or 127 frames.
+- It is per QDMA. eth0 and a future GDM2 port on the same QDMA share it.
+- Module parameters `rx_coal_usecs` and `rx_coal_frames` set the value written at init.
+- Default: **100 µs / 64 frames**.
+
+**Results.** CPU-path NAT hairpin, 4 UDP flows of 64 B, RPS `e`. Each block below is one boot and one
+module, with the setting changed by ethtool between runs. That matters, because the stack's flow
+hash is seeded per boot, which decides which RPS CPUs the 4 flows land on.
+
+Boot A: the flows landed on CPU2 and CPU3 (the other core).
+
+| setting | 40k pps: delivered, CPU0, econet IRQ/s | 60k pps: delivered, CPU0, IRQ/s | idle ping avg |
+|---|---|---|---|
+| 20 µs / 16 | 100%, 76%, 51.3k | 100%, 92%, 51.8k | 0.30 ms |
+| 40 µs / 32 | 100%, 73%, 43.9k | 100%, 90%, 44.8k | 0.36 ms |
+| 100 µs / 64 | 100%, **65%**, **38.3k** | 100%, 85%, 39.7k | 0.41 ms |
+
+Boot B: the flows landed on CPU1 (CPU0's SMT sibling) and CPU3. Two rounds; the values are round 1 /
+round 2.
+
+| setting | 40k pps: delivered, IRQ/s | 60k pps: delivered, IRQ/s | idle ping avg |
+|---|---|---|---|
+| off | 94.0 / 92.6%, 31.6k / 32.5k | 49.7 / 49.2%, 27.3k / 26.4k | 0.47 / 0.33 ms |
+| 20 µs / 16 | 91.8 / 93.4%, 31.1k / 30.6k | 49.6 / 48.7%, 26.1k / 25.7k | 0.38 / 0.29 ms |
+| 100 µs / 64 | **100.0 / 100.0%**, 27.8k / 27.7k | 51.8 / 51.9%, **19.9k / 19.9k** | 0.43 / 0.39 ms |
+
+The IRQ counts include TX-done interrupts: the box sends the 40-60k pps back out. Those are not
+moderated.
+
+So 20 µs / 16 frames changes nothing measurable. 100 µs / 64 frames does three things:
+- cuts econet_eth interrupts by 12-27%;
+- lifts the overloaded 40k pps case from 93% to 100% delivered;
+- costs about 0.1 ms on an idle ping.
+
+It does not fix the 60k pps case in boot B. There, the limit is CPU1 doing RPS work on the
+interrupt CPU's core (§5.1).
+
+The §9 lockup repro passed with the module at 20 µs / 16 and RPS `e`: 100.6% delivered, no warnings.
+
+### 5.3 Wi-Fi off CPU0 (chip-docs plan #10)
+
+The two radios are MT7603E (`mt7603e`, PCIe INTx, irq 28 on the "dummy" chip) and MT7663
+(`mt7615e`, PCIe MSI, irq 30 on "MTK-PCI-MSI"). Both interrupt chains end in the PCIe controllers'
+chained handlers on GIC shared 23/24. Neither the chained parents nor the INTx/MSI children can be
+moved: there is no `/proc/irq/<n>` for the parents, and the MSI domain is `MSI_FLAG_NO_AFFINITY`. So the
+hard interrupts stay on CPU0 [V, `/proc/interrupts`, `/proc/irq`]. They are small: mt76 only kicks its
+NAPI.
+
+The work runs in the NAPI threads `napi/phy0-0` and `napi/phy1-0` (two each), and those can move.
+
+- **Generic script, with the MIPS GIC fix.** Its load model after the Ethernet pass was CPU0 1.19,
+  CPU1 1.0, CPU2 0.44, CPU3 0.44 (`-n -d -d` on the box). So it would put phy0's threads on CPU2 and
+  phy1's on CPU3, both on core 1, and the Wi-Fi RPS on CPU1. Without the fix, the econet_eth weight
+  was missing and the threads could land anywhere.
+- **Gap.** The generic script only places the threads while a Wi-Fi netdev exists. On this box both
+  radios are disabled in the owner's config, so it does nothing and the threads stay at mask `f`.
+- **Board hook (`configs/files/usr/libexec/platform/packet-steering.sh`).** It runs the generic script,
+  then moves every `napi/phy*` thread that is not already on core 1 to mask `c` (CPUs 2-3). It skips
+  this when `packet_steering` is 0. It does not touch the Wi-Fi config.
+- **Tested on the box** with the image driver, the fixed generic script and the hook from `/tmp`:
+  eth0 `rps_cpus` = `e`, lan*/br-lan 0, all four `napi/phy*` threads at `c`, exit 0. The image's
+  steering was reloaded and the threads were set back to `f` afterwards.
+- **Not measured:** Wi-Fi throughput. There is no Wi-Fi client, and the radios are off by the owner's
+  choice. To measure: an iperf3 to a Wi-Fi client with a parallel wired load, and per-CPU `/proc/stat`.
+  Expect the mt76 NAPI time to show on CPU2/3 instead of CPU0.
 
 ## 6. What was changed (and how to revert)
 
@@ -136,13 +255,21 @@ irqbalance would only move it around).
 | econet-eth patch 101 (alignment, flag-checked RX csum, no PPE hash) | openwrt `package/kernel/econet-eth/patches/101-…`, exported as openwrt-patches/0012 | drop the patch; at runtime `rx_csum_mode=0` / `rx_ppe_hash=1` |
 | econet-eth patch 103 (TX ring-full UAF fix, softirq NAPI; 3 clean repro runs) | openwrt `package/kernel/econet-eth/patches/103-…`, exported as openwrt-patches/0016 | drop the patch. Threaded NAPI back at runtime: load with `napi_threaded=1` (not recommended on PREEMPT_NONE) |
 | econet-eth patch 102 (PPE flowtable offload, TX csum) | openwrt `package/kernel/econet-eth/patches/102-…`, exported as openwrt-patches/0014 | drop the patch; at runtime: PPE is off unless loaded with `en75_ppe=1`; `ethtool -K eth0 tx off` |
-| On the box now | image driver (patches 100-102; 103 is not in an image yet); iperf3, libiperf3, libatomic1 and ethtool installed for the owner test plan; no listener running (start `iperf3 -s` only for a test) | `apk del iperf3 libiperf3 libatomic1 ethtool` |
-| Board RPS hook | `configs/files/usr/libexec/platform/packet-steering.sh`; also copied to the box | delete the file, `/etc/init.d/packet_steering reload` |
+| On the box now (2026-12-01 evening) | the image driver (patches 100-103), RPS from the image's board hook (0); iperf3, libiperf3 and ethtool removed; no test table, no hand-loaded module. Patches 104-108 and the new steering are not in an image yet | — |
+| econet-eth patch 104 (RX hash from the PPE only for lookup CPU reasons; `rx_ppe_hash` default on) | openwrt `package/kernel/econet-eth/patches/104-…` | drop the patch; at runtime `rx_ppe_hash=0` |
+| econet-eth patch 105 (per-flow counters from the PPE accounting groups) | `…/105-…` | drop the patch; at runtime `en75_ppe_acnt=0` |
+| econet-eth patch 106 (GDM2 uses its own register block at FE+0x1400) | `…/106-…` | drop the patch (no runtime change: GDM2 is not enabled on this board) |
+| econet-eth patch 107 (PPE egress through GDM2; debugfs `test_bind` 1/2/0) | `…/107-…` | drop the patch; at runtime nothing binds unless `en75_ppe=1` |
+| econet-eth patch 108 (QDMA RX interrupt moderation, `ethtool -C eth0 rx-usecs N rx-frames M`) | `…/108-…` | drop the patch; at runtime `ethtool -C eth0 rx-usecs 0 rx-frames 1`, or load with `rx_coal_usecs=0` |
+| econet-eth patch 109 (probe always quiesces the PPE: GLO_CFG, FLOW_CFG, cache, table base; remove points the GDM ports back at the CPU before stopping it) | `…/109-…` | drop the patch |
+| netifd packet-steering MIPS GIC fix (eth0 RPS = CPUs 1-3) | openwrt `package/network/config/netifd/files/usr/libexec/network/packet-steering.uc` | revert that commit; at runtime `uci set network.@globals[0].packet_steering=0` |
+| Board steering hook: no longer forces RPS off; keeps the mt76 NAPI threads on core 1 (§5.3) | `configs/files/usr/libexec/platform/packet-steering.sh` | delete the file, `/etc/init.d/packet_steering reload` |
 | iperf3, libiperf3, ethtool | box overlay | `apk del iperf3 libiperf3 ethtool` |
 
 Driver swaps on the box use `/tmp/ethswap.sh`: arm an auto-revert (stock module back after 120 s unless
 `/tmp/hwaccel-ok` exists, reboot at 300 s), rmmod/insmod, rebind `mt7530-mmio` if needed. Each swap is a
 ~15 s LAN outage. DSA holds a device link to econet_eth, so the switch is unbound and rebinds itself.
+Leave the ok file in place until the guard's reboot deadline has passed, even after `kill`ing the guard. On 2026-12-01 the box rebooted almost exactly 300 s after a guard (`chip-docs.md` §9) had been killed and its ok file deleted at the end of the session. Whether that guard caused it was not confirmed.
 
 ## 7. EIP-93 crypto engine
 
@@ -269,7 +396,6 @@ authenc).
   `36ad1d6a00df3b2cdca54f3b1f07895026b10791`, based exactly on econet_eth `3ba0abe` (the commit OpenWrt
   builds) and on PR #13 (`a31f0c4451e5643bbc35ffb2e7dc05053eb6d755`). Authors Emre Yavuzalp and Sergey.
   Every new file is `SPDX-License-Identifier: GPL-2.0-only`, the same as econet_eth. Modelled on mainline
-Leave the ok file in place until the guard's reboot deadline has passed, even after `kill`ing the guard. On 2026-12-01 the box rebooted almost exactly 300 s after a guard (`chip-docs.md` §9) had been killed and its ok file deleted at the end of the session. Whether that guard caused it was not confirmed.
   `mtk_ppe.c` / `mtk_ppe_offload.c`.
 - Rebased onto patches 100 + 101 (no rejects). The merged RX path was then fixed by hand.
 
@@ -290,8 +416,8 @@ scanning, and writes the prepared entry there as BIND.
 |---|---|
 | IPv4 NAPT (SNAT/DNAT/masquerade, TCP+UDP) and IPv4 routing | IPv6 NAT; 6RD / DS-Lite (not wired) |
 | IPv6 5-tuple routing | flows to or from Wi-Fi (PCIe radios, no WED on EN7528) |
-| egress to a DSA port via the MTK special tag | egress to anything other than GDM1: today the GPON/PON path is not an FoE egress, so LAN→GPON NAT stays in software until that is added |
-| up to two VLAN tags pushed; PPPoE session push | per-flow byte/packet counters (FoE v1 has none; conntrack counters stop growing once bound) |
+| egress to a DSA port via the MTK special tag; egress through GDM2 (WAN MAC, patch 107, **untested**, §13) | egress to anything other than GDM1/GDM2. GPON upstream may need the WAN QDMA (PSE port 6) and a GEM/T-CONT channel instead of GDM2 (§13) |
+| up to two VLAN tags pushed; PPPoE session push; per-flow byte/packet counters from the accounting groups (patch 105, §10) | counters for more than 63 bound flows at once (the rest wait their turn, §10) |
 | aging: lastused from the bind timestamp; flows expire from the flowtable and from the PPE | box-terminated traffic (that is plain CPU work) |
 
 **Runtime switches.** The PPE stays off unless the module is loaded with `en75_ppe=1` (default 0). With it
@@ -389,10 +515,45 @@ A real test needs two L3 segments behind the switch, for example WAN on a LAN po
 
 | Item | Effort |
 |---|---|
-| GPON/PON egress as an FoE destination (needs the PON MAC netdev and its PSE port), so LAN→GPON NAT is offloaded | medium-large, after the PON driver works |
-| Per-flow counters via the PPE accounting groups (FE+0x2400 `PPE_ACNT_*`, ib2 accounting group, limited number of groups) | medium |
+| GPON/PON egress: GDM2 egress is in (patch 107, §13); test it once a PON netdev exists, and add the WAN QDMA (PSE port 6) + GEM/T-CONT channel if GPON upstream needs it | medium, after the PON driver works |
+| Per-flow counters | done (patch 105, §10) |
 | Upstream the stats fix to PR #18 | small |
 | Retest the open issue in §8.4 | small |
+
+### 8.7 Should the next image load the PPE (`en75_ppe=1`) by default?
+
+**Recommendation: yes, in the next test image (slot B), with fw4 hardware offload
+(`flow_offloading_hw`) still off by default.** With `en75_ppe=1` and no `flags offload` flowtable, the
+engine runs and learns, but binds nothing. Only the owner's LuCI choice ("Hardware flow offloading")
+makes it forward.
+
+Evidence for:
+- 85k pps NAT at 1% CPU, against a 62k pps cap at 86% of a CPU on the CPU path (§8.4).
+- Aging, expiry and rmmod teardown were clean (§8.4).
+- Per-flow conntrack counters now work: 79,999 of 79,999 packets counted while `[HW_OFFLOAD]` (§10).
+  The old blocker for per-client graphs is gone.
+- With the engine on, RPS gets a real flow hash (patch 104). Box TCP RX measured 140.6 cpu%/100Mb with
+  the PPE on, against 149.0 with it off, both at RPS `e`.
+- The §9 lockup path is fixed (patch 103) and passed its repro again with patches 104-108.
+- No warnings in any run with the PPE on.
+
+Evidence against, or not yet shown:
+- **It speeds up nothing on this box's real internet path yet.** The WAN is GPON, and GDM2/PON egress
+  (patch 107) has not forwarded a packet (§13). Today only LAN↔LAN routing between L3 segments, or a
+  WAN on a LAN port, would bind.
+- `stag_en` changes how GDM1 handles the special tag whenever the PPE is on. It was exercised by every
+  test here, but only on lan1 at 100 Mbit/s with one client.
+- Wi-Fi flows are never offloaded (§8.2); they fall back to the software flowtable.
+- The §8.4 open issue (an HW add never reaching the driver under a 300k pps overload) was not retested.
+- Module swaps between PPE users can leave the engine in a bad state. On 2026-12-01 at about 21:00,
+  after another session swapped a Wi-Fi HW NAT test build of econet_eth back to the image driver, the
+  box answered ICMP but no TCP or UDP until it was power-cycled. TCP and UDP are what the PPE diverts.
+  The image driver never touches the PPE when `en75_ppe=0`. Patch 109 makes every probe start from a
+  disabled engine, and every remove hand the GDM forwarding back to the CPU first. Ship 109 in any
+  image where the PPE can be loaded.
+
+So: load the engine by default in the next slot-B image, so it gets runtime across real traffic. Make
+fw4 hardware offload the default only after the owner test (§8.5) and a GPON egress test (§13).
 
 ## 9. Finding: soft lockup when software forwarding is overloaded (pre-existing, fixed by patch 103)
 
@@ -516,24 +677,49 @@ long-lived bulk flow.
 - Wi-Fi charts;
 - anything while the PPE is off (the default).
 
-**Mitigation: PPE accounting groups.** EN7528 FoE ib2 has a 6-bit `port_ag` account group, and the
-frame engine has byte/packet counters per group at FE+0x2400 (`PPE_ACNT_BCNT/PCNT`, SDK
-`frame_engine.h`). The stock firmware (`fe.c`, `acntGrpGeneralTable`) uses them for per-WAN-interface
-and per-device bandwidth.
+**Implemented: econet-eth patch 105, PPE accounting groups.** The EN7528 frame engine has 64 counter
+groups at FE+0x2400 (`PPE_ACNT_*`, 16 bytes each: byte count low/high, packet count low/high). A bound
+entry adds each frame it forwards to the group in its ib2 `port_ag` field (bits 23:18). The stock
+firmware (`fe.c`, `acntGrpGeneralTable`) uses them for per-interface and per-device bandwidth.
 
-Plan:
-1. Give the busiest bound flows a group each, up to 63 at once, with group 0 meaning "none".
-2. On each `FLOW_CLS_STATS`, read the group's counter delta and report it with `flow_stats_update()`.
-   conntrack, and therefore nlbwmon, then sees the HW traffic.
-3. Flows without a group still undercount.
-4. A cheaper variant: one group per LAN client MAC, exported in debugfs for cortex-clientid to add in.
+Measured on this box (image driver, `en75_ppe=1`, the stock-style group 0x1f) [V]:
+- The registers clear when read: a second read returns 0.
+- The byte count is the egress frame without FCS. ib2 ALEN is clear (post mode). Each 1428-byte IP
+  packet counted 1446 bytes: 14 Ethernet + 4 MTK tag (the flow left through a DSA port).
+- A 4000 pps × 10 s hairpin counted 39,985 packets in group 31, while conntrack stayed at `packets=3`.
+  That was the bug.
 
-Effort: medium (about a day, plus checking on the box that the counter block counts on EN7528).
+How the patch uses them:
+- Each bound flow gets a group of its own, 1-63. Group 0 is the shared "none".
+- On every `FLOW_CLS_STATS` the driver reads the group and reports the delta with
+  `flow_stats_update()`. It subtracts the L2 bytes per frame: Ethernet, VLANs, PPPoE, and the MTK tag
+  on DSA egress. conntrack then gets IP-level bytes, like the software path.
+- If more flows are bound than there are groups, the rest wait in a FIFO and count into group 0, which
+  is never reported. A flow whose group counted nothing since the last query hands it to the oldest
+  waiter and queues up again. Busy flows keep their group; idle ones rotate.
+- Moving a group rewrites only the ib2 word of the live entry, after checking that the slot still
+  holds that flow as BIND.
+- `en75_ppe_acnt=N` (default 63) caps the groups used; 0 turns the counters off.
+- debugfs: `econet_ppe/diag` shows `acnt_groups used/total`, `acnt_waiting` and `acnt_rotate`.
+  `econet_ppe/foe` shows `ag=` for each bound entry.
 
-**Weaker alternatives:**
-- Periodically unbinding flows so that some packets pass the CPU. It still undercounts and costs CPU.
-- Leaving HW offload off when exact per-client accounting matters. The software flowtable already
-  cuts NAT CPU cost about 10× (§8.4).
+fw4 always writes `counter` on its flowtable (`ruleset.uc`), and with `flags offload` when
+`flow_offloading_hw=1`. So `nf_flow_offload_stats` → `nf_ct_acct_add` is live [V, template read].
+
+Results (module with patches 104-107, `en75_ppe=1`, hairpin with a `flags offload; counter` flowtable)
+[V]:
+
+| Test | Result |
+|---|---|
+| one flow, 1400 B, 4000 pps, 20 s | `[HW_OFFLOAD]` throughout; conntrack `packets` grew every few seconds to **79,999 of 79,999 sent**, 1428 bytes per packet (IP level); `ag=1`, `acnt_groups 1/63` |
+| `en75_ppe_acnt=1`, flow A 3000 pps × 10 s, flow B starts 1 s later for 24 s | B waited at the 4 packets seen in software while A held the group. After A stopped, `acnt_rotate` went up and B took the group and counted on (33,291 packets in its last 14 s). A counted at its full 3000 pps while it held the group (28,084 packets by t=10 s). |
+
+nlbwmon zeroes conntrack counters when it reads them, so a live `nf_conntrack` reading jumps back to
+0 every 30 s or so. That is normal. The run above summed across those resets.
+
+**Limits.** With more than 63 busy offloaded flows, the extra flows count nothing until a group frees
+up. For a home router that is rarely reached. The usual case is a few bulk flows plus many short,
+mostly idle ones, and the idle ones give their group up.
 
 ## 11. `csum_partial()` with `maddu` + prefetch (chip-docs plan #5)
 
@@ -774,3 +960,36 @@ these pass on that image. Never ship one without the other. Run them at runtime 
    to snooping on with the box as querier. Turning it off in Cortex keeps it off.
 5. **If either fails:** leave the file staged and fix or drop patch 730. If someone already turned the
    Cortex toggle on, turn it off.
+
+## 13. PPE egress through GDM2 (WAN/PON): econet-eth patches 106-107, **UNTESTED with traffic**
+
+Status 2026-12-01: in the driver behind `en75_ppe=1`. The entry encoding was checked on the box. No
+packet has been forwarded through it, because GDM2 is not enabled on the G-2425G and the PON has no
+fibre. `packages/g2425g-gpon` was not touched.
+
+- **Patch 106.** GDM2 was initialised with GDM1's registers (port0, FE+0x400). So its forwarding
+  config, MAC, length limits, special tag and counters all landed on GDM1. GDM2's own block is at
+  FE+0x1400: forwarding config at FE+0x1500 and counters at FE+0x1600 (SDK `GDMA2_BASE`,
+  `GDMA2_COUNT_BASE`). Nothing changes at runtime on this board until a DT enables GDM2.
+- **Patch 107.** When the PPE is enabled on a GDM port, the driver records which netdev is GDM1 and
+  which is GDM2. `FLOW_CLS_REPLACE` maps the flow's output device to a PSE port (GDM1 = 1, GDM2 = 2) and
+  refuses anything else, as before.
+  - A VLAN or PPPoE session over GDM2 is pushed by the entry, the same as on the LAN side.
+  - No MTK tag is added for GDM2.
+  - On RX, a frame that came in through GDM2 (descriptor `sport`) is not parsed for an MTK tag when
+    its ingress tuple is looked up.
+  - debugfs `diag` counts `repl_gdm2`.
+- **Synthetic test** [V]. `echo 2 > /sys/kernel/debug/econet_ppe/test_bind` commits a static TEST-NET
+  HNAPT entry egressing GDM2 with VLAN 10 and PPPoE session 0x1234. Reading it back from the live table
+  (`echo <slot> > foe_slot; cat foe_slot`) gave:
+  `ib2 dest_port=2 acnt_group=0 meter_group=63 vlan_layer=1 pppoe=1`, `etype=8864 vlan1=10 pppoe=1234`.
+  The CPU-port variant (`echo 1`) read back `dest_port=0 vlan_layer=0 pppoe=0`. `echo 0` clears the
+  test entry; the table was back to `bind=0` before and after.
+- **Open for GPON.** The stock firmware sends GPON upstream through the WAN QDMA (QDMA1, PSE port 6)
+  with a GEM port / T-CONT channel, not out of GDM2 directly. If the PON netdev the GPON work produces
+  sits on QDMA1, the FoE entry needs `dest_port` 6 plus the QDMA channel/queue fields
+  (`en75_ppe_egress_pse_port()` has a comment where that goes). Test once a PON netdev exists:
+  1. `[HW_OFFLOAD]` on a LAN→WAN flow;
+  2. `bind=` in `econet_ppe/foe` with `dport=2` (or 6);
+  3. the WAN side's counters;
+  4. the `acnt` counters growing.

@@ -1,22 +1,40 @@
 #!/bin/sh
 # G-2425G (EN7528) receive steering. /etc/init.d/packet_steering runs this
-# instead of the generic script when it exists.
+# instead of the generic script when it exists; $1 is the packet_steering
+# setting (0 off, 1 on, 2 all CPUs).
 #
-# The generic script steers the wired RX stack work away from the CPU that
-# takes the econet_eth interrupt. Measured on this box (notes/research/hw-accel.md),
-# that only costs: 64-byte UDP, 4 flows, ~62k pps offered:
-#   RPS off           62.5k pps received, 0% loss
-#   RPS on CPU0       60.8k pps, 2.8% loss   (what the generic script chose)
-#   RPS on CPUs 1-3   58.6k pps, 6.2% loss
-#   RPS on all CPUs   18.7k pps, 70% loss
-# On the 1004K the IRQ CPU's sibling VPE shares its pipeline, and GRO on the
-# IRQ CPU batches better than an IPI to another CPU. So run the generic logic
-# (Wi-Fi keeps its steering) and then leave RPS off on eth0 and the DSA ports.
+# The generic script does the Ethernet part: econet_eth takes its interrupt
+# and runs its softirq NAPI on CPU0, and RPS spreads the stack work over
+# CPUs 1-3 (notes/research/hw-accel.md §5).
+#
+# Wi-Fi: the two mt76 radios (MT7603E, MT7663) run RX and TX-done in NAPI
+# threads, napi/phyN-M. Their interrupts (INTx on the MT7603E, MSI on the
+# MT7663) come out of the PCIe controllers' chained handlers, which have no
+# affinity to set, so they stay on CPU0; the threads are what can move. Keep them on core 1 (CPUs 2 and 3),
+# away from CPU0 and its sibling VPE, CPU1, which share core 0's pipeline.
+# The generic script only places them while a Wi-Fi netdev exists, by load,
+# so this also covers radios brought up later and a load estimate that
+# lands on core 0.
 
 /usr/libexec/network/packet-steering.uc "$@"
 
-for q in /sys/class/net/eth0/queues/rx-*/rps_cpus \
-	 /sys/class/net/lan[0-9]*/queues/rx-*/rps_cpus; do
-	[ -w "$q" ] && echo 0 > "$q"
+[ "$1" = 0 ] && exit 0
+[ -e /sys/bus/cpu/devices/cpu3 ] || exit 0
+
+for comm in /proc/[0-9]*/comm; do
+	read -r name < "$comm" 2>/dev/null || continue
+	case "$name" in
+	napi/phy*)
+		pid=${comm#/proc/}
+		pid=${pid%/comm}
+		cpus=$(taskset -p "$pid" 2>/dev/null)
+		cpus=${cpus##*: }
+		# leave a placement on core 1 (mask 4, 8 or c) alone
+		case "$cpus" in
+		4|8|c) ;;
+		*) taskset -p c "$pid" >/dev/null 2>&1 ;;
+		esac
+		;;
+	esac
 done
 exit 0
