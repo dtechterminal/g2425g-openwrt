@@ -27,7 +27,7 @@ its own if OpenWrt keeps failing to boot.
 | SQM, nlbwmon, WireGuard, adblock-fast, UPnP, DDNS | ✅ in the image |
 | LEDs | mapped in the device tree; the Wi-Fi LEDs aren't yet checked by eye |
 | GPON / fibre WAN | ❌ research only, see [notes/research/gpon.md](notes/research/gpon.md) |
-| FXS phone port (PEF32001) | 🧪 packaged, disabled by default, never run, see [notes/research/fxs.md](notes/research/fxs.md) |
+| FXS phone port (PEF32001) | 🧪 driver works on the box (dial tone, ringing, audio both ways checked without a handset); needs **your own** firmware, see [Phone port](#phone-port-fxs) |
 | SIP account from the ISP over TR-069 | 🧪 packaged, **off by default**, tested against a local ACS simulator only, see [notes/research/voice-tr069.md](notes/research/voice-tr069.md) |
 | USB | not tested |
 
@@ -312,6 +312,51 @@ backup/mtd2.bin slotb.bin`, which gives the same bytes as `slotcompose`, and upl
 
 
 
+## Phone port (FXS)
+
+The image has the phone-port drivers (`en75xx-voip`, `g2425g-fxs`) and the device-tree
+nodes, but **not the voice chip's firmware**: the MaxLinear PEF32001 firmware and its
+DC/DC coefficient file belong to the stock firmware and are not redistributed. You copy
+them from your own box once. Nothing loads the phone drivers at boot. Without the files,
+only the `identify` test works, the kernel log says `DXS firmware missing`, and
+Settings → Phone shows "Firmware missing".
+
+**Get the two files.** On a Linux PC on the box's LAN (needs `python3` and an
+`unsquashfs` built with the legacy LZMA compressor), with this repository
+checked out. Stock slot A is still on the box, so read it from OpenWrt:
+
+```
+ssh root@192.168.1.254 'cat /dev/mtd2ro' > slot-a.bin        # stock slot A, ~34 MB, read-only
+fxs/tools/extract-dxs-firmware.sh slot-a.bin dxs-fw            # checks the SHA-256 of both files
+ssh root@192.168.1.254 'mkdir -p /lib/firmware/airoha-voice'
+for f in DXS_FW.bin DXS_BBD_IBB12.bin; do
+  ssh root@192.168.1.254 "cat > /lib/firmware/airoha-voice/$f" < dxs-fw/airoha-voice/$f
+done
+```
+
+If you made the stock backup in [step 2](#2-back-up-everything-first),
+`fxs/tools/extract-dxs-firmware.sh backup/mtd2.bin dxs-fw` works too. The files stay in
+`/lib/firmware/airoha-voice/` across sysupgrades (keep.d).
+
+**Bring the line up.** The voice service `g2425g-voice` owns the line: once the boot is
+marked healthy it loads the phone drivers and starts Asterisk with `chan_en75xx` (it has a
+crash-loop guard). It is off by default:
+
+```
+uci set g2425g-voice.main.enabled=1; uci commit g2425g-voice
+/etc/init.d/g2425g-voice enable; /etc/init.d/g2425g-voice start
+/etc/init.d/g2425g-fxs info           # stage result, firmware, loaded drivers
+```
+
+Asterisk itself is not in the image (flash space), so install it with `apk` from a build of
+this repository (`configs/g2425g-test.diffconfig` builds it as packages). The SIP account
+is set up as described in the next section. The handset test (dial tone, echo, ringing)
+and the bring-up log are in
+[notes/research/fxs.md §9.7](notes/research/fxs.md#97-how-to-test-and-the-owners-handset-test).
+For debugging only, `/etc/init.d/g2425g-fxs load MODE` / `unload` runs single bring-up
+stages, and `fxs/asterisk-test/` has a hand-made LAN-only Asterisk setup
+(`g2425g-fxs-test`), which refuses to run while g2425g-voice is active.
+
 ## Phone line: SIP account and TR-069
 
 The SIP account for the phone port lives in `/etc/config/g2425g-voice`;
@@ -388,4 +433,4 @@ removed) in the "White & Blue" colourway of OpenWrt's
 
 GPL-2.0-only, the same as OpenWrt, unless a file or package says otherwise. Packages that
 ship third-party data or assets carry their own licence files. No vendor firmware or blobs
-are included: the FXS firmware is extracted from your own backup at build time.
+are included: the FXS firmware is copied from your own box's stock firmware ([Phone port](#phone-port-fxs)).

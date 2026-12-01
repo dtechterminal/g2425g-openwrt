@@ -1,0 +1,107 @@
+From 7c4fe6734533e554efaa2b5ea9eac6ac0bbf479f Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 18:03:45 +0530
+Subject: [PATCH 15/15] econet: en7528: describe the EIP-93 crypto engine,
+ disabled
+
+The EN7528 has the Inside Secure EIP-93 at 0x1fb70000 (GIC shared 28,
+rev 3.0p1, PE_OPTION_1 0x000fe007: DES/3DES, ARC4, AES-128/192/256, MD5,
+SHA-1/224/256), the same block as EN7581. Allow CRYPTO_DEV_EIP93 on
+ECONET, let kmod-crypto-hw-eip93 build for econet/en7528, and add the
+node.
+
+The node stays disabled: on the Nokia G-2425G the driver probes and
+registers its algorithms, but the full crypto self-tests catch
+ctr(aes-eip93) returning wrong results on random vectors with unaligned
+buffers, and rfc3686(ctr(aes)) and rfc4309(ccm(aes)) built on it fail
+too. The kmod builds, but nothing binds until that is fixed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/kernel/linux/modules/crypto.mk        |  4 ++--
+ target/linux/econet/dts/en7528.dtsi           | 21 +++++++++++++++++++
+ ...rypto-eip93-enable-for-econet-en7528.patch | 18 ++++++++++++++++
+ 3 files changed, 41 insertions(+), 2 deletions(-)
+ create mode 100644 target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch
+
+diff --git a/package/kernel/linux/modules/crypto.mk b/package/kernel/linux/modules/crypto.mk
+index e50fdfbfd1..c55537f4e2 100644
+--- a/package/kernel/linux/modules/crypto.mk
++++ b/package/kernel/linux/modules/crypto.mk
+@@ -552,7 +552,7 @@ $(eval $(call KernelPackage,crypto-hw-talitos))
+ 
+ define KernelPackage/crypto-hw-eip93
+   TITLE:=MTK EIP93 crypto module
+-  DEPENDS:=@(TARGET_ramips_mt7621||TARGET_airoha) \
++  DEPENDS:=@(TARGET_ramips_mt7621||TARGET_airoha||TARGET_econet_en7528) \
+ 	+kmod-crypto-authenc \
+ 	+kmod-crypto-des \
+ 	+kmod-crypto-md5 \
+@@ -570,7 +570,7 @@ endef
+ 
+ define KernelPackage/crypto-hw-eip93/description
+ Kernel module to enable EIP-93 Crypto engine as found
+-in Mediatek MT7621 and Airoha SoCs.
++in Mediatek MT7621, Airoha and EcoNet EN7528 SoCs.
+ It enables DES/3DES/AES ECB/CBC/CTR and
+ IPSEC offload with authenc(hmac(sha1/sha256), aes/cbc/rfc3686)
+ endef
+diff --git a/target/linux/econet/dts/en7528.dtsi b/target/linux/econet/dts/en7528.dtsi
+index 9402c516fc..91ca7fc869 100644
+--- a/target/linux/econet/dts/en7528.dtsi
++++ b/target/linux/econet/dts/en7528.dtsi
+@@ -145,6 +145,27 @@
+ 		#phy-cells = <1>;
+ 	};
+ 
++	/*
++	 * Inside Secure SafeXcel EIP-93, rev 3.0p1. PE_OPTION_1 reads 0x000fe007:
++	 * DES/3DES, ARC4, AES-128/192/256, MD5, SHA-1/224/256, the "ies" feature
++	 * set. Same block and address as on EN7581. It is out of reset at boot
++	 * and needs no clock or reset control. Driver: kmod-crypto-hw-eip93.
++	 *
++	 * Disabled: the driver probes and registers its algorithms here, but with
++	 * CONFIG_CRYPTO_SELFTESTS_FULL ctr(aes-eip93) returns wrong results on
++	 * the random vectors with unaligned buffers (src/dst at page offsets
++	 * such as +879/+4069), and rfc3686(ctr(aes)) and rfc4309(ccm(aes))
++	 * built on it fail as well (G-2425G, 2026-12-01). Do not enable it until
++	 * that is understood.
++	 */
++	crypto: crypto@1fb70000 {
++		compatible = "econet,en7528-eip93", "inside-secure,safexcel-eip93ies";
++		reg = <0x1fb70000 0x1000>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SHARED 28 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
+ 	usb: usb@1fb90000 {
+ 		compatible = "econet,en7528-xhci";
+ 		reg = <0x1fb90000 0x3e00>,
+diff --git a/target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch b/target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch
+new file mode 100644
+index 0000000000..1b903d620a
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch
+@@ -0,0 +1,18 @@
++crypto: eip93: enable for the EcoNet EN7528
++
++The EN7528 has the same Inside Secure EIP-93 block as EN7581, at the same
++address (0x1fb70000, PE_OPTION_1 0x000fe007, rev 3.0p1). Allow building
++the driver when ECONET is selected.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++--- a/drivers/crypto/inside-secure/eip93/Kconfig
+++++ b/drivers/crypto/inside-secure/eip93/Kconfig
++@@ -1,7 +1,7 @@
++ # SPDX-License-Identifier: GPL-2.0
++ config CRYPTO_DEV_EIP93
++ 	tristate "Support for EIP93 crypto HW accelerators"
++-	depends on SOC_MT7621 || ARCH_AIROHA ||COMPILE_TEST
+++	depends on SOC_MT7621 || ARCH_AIROHA || ECONET || COMPILE_TEST
++ 	select CRYPTO_LIB_AES
++ 	select CRYPTO_LIB_DES
++ 	select CRYPTO_SKCIPHER
+-- 
+2.56.1
+

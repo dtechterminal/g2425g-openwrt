@@ -212,7 +212,7 @@ This writes `/some/private/dir/airoha-voice/{DXS_FW.bin,DXS_BBD_IBB12.bin}` and 
 - **On the box:** copy the files to `/lib/firmware/airoha-voice/`. The `g2425g-fxs` package's keep.d entry keeps them across sysupgrade.
 
 ### 8.4 Build an FXS-capable image (step 1, build host only)
-1. Build with `G2425G_FXS_DT=1 make -j$(nproc)` (openwrt patch 0010). `en7528.mk` then passes `-DG2425G_FXS_DT_ENABLE` to the DTS preprocessor, and the dtsi sets `pcm0`, `csi0` and `dxs_fxs` to `"okay"`. Without the variable they stay `"disabled"`, so CI and release builds are unchanged. `reset-gpios` stays commented out either way. Since 2026-12-01 every local test image is built with the switch.
+1. The FXS DT nodes are `"okay"` in every build since 2026-12-01 (openwrt patch 0010 added the switch, a later patch made enabled the default): `en7528.mk` passes `-DG2425G_FXS_DT_ENABLE` to the DTS preprocessor unless the build runs with `G2425G_FXS_DT=0`, which sets `pcm0`, `csi0` and `dxs_fxs` back to `"disabled"`. CI and release images have the nodes but no MaxLinear firmware (CI refuses to select g2425g-dxs-firmware), so only `identify` works there until the owner copies the files (README, Phone port). `reset-gpios` stays commented out either way.
 2. Optionally add the firmware (§8.3), or copy it to the box.
 3. Check the kernel size: `kernel_len` is the **little-endian** u32 at 0x50 of the HDR2 `kernel` member of the sysupgrade tar, and it must be ≤ 0x5f0000. Then run `make -C tools/flash test`.
 4. Install the image with the usual sysupgrade into slot B.
