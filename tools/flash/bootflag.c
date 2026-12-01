@@ -4,6 +4,9 @@
  *   bootflag show
  *   bootflag oneshot-slot1 [--write --save-dir DIR]
  *   bootflag restore <saved-block-file> [--write]
+ *   bootflag commit-slot1 [--write --save-dir DIR]   (from a running slot B)
+ *   bootflag commit-slot0 [--write --save-dir DIR]   (back to stock, slot A)
+ *   bootflag clear-fail-count [--write]              (after a healthy boot)
  *
  *   test/file mode: --proc-mtd FILE --dev-dir DIR [--test-inject-corrupt NAME]
  *
@@ -41,6 +44,8 @@ static void usage(void)
 		"usage: bootflag show\n"
 		"       bootflag oneshot-slot1 [--write --save-dir DIR]\n"
 		"       bootflag restore <saved-block-file> [--write]\n"
+		"       bootflag commit-slot1|commit-slot0 [--write --save-dir DIR]\n"
+		"       bootflag clear-fail-count [--write]\n"
 		"  test/file mode: --proc-mtd FILE --dev-dir DIR "
 		"[--test-inject-corrupt flag|flagback]\n");
 }
@@ -294,7 +299,11 @@ int main(int argc, char **argv)
 	int cmd_show = !strcmp(pos[0], "show");
 	int cmd_one = !strcmp(pos[0], "oneshot-slot1");
 	int cmd_rest = !strcmp(pos[0], "restore");
-	if ((!cmd_show && !cmd_one && !cmd_rest) ||
+	int cmd_c1 = !strcmp(pos[0], "commit-slot1");
+	int cmd_c0 = !strcmp(pos[0], "commit-slot0");
+	int cmd_clr = !strcmp(pos[0], "clear-fail-count");
+	int needs_save = cmd_one || cmd_c1 || cmd_c0;
+	if ((!cmd_show && !cmd_one && !cmd_rest && !cmd_c1 && !cmd_c0 && !cmd_clr) ||
 	    (cmd_rest ? npos != 2 : npos != 1)) {
 		usage();
 		return EX_USAGE;
@@ -312,12 +321,13 @@ int main(int argc, char **argv)
 		fprintf(stderr, "refuse: show never writes\n");
 		return EX_USAGE;
 	}
-	if (cmd_one && do_write && !save_dir) {
-		fprintf(stderr, "refuse: oneshot-slot1 --write requires --save-dir\n");
+	if (needs_save && do_write && !save_dir) {
+		fprintf(stderr, "refuse: %s --write requires --save-dir\n", pos[0]);
 		return EX_USAGE;
 	}
-	if (cmd_rest && save_dir) {
-		fprintf(stderr, "refuse: --save-dir is only for oneshot-slot1\n");
+	if (!needs_save && save_dir) {
+		fprintf(stderr, "refuse: --save-dir is only for oneshot-slot1 and "
+			"commit-slot0/1\n");
 		return EX_USAGE;
 	}
 
@@ -419,6 +429,79 @@ int main(int argc, char **argv)
 		       "w4 boot_fail_num %u->0; all other bytes unchanged\n",
 		       w1, le32(bf + 0x0c), le32(bf + 0x10));
 		print_record("new record", NULL, nf);
+	} else if (cmd_c1 || cmd_c0 || cmd_clr) {
+		uint32_t w[6];
+		int ok = 1;
+
+		for (int i = 0; i < 6; i++)
+			w[i] = le32(bf + 4 * i);
+		if (!rec_same) {
+			fprintf(stderr, "precondition: flag and flagback records differ\n");
+			ok = 0;
+		}
+		for (int i = 0; i < 4; i++)
+			if (w[i] > 1) {
+				fprintf(stderr, "precondition: w%d %s = %u (expect 0/1)\n",
+					i, wname[i], w[i]);
+				ok = 0;
+			}
+		if (w[4] > 8) {
+			fprintf(stderr, "precondition: w4 boot_fail_num = %u > 8\n", w[4]);
+			ok = 0;
+		}
+		if (cmd_c1) {
+			/* Only commit the slot the bootloader actually booted, and only
+			 * while stock A is still marked valid as the fallback. */
+			if (w[5] != 1) {
+				fprintf(stderr, "precondition: w5 active = %u; commit-slot1 "
+					"must run from a booted slot B\n", w[5]);
+				ok = 0;
+			}
+			if (w[2] != 1) {
+				fprintf(stderr, "precondition: w2 image0_is_valid = %u; stock "
+					"slot A must stay valid as the fallback\n", w[2]);
+				ok = 0;
+			}
+			if (ok && check_slot1_image(&pm, dev_dir, file_mode) < 0)
+				ok = 0;
+		}
+		if (cmd_c0 && w[2] != 1) {
+			fprintf(stderr, "precondition: w2 image0_is_valid = %u\n", w[2]);
+			ok = 0;
+		}
+		if (!ok) {
+			fprintf(stderr, "refuse: preconditions not met, nothing changed\n");
+			rc = EX_REFUSE;
+			goto out;
+		}
+		memcpy(nf, bf, BLK);
+		memcpy(nb, bb, BLK);
+		if (cmd_c1 || cmd_c0) {
+			uint32_t s = cmd_c1 ? 1 : 0;
+			uint8_t *b[2] = { nf, nb };
+			for (int k = 0; k < 2; k++) {
+				put_le32(b[k] + 0x00, s);
+				put_le32(b[k] + 0x04, s);
+				if (cmd_c1)
+					put_le32(b[k] + 0x0c, 1);
+				put_le32(b[k] + 0x10, 0);
+			}
+			printf("change: w0 commit %u->%u, w1 next_active %u->%u, w4 "
+			       "boot_fail_num %u->0%s; all other bytes unchanged\n",
+			       w[0], s, w[1], s, w[4],
+			       cmd_c1 ? ", w3 image1_is_valid ->1" : "");
+		} else {
+			if (w[4] == 0) {
+				printf("boot_fail_num already 0, nothing to do\n");
+				rc = EX_OK;
+				goto out;
+			}
+			put_le32(nf + 0x10, 0);
+			put_le32(nb + 0x10, 0);
+			printf("change: w4 boot_fail_num %u->0; all other bytes "
+			       "unchanged\n", w[4]);
+		}
+		print_record("new record", NULL, nf);
 	} else {
 		/* restore */
 		int fd = open(pos[1], O_RDONLY | O_CLOEXEC);
@@ -478,7 +561,7 @@ int main(int argc, char **argv)
 	}
 
 	if (!do_write) {
-		if (cmd_one && save_dir) {
+		if (needs_save && save_dir) {
 			if (save_block(save_dir, "flag", bf) < 0 ||
 			    save_block(save_dir, "flagback", bb) < 0) {
 				rc = EX_REFUSE;
@@ -486,12 +569,12 @@ int main(int argc, char **argv)
 			}
 		}
 		printf("DRY RUN: flash not modified. Re-run with --write%s.\n",
-		       cmd_one ? " --save-dir DIR" : "");
+		       needs_save ? " --save-dir DIR" : "");
 		rc = EX_OK;
 		goto out;
 	}
 
-	if (cmd_one) {
+	if (needs_save) {
 		if (save_block(save_dir, "flag", bf) < 0 ||
 		    save_block(save_dir, "flagback", bb) < 0) {
 			rc = EX_REFUSE;

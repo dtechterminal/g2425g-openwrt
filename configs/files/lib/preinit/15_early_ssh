@@ -15,7 +15,7 @@ early_ssh() {
 	local key=/tmp/early_ssh_ed25519_host_key
 
 	# dead-man switch: reboots (-> stock) unless /tmp/keepalive is touched
-	# every 10 minutes; see /sbin/g2425g-deadman
+	# every 10 minutes; only on one-shot trial boots, see /sbin/g2425g-deadman
 	start-stop-daemon -S -b -x /sbin/g2425g-deadman
 
 	[ -s "$key" ] || dropbearkey -t ed25519 -f "$key" </dev/null >/dev/null 2>&1

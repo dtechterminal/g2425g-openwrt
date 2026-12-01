@@ -2,6 +2,7 @@
 #   make            -> static mipsel binaries in build/mipsel/ (for the stock firmware)
 #   make host       -> native binaries in build/host/ (for test.sh)
 #   make test       -> host build + ./test.sh
+#   make files      -> bootflag into the OpenWrt files overlay (/usr/sbin/g2425g-bootflag)
 TOP      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 STAGING_DIR ?= $(TOP)/openwrt/staging_dir
 TOOLCHAIN   := $(STAGING_DIR)/toolchain-mipsel_24kc_gcc-15.3.0_musl
@@ -25,10 +26,14 @@ build/host/%: %.c $(SRCS_COMMON) $(HDRS)
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS_COMMON) -O2 -g -fsanitize=address,undefined -o $@ $< $(SRCS_COMMON)
 
+# bootflag for the OpenWrt image (files overlay; not committed, rebuilt here)
+files: build/mipsel/bootflag
+	install -D -m 0755 $< $(TOP)/configs/files/usr/sbin/g2425g-bootflag
+
 test: host
 	./test.sh
 
 clean:
 	rm -rf build
 
-.PHONY: all mipsel host test clean
+.PHONY: all mipsel host files test clean

@@ -19,6 +19,14 @@ idle=0
 
 log() { echo "deadman: $*" >/dev/kmsg; logger -t deadman "$*" 2>/dev/null; }
 
+# Only for one-shot trial boots. Once slot B is committed (w0 = 1) the
+# bootloader's boot_fail_num (cleared by /etc/init.d/g2425g-bootcount) is
+# the fallback, and a reboot would just come back here.
+if /usr/sbin/g2425g-bootflag show 2>/dev/null | grep -qE '^  w0 commit +=  ?1 \('; then
+	log "slot B committed, not armed"
+	exit 0
+fi
+
 echo -1000 > /proc/self/oom_score_adj 2>/dev/null
 echo $$ > /tmp/deadman.pid
 log "armed (pid $$): reboot unless $KA is touched every ${LIMIT}s"

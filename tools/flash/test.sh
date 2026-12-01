@@ -280,6 +280,52 @@ mkdir -p $T/save4
 run "flagback verify fails -> rc 3" 3 $BF oneshot-slot1 $FL --write --save-dir $T/save4 --test-inject-corrupt flagback
 run "restore after flagback failure" 0 $BF restore $T/save4/flagback.blk0.bin $FL --write
 check "  both back to backup" '[ "$(sha $D/mtd10)" = "$SHA_FLAG" ] && [ "$(sha $D/mtd11)" = "$SHA_FLAGBACK" ]'
+echo "=== bootflag: commit / clear-fail-count"
+# setw FILE WORD VALUE: poke one little-endian record word in a fake flag partition
+setw() { python3 -I -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(4*int(sys.argv[2])); f.write(struct.pack('<I',int(sys.argv[3])))" "$1" "$2" "$3"; }
+getw() { word "$1" "$2"; }
+booted_b() {	# record as the bootloader leaves it after a one-shot boot of slot B
+	reset_flags
+	for f in $D/mtd10 $D/mtd11; do setw $f 0 0; setw $f 1 0; setw $f 3 1; setw $f 4 1; setw $f 5 1; done
+}
+$SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write >/dev/null 2>&1
+reset_flags
+run "commit-slot1 refused while running slot A (w5=0)" 1 $BF commit-slot1 $FL --write --save-dir $T/sc0
+grep -q "must run from a booted slot B" $OUT && ok "  message: w5" || bad "  message: w5"
+booted_b
+run "commit-slot1 --write w/o --save-dir" 2 $BF commit-slot1 $FL --write
+setw $D/mtd11 4 3
+run "commit-slot1 refused, records differ" 1 $BF commit-slot1 $FL --write --save-dir $T/sc1
+booted_b
+for f in $D/mtd10 $D/mtd11; do setw $f 2 0; done
+run "commit-slot1 refused, stock A not valid" 1 $BF commit-slot1 $FL --write --save-dir $T/sc2
+booted_b
+cp $D/mtd4 $T/mtd4.good; head -c 4096 /dev/zero | tr '\0' '\377' | dd of=$D/mtd4 bs=4096 seek=1 count=1 conv=notrunc status=none
+run "commit-slot1 refused, slot B corrupt" 1 $BF commit-slot1 $FL --write --save-dir $T/sc3
+cp $T/mtd4.good $D/mtd4
+run "commit-slot1 dry run" 0 $BF commit-slot1 $FL
+check "  dry run: w0 still 0" '[ "$(getw $D/mtd10 0)" = 0 ]'
+mkdir -p $T/sc4
+run "commit-slot1 from booted B" 0 $BF commit-slot1 $FL --write --save-dir $T/sc4
+check "  flag: commit=1 next=1 img1valid=1 fail=0 active=1" '[ "$(getw $D/mtd10 0)$(getw $D/mtd10 1)$(getw $D/mtd10 3)$(getw $D/mtd10 4)$(getw $D/mtd10 5)" = 11101 ]'
+check "  flagback block == flag block" "cmp -n 131072 $D/mtd10 $D/mtd11 || cmp -n 124 $D/mtd10 $D/mtd11"
+check "  bytes after the record unchanged" "cmp -s -i 124:124 -n $((131072 - 124)) $D/mtd10 $T/sc4/flag.blk0.bin"
+for f in $D/mtd10 $D/mtd11; do setw $f 4 5; done
+run "clear-fail-count dry run" 0 $BF clear-fail-count $FL
+check "  dry run: w4 still 5" '[ "$(getw $D/mtd10 4)" = 5 ]'
+run "clear-fail-count --save-dir refused" 2 $BF clear-fail-count $FL --write --save-dir $T/x
+run "clear-fail-count" 0 $BF clear-fail-count $FL --write
+check "  w4 0 in both, commit untouched" '[ "$(getw $D/mtd10 4)$(getw $D/mtd11 4)$(getw $D/mtd10 0)$(getw $D/mtd11 0)" = 0011 ]'
+run "clear-fail-count when already 0" 0 $BF clear-fail-count $FL --write
+grep -q "already 0" $OUT && ok "  message: already 0" || bad "  message: already 0"
+for f in $D/mtd10 $D/mtd11; do setw $f 4 9; done
+run "clear-fail-count refuses w4 > 8" 1 $BF clear-fail-count $FL --write
+for f in $D/mtd10 $D/mtd11; do setw $f 4 2; done
+mkdir -p $T/sc5
+run "commit-slot0 (back to stock)" 0 $BF commit-slot0 $FL --write --save-dir $T/sc5
+check "  commit=0 next=0 fail=0, image1 still valid" '[ "$(getw $D/mtd10 0)$(getw $D/mtd10 1)$(getw $D/mtd10 4)$(getw $D/mtd10 3)" = 0001 ]'
+reset_flags
+
 check "backups/ unchanged (SHA256SUMS)" "(cd $BK && sha256sum --quiet -c SHA256SUMS)"
 
 echo

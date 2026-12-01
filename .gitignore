@@ -7,3 +7,4 @@ tools/flash/build/
 __pycache__/
 logs/
 tools/test/memdump
+configs/files/usr/sbin/g2425g-bootflag
