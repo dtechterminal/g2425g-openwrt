@@ -1,0 +1,101 @@
+From fcd352319e33cc3c3a71c89a0560c82de4b421bf Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 02:55:22 +0530
+Subject: [PATCH 1/6] econet: en7528: enable the hardware watchdog
+
+The EN7528 timer block has the same watchdog as the Airoha EN7581
+(timer 5, control bit 25, load value at 0x2c, reload at 0x38). Let
+airoha_wdt bind on ECONET with an "econet,en7528-wdt" compatible, and
+take over a watchdog that boot code left running (WDOG_HW_RUNNING) so
+the watchdog core keeps it fed until userspace (procd) opens it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ target/linux/econet/en7528/config-6.18        |  2 +
+ ...atchdog-airoha-support-econet-en7528.patch | 57 +++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
+
+diff --git a/target/linux/econet/en7528/config-6.18 b/target/linux/econet/en7528/config-6.18
+index 8d5219ccc1..c4305592a4 100644
+--- a/target/linux/econet/en7528/config-6.18
++++ b/target/linux/econet/en7528/config-6.18
+@@ -1,3 +1,4 @@
++CONFIG_AIROHA_WATCHDOG=y
+ CONFIG_ARCH_32BIT_OFF_T=y
+ CONFIG_ARCH_FORCE_MAX_ORDER=10
+ CONFIG_ARCH_HIBERNATION_POSSIBLE=y
+@@ -258,6 +259,7 @@ CONFIG_USB_XHCI_MTK=y
+ # CONFIG_USB_XHCI_PLATFORM is not set
+ CONFIG_USE_GENERIC_EARLY_PRINTK_8250=y
+ CONFIG_USE_OF=y
++CONFIG_WATCHDOG_CORE=y
+ CONFIG_WEAK_ORDERING=y
+ CONFIG_XPS=y
+ CONFIG_XXHASH=y
+diff --git a/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
+new file mode 100644
+index 0000000000..a7243ad9e5
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
+@@ -0,0 +1,57 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] watchdog: airoha: support EcoNet EN7528 and a running watchdog
++
++The EcoNet EN7528 has the same timer/watchdog block as the Airoha EN7581
++(control bit 25 enables the watchdog, timer load value at 0x2c, reload at
++0x38). Allow the driver on ECONET, add an "econet,en7528-wdt" compatible,
++and if the watchdog is already running at probe (armed by boot code),
++reprogram it to our timeout and mark it WDOG_HW_RUNNING so the watchdog core
++keeps it fed until userspace takes over.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++diff --color -ruN a/drivers/watchdog/airoha_wdt.c b/drivers/watchdog/airoha_wdt.c
++--- a/drivers/watchdog/airoha_wdt.c	2026-12-01 02:49:52.448392610 +0530
+++++ b/drivers/watchdog/airoha_wdt.c	2026-12-01 02:49:52.457478565 +0530
++@@ -164,6 +164,21 @@
++ 	watchdog_set_nowayout(wdog_dev, nowayout);
++ 	watchdog_stop_on_unregister(wdog_dev);
++ 
+++	/*
+++	 * The boot code may have left the watchdog running (EcoNet EN7528
+++	 * images arm it before jumping to the kernel). Take it over at our
+++	 * timeout and let the watchdog core keep it fed until userspace
+++	 * opens /dev/watchdog.
+++	 */
+++	if (readl(airoha_wdt->base + TIMER_CTRL) & WDT_ENABLE) {
+++		writel(wdog_dev->timeout * airoha_wdt->wdt_freq,
+++		       airoha_wdt->base + WDT_TIMER_LOAD_VALUE);
+++		airoha_wdt_ping(wdog_dev);
+++		set_bit(WDOG_HW_RUNNING, &wdog_dev->status);
+++		dev_info(dev, "watchdog already running, taking over (%us)\n",
+++			 wdog_dev->timeout);
+++	}
+++
++ 	ret = devm_watchdog_register_device(dev, wdog_dev);
++ 	if (ret)
++ 		return ret;
++@@ -195,6 +210,7 @@
++ 
++ static const struct of_device_id airoha_wdt_of_match[] = {
++ 	{ .compatible = "airoha,en7581-wdt", },
+++	{ .compatible = "econet,en7528-wdt", },
++ 	{ },
++ };
++ 
++diff --color -ruN a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
++--- a/drivers/watchdog/Kconfig	2026-12-01 02:49:52.448343819 +0530
+++++ b/drivers/watchdog/Kconfig	2026-12-01 02:49:52.457401775 +0530
++@@ -422,7 +422,7 @@
++ 
++ config AIROHA_WATCHDOG
++ 	tristate "Airoha EN7581 Watchdog"
++-	depends on ARCH_AIROHA || COMPILE_TEST
+++	depends on ARCH_AIROHA || ECONET || COMPILE_TEST
++ 	select WATCHDOG_CORE
++ 	help
++ 	  Watchdog timer embedded into Airoha SoC. This will reboot your
+-- 
+2.56.1
+

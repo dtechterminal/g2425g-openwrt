@@ -1,0 +1,242 @@
+From a66c6f9b554faef450e39de813456d995c8e828c Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 06:19:56 +0530
+Subject: [PATCH 5/6] econet: en7528: Nokia G-2425G: working Ethernet, UBI
+ rootfs, Wi-Fi, LEDs
+
+- econet-eth: link the RX descriptors through next_idx. Left at 0 the
+  QDMA kept writing into a recycled page: memory corruption and a hard
+  hang right after DMA enable.
+- Install into stock slot B (image1): HDR2 LZMA kernel, then UBI
+  (squashfs rootfs + rootfs_data) at 7 MiB, behind total_len, so the
+  bootloader never sees it. Wi-Fi (MT7603E + MT7663E), firewall, DHCP,
+  PPP and apk are back in the image.
+- ramoops in the top MiB (uncached, never used by stock) for crash logs
+  that survive the watchdog reset.
+- LEDs: USB via usbport, WLAN 2.4/5 via phy0tpt/phy1tpt; LED on/off
+  button handler (KEY_LIGHTS_TOGGLE).
+- Drop the debug bootargs and the UBI auto-attach guard.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../100-qdma-link-rx-descriptors.patch        | 28 +++++++++++
+ .../econet/base-files/etc/board.d/01_leds     |  3 ++
+ .../base-files/etc/rc.button/lights_toggle    | 26 ++++++++++
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts | 50 ++++++++++++++++---
+ target/linux/econet/image/en7528.mk           | 34 +++++++------
+ 5 files changed, 119 insertions(+), 22 deletions(-)
+ create mode 100644 package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch
+ create mode 100755 target/linux/econet/base-files/etc/rc.button/lights_toggle
+
+diff --git a/package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch b/package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch
+new file mode 100644
+index 0000000000..95fc051ed9
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch
+@@ -0,0 +1,28 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: link RX descriptors through next_idx
++
++The QDMA walks RX descriptors through next_idx like it does on TX, but
++the RX refill never set it, so every descriptor pointed at descriptor 0.
++On EN7528 (Nokia G-2425G) this corrupted memory (refcount underflow,
++bad swap entries) and hard-hung the SoC within milliseconds of enabling
++DMA. Link the ring in order, as the stock EcoNet driver does.
++
++---
++--- a/econet_qdma.c	2026-12-01 04:40:16.092971624 +0530
+++++ b/econet_qdma.c	2026-12-01 06:08:15.923936855 +0530
++@@ -141,6 +141,15 @@
++ 			.word = FIELD_PREP(DESC_INFO_PKT_LEN_MASK, e->dma_len)
++ 		}));
++ 		WRITE_ONCE(pdesc->pkt_addr, e->dma_addr);
+++		/* The QDMA follows next_idx from one RX descriptor to the
+++		 * next, as it does on TX.  Left at 0, every descriptor points
+++		 * at descriptor 0 and the engine keeps writing into a buffer
+++		 * the CPU has already handed back to the page pool (EN7528:
+++		 * use-after-free / page-table corruption, then a hard hang,
+++		 * right after DMA enable).  The stock driver links the ring
+++		 * in order.
+++		 */
+++		WRITE_ONCE(pdesc->next_idx, (cpu_i + 1) % ndesc);
++ 		for (i = 0; i < ARRAY_SIZE(pdesc->msg.raw); i++)
++ 			WRITE_ONCE(pdesc->msg.raw[i], 0);
++ 	}
+diff --git a/target/linux/econet/base-files/etc/board.d/01_leds b/target/linux/econet/base-files/etc/board.d/01_leds
+index 82b0e1f493..fcdd325bc3 100644
+--- a/target/linux/econet/base-files/etc/board.d/01_leds
++++ b/target/linux/econet/base-files/etc/board.d/01_leds
+@@ -40,6 +40,9 @@ nokia,g-2425g)
+ 	ucidef_set_led_netdev "lan2" "lan2" "mt7530-0:0a:green:lan-2" "lan2" "link tx rx"
+ 	ucidef_set_led_netdev "lan3" "lan3" "mt7530-0:0b:green:lan-3" "lan3" "link tx rx"
+ 	ucidef_set_led_netdev "lan4" "lan4" "mt7530-0:0c:green:lan-4" "lan4" "link tx rx"
++	ucidef_set_led_usbport "usb" "USB" "green:usb" "usb1-port1" "usb2-port1"
++	ucidef_set_led_wlan "wlan2g" "WLAN 2.4G" "green:wlan-2ghz" "phy0tpt"
++	ucidef_set_led_wlan "wlan5g" "WLAN 5G" "green:wlan-5ghz" "phy1tpt"
+ 	;;
+ esac
+ 
+diff --git a/target/linux/econet/base-files/etc/rc.button/lights_toggle b/target/linux/econet/base-files/etc/rc.button/lights_toggle
+new file mode 100755
+index 0000000000..e2d61835c9
+--- /dev/null
++++ b/target/linux/econet/base-files/etc/rc.button/lights_toggle
+@@ -0,0 +1,26 @@
++#!/bin/sh
++
++# Front-panel "LED on/off" button: first press switches every LED off,
++# the next one restores the configured state.
++
++[ "${ACTION}" = "pressed" ] || exit 0
++
++flag=/var/run/leds-off
++
++if [ -e "$flag" ]; then
++	rm -f "$flag"
++	/etc/init.d/led restart
++	# the power ("running") LED comes from the DT aliases, not uci
++	. /etc/diag.sh
++	set_state done
++	logger -t button "LEDs on"
++else
++	touch "$flag"
++	for led in /sys/class/leds/*; do
++		[ -e "$led/trigger" ] && echo none > "$led/trigger"
++		[ -e "$led/brightness" ] && echo 0 > "$led/brightness"
++	done
++	logger -t button "LEDs off"
++fi
++
++return 0
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index 7abbed151e..4390609712 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -58,22 +58,45 @@
+ 		reg = <0x00000000 0x0f000000>;
+ 	};
+ 
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/*
++		 * Crash log that survives a watchdog reset: the console and
++		 * oops records go to uncached RAM (mem-type 1), so nothing is
++		 * lost in the write-back cache. The last MiB of the 16 MiB
++		 * that stock gives to QDMA1 forwarding buffers: outside the
++		 * memory node, never written by stock or the bootloader, so it
++		 * can be read back after falling back to stock.
++		 */
++		ramoops@ff00000 {
++			compatible = "ramoops";
++			reg = <0x0ff00000 0x100000>;
++			no-map;
++			record-size = <0x10000>;
++			console-size = <0x80000>;
++			pmsg-size = <0x10000>;
++			mem-type = <1>;
++		};
++	};
++
+ 	chosen {
+ 		stdout-path = "/serial@1fbf0000:115200";
+ 		/*
+-		 * ubi.mtd names a partition that does not exist on purpose:
+-		 * any ubi.mtd= argument stops OpenWrt's UBI auto-attach
+-		 * (pending patch 490), which would otherwise attach the stock
+-		 * UBI in "data". UBI then only logs "cannot open mtd".
++		 * UBI auto-attach (pending patch 490) tries "ubi" before
++		 * "data" and never falls back once "ubi" exists, so the stock
++		 * UBI in "data" (also read-only here) is never attached.
+ 		 */
+ 		/*
+-		 * oops=panic + panic=5: any oops reboots (back to stock via the
+-		 * one-shot slot record). watchdog.open_timeout: if userspace
++		 * oops=panic, softlockup_panic + panic=5: any oops or lockup
++		 * reboots (back to stock via the one-shot slot record). watchdog.open_timeout: if userspace
+ 		 * (procd) has not opened /dev/watchdog 120 s after the driver
+ 		 * took over the running watchdog, stop feeding it -> reset.
+ 		 * airoha_wdt.nowayout: userspace can never switch it off.
+ 		 */
+-		bootargs = "console=ttyS0,115200 printk.devkmsg=on loglevel=8 softlockup_panic=1 hardlockup_panic=1 watchdog_thresh=4 hung_task_panic=1 hung_task_timeout_secs=8 panic=5 oops=panic watchdog.open_timeout=120 airoha_wdt.nowayout=1 ubi.mtd=g2425g-test-no-ubi";
++		bootargs = "console=ttyS0,115200 softlockup_panic=1 panic=5 oops=panic watchdog.open_timeout=120 airoha_wdt.nowayout=1";
+ 	};
+ 
+ 	leds {
+@@ -383,6 +406,19 @@
+ 			read-only;
+ 		};
+ 
++		/*
++		 * Nested in image1: OpenWrt's UBI (squashfs rootfs and
++		 * rootfs_data). The first 7 MiB of the slot hold the HDR2
++		 * header, the LZMA kernel and the bootram trailer; the
++		 * bootloader reads only those (total_len, rootfs_len = 0), so
++		 * the UBI behind them can change without touching the boot
++		 * path.
++		 */
++		partition@2980000 {
++			label = "ubi";
++			reg = <0x2980000 0x1b00000>;
++		};
++
+ 		partition@4480000 {
+ 			label = "image_oflt";
+ 			reg = <0x4480000 0xf00000>;
+diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
+index 07cd08fa43..acc2b7e393 100644
+--- a/target/linux/econet/image/en7528.mk
++++ b/target/linux/econet/image/en7528.mk
+@@ -58,28 +58,32 @@ define Device/jiofiber_jcow407
+ endef
+ TARGET_DEVICES += jiofiber_jcow407
+ 
+-# Initramfs-only test device: the HDR2 image is written to stock slot B
+-# and booted once. LZMA properties (lc3 lp0 pb2, 8 MiB dictionary) match
+-# the stock Nokia kernels; see the size note below.
++# Nokia G-2425G, installed in stock slot B (image1, 34 MiB). The slot
++# starts with the HDR2 header and LZMA kernel; the stock bootram trailer
++# is inserted after the kernel locally (tools/compose-slot.py, it is Nokia
++# code and is not distributed). UBI (squashfs rootfs + rootfs_data) starts
++# at 7 MiB, outside the HDR2 total_len, where the bootloader never looks.
++# LZMA properties (lc3 lp0 pb2, 8 MiB dictionary) match the stock kernels.
+ define Device/nokia_g-2425g
+   DEVICE_VENDOR := Nokia
+   DEVICE_MODEL := G-2425G
+   DEVICE_DTS := en7528_nokia_g-2425g
+   TRX_LOADADDR := 0x80002000
+-  HDR2_VERSION := OpenWrt-g2425g-test
++  HDR2_VERSION := OpenWrt-g2425g
++  # The stock bootram copies the LZMA kernel to 0x80002000 + 4*len
++  # (len = (kernel_len + 0x10118) & ~0xffff) before decoding, which
++  # overruns the bootram itself at 0x81f00000 unless kernel_len <
++  # 0x62fee8; tclinux-hdr2 enforces 0x5f0000 for margin.
+   HDR2_MAX_KERNEL := 0x5f0000
+-  KERNEL_INITRAMFS := kernel-bin | append-dtb | econet-wdt-jump | \
++  KERNEL := kernel-bin | append-dtb | econet-wdt-jump | \
+     check-size $$(KERNEL_SIZE) | lzma-no-dict -lc3 -lp0 -pb2 | \
+     tclinux-hdr2
+-  # Minimal boot/SSH test image. The stock bootram copies the LZMA kernel
+-  # to 0x80002000 + 4*len (len = (kernel_len + 0x10118) & ~0xffff) before
+-  # decoding, which overruns the bootram itself at 0x81f00000 unless
+-  # kernel_len < 0x62fee8; tclinux-hdr2 enforces 0x5f0000 for margin.
+-  # Wi-Fi, PPP, firewall, DHCP and the package manager are left out.
+-  DEVICE_PACKAGES := -kmod-mt7603 -kmod-mt7615e -kmod-mt7663-firmware-ap \
+-    -wpad-basic-mbedtls -iw -wifi-scripts -wireless-regdb \
+-    -ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload \
+-    -dnsmasq -odhcpd-ipv6only -odhcp6c -apk-mbedtls -ca-bundle \
+-    -nand-utils -procd-ujail -procd-seccomp
++  KERNEL_INITRAMFS := $$(KERNEL)
++  IMAGES := factory.bin sysupgrade.bin
++  IMAGE/factory.bin := append-kernel | pad-to 7168k | append-ubi | \
++    check-size 34816k
++  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
++  DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap \
++    kmod-usb3 kmod-usb-ledtrig-usbport kmod-ramoops
+ endef
+ TARGET_DEVICES += nokia_g-2425g
+-- 
+2.56.1
+

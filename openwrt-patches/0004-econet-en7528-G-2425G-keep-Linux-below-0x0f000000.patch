@@ -1,0 +1,55 @@
+From d5e6810aca8d51d8154cb1330161e3254ec36506 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 04:14:24 +0530
+Subject: [PATCH 4/6] econet: en7528: G-2425G: keep Linux below 0x0f000000
+
+Stock only uses RAM below 0x0f000000: the top 16 MiB holds QDMA1's
+hardware forwarding buffers (stock hwf_data_addr = 0x0f000000).
+linux,usable-memory-range is not applied on MIPS, so size the memory
+node to 240 MiB instead.
+
+bootargs carry lockup/hung-task panics and printk.devkmsg=on while the
+board is brought up (test image; to be dropped).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ target/linux/econet/dts/en7528_nokia_g-2425g.dts | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index 273c3afe6c..7abbed151e 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -49,7 +49,13 @@
+ 
+ 	memory@0 {
+ 		device_type = "memory";
+-		reg = <0x00000000 0x10000000>;
++		/*
++		 * 256 MiB fitted, but stock Linux only ever uses RAM below
++		 * 0x0f000000 (stock /proc/iomem: System RAM 00002000-0effffff);
++		 * keep the top 16 MiB away from Linux the same way.
++		 * linux,usable-memory-range is not applied on MIPS.
++		 */
++		reg = <0x00000000 0x0f000000>;
+ 	};
+ 
+ 	chosen {
+@@ -67,13 +73,7 @@
+ 		 * took over the running watchdog, stop feeding it -> reset.
+ 		 * airoha_wdt.nowayout: userspace can never switch it off.
+ 		 */
+-		bootargs = "console=ttyS0,115200 panic=5 oops=panic watchdog.open_timeout=120 airoha_wdt.nowayout=1 ubi.mtd=g2425g-test-no-ubi";
+-		/*
+-		 * Stock Linux only sees RAM below 0x0f000000; the top of RAM is
+-		 * kept out of the usable range, as on the RAM-booted community
+-		 * G-2425G-A port.
+-		 */
+-		linux,usable-memory-range = <0x00020000 0x0efe0000>;
++		bootargs = "console=ttyS0,115200 printk.devkmsg=on loglevel=8 softlockup_panic=1 hardlockup_panic=1 watchdog_thresh=4 hung_task_panic=1 hung_task_timeout_secs=8 panic=5 oops=panic watchdog.open_timeout=120 airoha_wdt.nowayout=1 ubi.mtd=g2425g-test-no-ubi";
+ 	};
+ 
+ 	leds {
+-- 
+2.56.1
+

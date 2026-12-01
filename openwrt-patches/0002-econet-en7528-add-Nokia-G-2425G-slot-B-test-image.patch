@@ -1,0 +1,794 @@
+From fc530d5b709fb11d2c09cd19d50b567ce3235356 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 02:55:22 +0530
+Subject: [PATCH 2/6] econet: en7528: add Nokia G-2425G slot-B test image
+
+Add an initramfs-only test device for the Nokia G-2425G (EN7528,
+256 MiB SPI-NAND, MT7603E + MT7663E):
+
+- en7528_nokia_g-2425g.dts: stock partition map with every partition
+  read-only, no econet,bmt, no UBI/mtd-concat; LAN1-4 on gsw ports 1-4
+  with GPHY LED pinmux, GPIO LEDs and keys, USB VBUS, both PCIe radios
+  with MACs from ri+0x3e and EEPROM cells in extfs. bootargs carry a
+  dummy ubi.mtd= so the stock UBI in "data" is not auto-attached.
+- tclinux-hdr2.py + Build/tclinux-hdr2: the 0x118-byte little-endian
+  HDR2 header the Nokia loader expects (kernel @0x118, kernel length
+  @0x50, load address @0x7c, JAMCRC over the payload).
+- econet-wdt-jump.py + Build/econet-wdt-jump: free-bootbase jump stub
+  that first arms the hardware watchdog (30 s), since the loader
+  disables all timers before jumping; a hang before the watchdog driver
+  takes over resets the board.
+- DTS: watchdog node, oops=panic, watchdog.open_timeout=120.
+- Device/nokia_g-2425g: watchdog jump stub, size check against 7480k,
+  LZMA with the stock lc3/lp0/pb2 properties, HDR2 header.
+- board.d: lan1-4 network and LAN LED defaults.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../econet/base-files/etc/board.d/01_leds     |   6 +
+ .../econet/base-files/etc/board.d/02_network  |   3 +-
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts | 473 ++++++++++++++++++
+ target/linux/econet/image/Makefile            |  28 +-
+ target/linux/econet/image/econet-wdt-jump.py  |  57 +++
+ target/linux/econet/image/en7528.mk           |  20 +
+ target/linux/econet/image/tclinux-hdr2.py     |  85 ++++
+ 7 files changed, 670 insertions(+), 2 deletions(-)
+ create mode 100644 target/linux/econet/dts/en7528_nokia_g-2425g.dts
+ create mode 100755 target/linux/econet/image/econet-wdt-jump.py
+ create mode 100755 target/linux/econet/image/tclinux-hdr2.py
+
+diff --git a/target/linux/econet/base-files/etc/board.d/01_leds b/target/linux/econet/base-files/etc/board.d/01_leds
+index 7b1a405171..82b0e1f493 100644
+--- a/target/linux/econet/base-files/etc/board.d/01_leds
++++ b/target/linux/econet/base-files/etc/board.d/01_leds
+@@ -35,6 +35,12 @@ jiofiber,jcow414)
+ 	ucidef_set_led_netdev "lan3-green" "lan3" "mt7530-0:0b:green:lan-3" "lan3" "tx rx"
+ 	ucidef_set_led_netdev "lan4-green" "lan4" "mt7530-0:0c:green:lan-4" "lan4" "tx rx"
+ 	;;
++nokia,g-2425g)
++	ucidef_set_led_netdev "lan1" "lan1" "mt7530-0:09:green:lan-1" "lan1" "link tx rx"
++	ucidef_set_led_netdev "lan2" "lan2" "mt7530-0:0a:green:lan-2" "lan2" "link tx rx"
++	ucidef_set_led_netdev "lan3" "lan3" "mt7530-0:0b:green:lan-3" "lan3" "link tx rx"
++	ucidef_set_led_netdev "lan4" "lan4" "mt7530-0:0c:green:lan-4" "lan4" "link tx rx"
++	;;
+ esac
+ 
+ board_config_flush
+diff --git a/target/linux/econet/base-files/etc/board.d/02_network b/target/linux/econet/base-files/etc/board.d/02_network
+index 8bb6b25b0b..88fd335641 100644
+--- a/target/linux/econet/base-files/etc/board.d/02_network
++++ b/target/linux/econet/base-files/etc/board.d/02_network
+@@ -11,7 +11,8 @@ econet_setup_interfaces()
+ 	dasan,h660gm-a-generic|\
+ 	econet,en7528-generic|\
+ 	jiofiber,jcow407|\
+-	jiofiber,jcow414)
++	jiofiber,jcow414|\
++	nokia,g-2425g)
+ 		ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+ 		;;
+ 	*)
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+new file mode 100644
+index 0000000000..a32c33517e
+--- /dev/null
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -0,0 +1,473 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/dts-v1/;
++
++#include "en7528.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/*
++ * Nokia G-2425G (EcoNet EN7528, 256 MiB SPI-NAND, MT7603E + MT7663E).
++ *
++ * TEST DTS: every NAND partition is read-only, the EcoNet BMT is NOT
++ * enabled (en75_bmt writes its tables to flash at init), and there is no
++ * UBI / mtd-concat / on-flash BBT. The offsets are the stock BMT-logical
++ * ones; on a unit without remapped blocks they equal the physical ones.
++ */
++
++/ {
++	model = "Nokia G-2425G";
++	compatible = "nokia,g-2425g", "econet,en7528";
++
++	aliases {
++		serial0 = &uart;
++		led-boot = &led_power;
++		led-failsafe = &led_power_red;
++		led-running = &led_power;
++		led-upgrade = &led_power_red;
++	};
++
++	/* The timer/watchdog block ticks at half this rate: 112.5 MHz. */
++	wdt_bus_clk: wdt-bus-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <225000000>;
++	};
++
++	/*
++	 * Timer 5 of the EcoNet timer block is the watchdog (same layout as
++	 * the Airoha EN7581). The test image's boot stub arms it before the
++	 * kernel runs; the driver takes it over (WDOG_HW_RUNNING).
++	 */
++	watchdog@1fbf0100 {
++		compatible = "econet,en7528-wdt";
++		reg = <0x1fbf0100 0x40>;
++		clocks = <&wdt_bus_clk>;
++		clock-names = "bus";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00000000 0x10000000>;
++	};
++
++	chosen {
++		stdout-path = "/serial@1fbf0000:115200";
++		/*
++		 * ubi.mtd names a partition that does not exist on purpose:
++		 * any ubi.mtd= argument stops OpenWrt's UBI auto-attach
++		 * (pending patch 490), which would otherwise attach the stock
++		 * UBI in "data". UBI then only logs "cannot open mtd".
++		 */
++		/*
++		 * oops=panic + panic=5: any oops reboots (back to stock via the
++		 * one-shot slot record). watchdog.open_timeout: if userspace
++		 * (procd) has not opened /dev/watchdog 120 s after the driver
++		 * took over the running watchdog, stop feeding it -> reset.
++		 */
++		bootargs = "console=ttyS0,115200 panic=5 oops=panic watchdog.open_timeout=120 ubi.mtd=g2425g-test-no-ubi";
++		/*
++		 * Stock Linux only sees RAM below 0x0f000000; the top of RAM is
++		 * kept out of the usable range, as on the RAM-booted community
++		 * G-2425G-A port.
++		 */
++		linux,usable-memory-range = <0x00020000 0x0efe0000>;
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led_power: power-green {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_POWER;
++			gpios = <&pinctrl 8 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++
++		led_power_red: power-red {
++			color = <LED_COLOR_ID_RED>;
++			function = LED_FUNCTION_POWER;
++			gpios = <&pinctrl 28 GPIO_ACTIVE_LOW>;
++		};
++
++		led-pon {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "pon";
++			gpios = <&pinctrl 6 GPIO_ACTIVE_LOW>;
++		};
++
++		led-los {
++			color = <LED_COLOR_ID_RED>;
++			function = "los";
++			gpios = <&pinctrl 7 GPIO_ACTIVE_LOW>;
++		};
++
++		led-internet {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_WAN_ONLINE;
++			gpios = <&pinctrl 10 GPIO_ACTIVE_LOW>;
++		};
++
++		led-phone {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "phone";
++			gpios = <&pinctrl 3 GPIO_ACTIVE_LOW>;
++		};
++
++		led-usb {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_USB;
++			gpios = <&pinctrl 4 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "usbport";
++			trigger-sources = <&usb>;
++		};
++
++		led-wps-green {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_WPS;
++			gpios = <&pinctrl 23 GPIO_ACTIVE_LOW>;
++		};
++
++		led-wps-red {
++			color = <LED_COLOR_ID_RED>;
++			function = LED_FUNCTION_WPS;
++			gpios = <&pinctrl 5 GPIO_ACTIVE_LOW>;
++		};
++
++		/* Meaning inferred from the stock LED table, not proven */
++		led-wlan2g {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_WLAN_2GHZ;
++			gpios = <&pinctrl 1 GPIO_ACTIVE_LOW>;
++		};
++
++		led-wlan5g {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_WLAN_5GHZ;
++			gpios = <&pinctrl 22 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	reg_usb_vbus: regulator-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&pinctrl 11 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		key-reset {
++			label = "reset";
++			gpios = <&pinctrl 0 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++		};
++	};
++
++	/* only GPIO0-GPIO15 can raise an interrupt, poll the rest */
++	keys-polled {
++		compatible = "gpio-keys-polled";
++		poll-interval = <100>;
++
++		key-wps {
++			label = "wps";
++			gpios = <&pinctrl 34 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++		};
++
++		key-wlan {
++			label = "wlan";
++			gpios = <&pinctrl 30 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RFKILL>;
++		};
++
++		key-lights {
++			label = "lights";
++			gpios = <&pinctrl 32 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_LIGHTS_TOGGLE>;
++		};
++	};
++};
++
++&usb {
++	status = "okay";
++	vbus-supply = <&reg_usb_vbus>;
++};
++
++&pcie0 {
++	status = "okay";
++};
++
++&pcie1 {
++	status = "okay";
++};
++
++/* 2.4 GHz MT7603E */
++&slot0 {
++	status = "okay";
++
++	wifi@0,0 {
++		compatible = "mediatek,mt76";
++		reg = <0x0000 0 0 0 0>;
++		nvmem-cells = <&macaddr_ri 9>, <&eeprom_extfs_a0044>;
++		nvmem-cell-names = "mac-address", "eeprom";
++		ieee80211-freq-limit = <2400000 2500000>;
++	};
++};
++
++/* 5 GHz MT7663E */
++&slot1 {
++	status = "okay";
++
++	wifi@0,0 {
++		compatible = "mediatek,mt76";
++		reg = <0x0000 0 0 0 0>;
++		nvmem-cells = <&macaddr_ri 13>, <&eeprom_extfs_e0044>;
++		nvmem-cell-names = "mac-address", "eeprom";
++		ieee80211-freq-limit = <5000000 6000000>;
++	};
++};
++
++&gmac0 {
++	status = "okay";
++	nvmem-cells = <&macaddr_ri 0>;
++	nvmem-cell-names = "mac-address";
++};
++
++&switch {
++	status = "okay";
++};
++
++&pinctrl {
++	gswp1_led1_pins: gswp1-led1-pins {
++		mux {
++			function = "phy1_led1";
++			groups = "gpio31";
++		};
++	};
++
++	gswp2_led1_pins: gswp2-led1-pins {
++		mux {
++			function = "phy2_led1";
++			groups = "gpio33";
++		};
++	};
++
++	gswp3_led1_pins: gswp3-led1-pins {
++		mux {
++			function = "phy3_led1";
++			groups = "gpio35";
++		};
++	};
++
++	gswp4_led1_pins: gswp4-led1-pins {
++		mux {
++			function = "phy4_led1";
++			groups = "gpio37";
++		};
++	};
++};
++
++&gsw_phy1 {
++	pinctrl-names = "gbe-led";
++	pinctrl-0 = <&gswp1_led1_pins>;
++};
++
++&gsw_phy2 {
++	pinctrl-names = "gbe-led";
++	pinctrl-0 = <&gswp2_led1_pins>;
++};
++
++&gsw_phy3 {
++	pinctrl-names = "gbe-led";
++	pinctrl-0 = <&gswp3_led1_pins>;
++};
++
++&gsw_phy4 {
++	pinctrl-names = "gbe-led";
++	pinctrl-0 = <&gswp4_led1_pins>;
++};
++
++&gsw_phy1_led1 {
++	color = <LED_COLOR_ID_GREEN>;
++	function = LED_FUNCTION_LAN;
++	function-enumerator = <1>;
++	active-low;
++	status = "okay";
++};
++
++&gsw_phy2_led1 {
++	color = <LED_COLOR_ID_GREEN>;
++	function = LED_FUNCTION_LAN;
++	function-enumerator = <2>;
++	active-low;
++	status = "okay";
++};
++
++&gsw_phy3_led1 {
++	color = <LED_COLOR_ID_GREEN>;
++	function = LED_FUNCTION_LAN;
++	function-enumerator = <3>;
++	active-low;
++	status = "okay";
++};
++
++&gsw_phy4_led1 {
++	color = <LED_COLOR_ID_GREEN>;
++	function = LED_FUNCTION_LAN;
++	function-enumerator = <4>;
++	active-low;
++	status = "okay";
++};
++
++&gsw_port1 {
++	label = "lan1";
++	status = "okay";
++};
++
++&gsw_port2 {
++	label = "lan2";
++	status = "okay";
++};
++
++&gsw_port3 {
++	label = "lan3";
++	status = "okay";
++};
++
++&gsw_port4 {
++	label = "lan4";
++	status = "okay";
++};
++
++/*
++ * No "econet,bmt" here on purpose: this DTS must not let any driver write
++ * to the NAND. All partitions are read-only.
++ */
++&nand {
++	status = "okay";
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "bootloader";
++			reg = <0x0 0x40000>;
++			read-only;
++		};
++
++		partition@40000 {
++			label = "romfile";
++			reg = <0x40000 0x40000>;
++			read-only;
++		};
++
++		/* image0 (slot A) */
++		partition@80000 {
++			label = "linux";
++			reg = <0x80000 0x2200000>;
++			read-only;
++		};
++
++		/* image1 (slot B) */
++		partition@2280000 {
++			label = "image1";
++			reg = <0x2280000 0x2200000>;
++			read-only;
++		};
++
++		partition@4480000 {
++			label = "image_oflt";
++			reg = <0x4480000 0xf00000>;
++			read-only;
++		};
++
++		partition@5380000 {
++			label = "config";
++			reg = <0x5380000 0x800000>;
++			read-only;
++		};
++
++		partition@5b80000 {
++			label = "log";
++			reg = <0x5b80000 0xc00000>;
++			read-only;
++		};
++
++		partition@6780000 {
++			label = "extfs";
++			reg = <0x6780000 0x600000>;
++			read-only;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				/* extfs item 2: MT7603 EEPROM (0x200 bytes, rest 0xff) */
++				eeprom_extfs_a0044: eeprom@a0044 {
++					reg = <0xa0044 0x400>;
++				};
++
++				/* extfs item 6: MT7663 EEPROM (0x600 bytes, rest 0xff) */
++				eeprom_extfs_e0044: eeprom@e0044 {
++					reg = <0xe0044 0x4da8>;
++				};
++			};
++		};
++
++		partition@6d80000 {
++			label = "bosa";
++			reg = <0x6d80000 0x40000>;
++			read-only;
++		};
++
++		partition@6dc0000 {
++			label = "flag";
++			reg = <0x6dc0000 0x40000>;
++			read-only;
++		};
++
++		partition@6e00000 {
++			label = "flagback";
++			reg = <0x6e00000 0x40000>;
++			read-only;
++		};
++
++		partition@6e40000 {
++			label = "ri";
++			reg = <0x6e40000 0x40000>;
++			read-only;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				macaddr_ri: macaddr@3e {
++					compatible = "mac-base";
++					reg = <0x3e 0x6>;
++					#nvmem-cell-cells = <1>;
++				};
++			};
++		};
++
++		partition@6e80000 {
++			label = "riback";
++			reg = <0x6e80000 0x40000>;
++			read-only;
++		};
++
++		partition@6ec0000 {
++			label = "data";
++			reg = <0x6ec0000 0x6e00000>;
++			read-only;
++		};
++	};
++};
+diff --git a/target/linux/econet/image/Makefile b/target/linux/econet/image/Makefile
+index b9762372ea..f92bd2b008 100644
+--- a/target/linux/econet/image/Makefile
++++ b/target/linux/econet/image/Makefile
+@@ -1,7 +1,7 @@
+ include $(TOPDIR)/rules.mk
+ include $(INCLUDE_DIR)/image.mk
+ 
+-DEVICE_VARS += TRX_MODEL TRX_LOADADDR
++DEVICE_VARS += TRX_MODEL TRX_LOADADDR HDR2_VERSION
+ 
+ define Target/Description
+ 	Build firmware images for EcoNet MIPS based boards.
+@@ -25,6 +25,18 @@ define Build/kernel-trx
+ 	mv $@.new $@
+ endef
+ 
++# Nokia variant of the tclinux header: 0x118 bytes, little-endian, kernel
++# length @0x50, rootfs length @0x54, load address @0x7c, trailer length @0x9c.
++# The Nokia bootloader reads the LZMA kernel from offset 0x118 of the slot,
++# so the 256-byte header from tclinux-trx.sh cannot be used there.
++define Build/tclinux-hdr2
++	$(PYTHON) ./tclinux-hdr2.py --kernel $@ \
++		--version "$(if $(HDR2_VERSION),$(HDR2_VERSION),$(VERSION_DIST)-$(REVISION))" \
++		--loadaddr $(if $(TRX_LOADADDR),$(TRX_LOADADDR),0x80002000) \
++		--output $@.new
++	mv $@.new $@
++endef
++
+ # If TCSUPPORT_FREE_BOOTBASE is enabled, bootloader will decompress the kernel
+ # at 0x80002000 instead of 0x80020000.
+ #
+@@ -41,6 +53,19 @@ define Build/tclinux-free-bootbase-jump
+ 	mv $@.new $@
+ endef
+ 
++# Same as tclinux-free-bootbase-jump (little-endian only), but the stub arms
++# the EcoNet hardware watchdog (30 s) before jumping to the kernel, so a
++# kernel that hangs before its watchdog driver takes over still resets.
++define Build/econet-wdt-jump
++	@[ "$(KERNEL_LOADADDR)" = 0x80020000 ] || { \
++		$(call ERROR_MESSAGE,WARNING: KERNEL_LOADADDR changed); \
++		rm -f $@; \
++	}
++	$(if $(CONFIG_BIG_ENDIAN),$(error econet-wdt-jump is little-endian only))
++	$(PYTHON) ./econet-wdt-jump.py $@ $@.new
++	mv $@.new $@
++endef
++
+ # tclinux bootloader requires LZMA, BUT only provides 7.5MB of space
+ # to decompress into. So we use vmlinuz and decompress twice.
+ define Device/Default
+@@ -56,6 +81,7 @@ define Device/Default
+   UBINIZE_OPTS := -E 5
+   TRX_MODEL :=
+   TRX_LOADADDR :=
++  HDR2_VERSION :=
+ endef
+ 
+ # Kernel in a raw TRX partition, root squashfs in UBI. FACTORY_SIZE must be the
+diff --git a/target/linux/econet/image/econet-wdt-jump.py b/target/linux/econet/image/econet-wdt-jump.py
+new file mode 100755
+index 0000000000..d748a0b08e
+--- /dev/null
++++ b/target/linux/econet/image/econet-wdt-jump.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-only
++"""
++Prepend a "free bootbase" jump stub that first arms the EcoNet hardware
++watchdog (little-endian EN7528 only).
++
++The free-bootbase loader decompresses the image to 0x80002000 and jumps
++there; the kernel must run at 0x80020000, so the stub pads to that address
++(122880 bytes, like Build/tclinux-free-bootbase-jump). Before jumping it
++arms timer 5 of the timer block at 0x1fbf0100 as the watchdog, because the
++loader disables every timer just before it jumps:
++
++  TIMER5_LDV (0x12c) = 30 s at 112.5 MHz (0xc92a69c0, stock's own value)
++  TIMER_CTL  (0x100) |= BIT(25) WDT enable | BIT(5) timer 5 enable
++  WDOG_RLD   (0x138) = 1
++
++If the kernel hangs before the watchdog driver takes over, the board resets
++after 30 s. Only t0-t2 are used; a0-a3 from the loader reach the kernel
++unchanged.
++
++usage: econet-wdt-jump.py <kernel> <out>
++"""
++import struct
++import sys
++
++LOAD = 0x80002000
++KERNEL = 0x80020000
++PAD = KERNEL - LOAD               # 122880
++WDT_LOAD = 0xC92A69C0             # 30 s * 112.5 MHz
++
++STUB = [
++    0x3C08BFBF,                   # lui   t0, 0xbfbf
++    0x3C090000 | (WDT_LOAD >> 16),   # lui   t1, hi(WDT_LOAD)
++    0x35290000 | (WDT_LOAD & 0xFFFF),  # ori   t1, t1, lo(WDT_LOAD)
++    0xAD09012C,                   # sw    t1, 0x12c(t0)   timer5 load
++    0x8D090100,                   # lw    t1, 0x100(t0)   timer ctl
++    0x3C0A0200,                   # lui   t2, 0x0200
++    0x354A0020,                   # ori   t2, t2, 0x0020
++    0x012A4825,                   # or    t1, t1, t2
++    0xAD090100,                   # sw    t1, 0x100(t0)   WDT + timer5 on
++    0x24090001,                   # li    t1, 1
++    0xAD090138,                   # sw    t1, 0x138(t0)   reload
++    0x3C080000 | (KERNEL >> 16),  # lui   t0, hi(KERNEL)
++    0x01000008,                   # jr    t0
++    0x00000000,                   # nop   (delay slot)
++]
++
++def main():
++    kernel = open(sys.argv[1], "rb").read()
++    stub = struct.pack("<%dI" % len(STUB), *STUB)
++    stub += b"\0" * (PAD - len(stub))
++    assert len(stub) == PAD
++    with open(sys.argv[2], "wb") as f:
++        f.write(stub + kernel)
++
++if __name__ == "__main__":
++    main()
+diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
+index 7affa04316..50f85108ac 100644
+--- a/target/linux/econet/image/en7528.mk
++++ b/target/linux/econet/image/en7528.mk
+@@ -57,3 +57,23 @@ define Device/jiofiber_jcow407
+   DEVICE_DTS := en7528_jiofiber_jcow407
+ endef
+ TARGET_DEVICES += jiofiber_jcow407
++
++# Initramfs-only test device: the HDR2 image is meant to be written to one
++# stock slot and booted. The size is checked against the 7480k decompression
++# limit before compression, and the LZMA properties (lc3 lp0 pb2, 8 MiB
++# dictionary) match the stock Nokia kernels.
++define Device/nokia_g-2425g
++  DEVICE_VENDOR := Nokia
++  DEVICE_MODEL := G-2425G
++  DEVICE_DTS := en7528_nokia_g-2425g
++  TRX_LOADADDR := 0x80002000
++  HDR2_VERSION := OpenWrt-g2425g-test
++  KERNEL_INITRAMFS := kernel-bin | append-dtb | econet-wdt-jump | \
++    check-size $$(KERNEL_SIZE) | lzma-no-dict -lc3 -lp0 -pb2 | \
++    tclinux-hdr2
++  # wpad and USB are left out to fit the 7480k decompression buffer; the
++  # radios stay disabled in this test image anyway.
++  DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap iw \
++    -wpad-basic-mbedtls
++endef
++TARGET_DEVICES += nokia_g-2425g
+diff --git a/target/linux/econet/image/tclinux-hdr2.py b/target/linux/econet/image/tclinux-hdr2.py
+new file mode 100755
+index 0000000000..82cf33b61d
+--- /dev/null
++++ b/target/linux/econet/image/tclinux-hdr2.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-only
++"""
++Build the 0x118-byte little-endian "HDR2" tclinux header used by the Nokia
++G-2425G (EN7528) bootloader. This is NOT the 256-byte header written by
++tclinux-trx.sh: the Nokia loader reads the LZMA kernel from slot offset 0x118.
++
++Layout (all u32 little-endian, every other byte zero):
++  0x00  magic "HDR2"
++  0x04  header length (0x118)
++  0x08  total length = 0x118 + kernel + rootfs + trailer
++  0x0c  CRC-32/JAMCRC (~crc32) of image[0x118:total]
++  0x10  version string, NUL padded (max 31 chars)
++  0x50  kernel length
++  0x54  rootfs length
++  0x7c  load / decompress address
++  0x9c  trailer length
++
++Output = header | kernel | rootfs | trailer (no padding).
++"""
++
++import argparse
++import struct
++import sys
++import zlib
++
++HDR_LEN = 0x118
++MAGIC = b"HDR2"
++
++
++def build(kernel, rootfs=b"", trailer=b"", version="", loadaddr=0x80002000):
++    ver = version.encode("ascii")
++    if len(ver) > 31:
++        raise ValueError("version string longer than 31 bytes")
++    payload = kernel + rootfs + trailer
++    total = HDR_LEN + len(payload)
++    if total > 0xFFFFFFFF:
++        raise ValueError("image too large")
++
++    hdr = bytearray(HDR_LEN)
++    struct.pack_into("<4sIII", hdr, 0x00, MAGIC, HDR_LEN, total,
++                     (~zlib.crc32(payload)) & 0xFFFFFFFF)
++    hdr[0x10:0x10 + len(ver)] = ver
++    struct.pack_into("<II", hdr, 0x50, len(kernel), len(rootfs))
++    struct.pack_into("<I", hdr, 0x7C, loadaddr)
++    struct.pack_into("<I", hdr, 0x9C, len(trailer))
++    return bytes(hdr) + payload
++
++
++def read(path):
++    if not path:
++        return b""
++    with open(path, "rb") as f:
++        return f.read()
++
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__,
++                                formatter_class=argparse.RawDescriptionHelpFormatter)
++    p.add_argument("--kernel", required=True, help="LZMA kernel payload")
++    p.add_argument("--rootfs", help="optional rootfs segment")
++    p.add_argument("--trailer", help="optional trailer segment")
++    p.add_argument("--version", required=True, help="version string (<=31 chars)")
++    p.add_argument("--loadaddr", default="0x80002000",
++                   help="decompress address (default 0x80002000)")
++    p.add_argument("--max-kernel", type=lambda s: int(s, 0), default=0,
++                   help="fail if the kernel segment is larger than this")
++    p.add_argument("--output", required=True, help="output file")
++    a = p.parse_args()
++
++    kernel = read(a.kernel)
++    if not kernel:
++        sys.exit("tclinux-hdr2: empty kernel")
++    if a.max_kernel and len(kernel) > a.max_kernel:
++        sys.exit("tclinux-hdr2: kernel %d bytes > limit %d" %
++                 (len(kernel), a.max_kernel))
++
++    img = build(kernel, read(a.rootfs), read(a.trailer), a.version,
++                int(a.loadaddr, 0))
++    with open(a.output, "wb") as f:
++        f.write(img)
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.56.1
+

@@ -1,0 +1,227 @@
+From efcc6330a19497ee03a39b8d37725c3203dac666 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 03:20:16 +0530
+Subject: [PATCH 3/6] econet: en7528: G-2425G test image fits the stock bootram
+
+The stock bootram copies the LZMA kernel to 0x80002000 + 4*len before
+decoding and overwrites itself (at 0x81f00000) unless kernel_len is
+below ~0x62fee8. Enforce 0x5f0000 via HDR2_MAX_KERNEL and drop Wi-Fi,
+PPP, firewall and DHCP from the test image.
+
+airoha_wdt on EN7528: only set the timer/watchdog enable bits (never
+WDT_TIMER_INTERRUPT, which stock never sets) and change the timeout
+without stopping the watchdog. bootargs: airoha_wdt.nowayout=1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts |  3 +-
+ target/linux/econet/image/Makefile            |  4 +-
+ target/linux/econet/image/en7528.mk           | 22 +++--
+ ...atchdog-airoha-support-econet-en7528.patch | 91 +++++++++++++++++--
+ 4 files changed, 103 insertions(+), 17 deletions(-)
+
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index a32c33517e..273c3afe6c 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -65,8 +65,9 @@
+ 		 * one-shot slot record). watchdog.open_timeout: if userspace
+ 		 * (procd) has not opened /dev/watchdog 120 s after the driver
+ 		 * took over the running watchdog, stop feeding it -> reset.
++		 * airoha_wdt.nowayout: userspace can never switch it off.
+ 		 */
+-		bootargs = "console=ttyS0,115200 panic=5 oops=panic watchdog.open_timeout=120 ubi.mtd=g2425g-test-no-ubi";
++		bootargs = "console=ttyS0,115200 panic=5 oops=panic watchdog.open_timeout=120 airoha_wdt.nowayout=1 ubi.mtd=g2425g-test-no-ubi";
+ 		/*
+ 		 * Stock Linux only sees RAM below 0x0f000000; the top of RAM is
+ 		 * kept out of the usable range, as on the RAM-booted community
+diff --git a/target/linux/econet/image/Makefile b/target/linux/econet/image/Makefile
+index f92bd2b008..41f1927a21 100644
+--- a/target/linux/econet/image/Makefile
++++ b/target/linux/econet/image/Makefile
+@@ -1,7 +1,7 @@
+ include $(TOPDIR)/rules.mk
+ include $(INCLUDE_DIR)/image.mk
+ 
+-DEVICE_VARS += TRX_MODEL TRX_LOADADDR HDR2_VERSION
++DEVICE_VARS += TRX_MODEL TRX_LOADADDR HDR2_VERSION HDR2_MAX_KERNEL
+ 
+ define Target/Description
+ 	Build firmware images for EcoNet MIPS based boards.
+@@ -33,6 +33,7 @@ define Build/tclinux-hdr2
+ 	$(PYTHON) ./tclinux-hdr2.py --kernel $@ \
+ 		--version "$(if $(HDR2_VERSION),$(HDR2_VERSION),$(VERSION_DIST)-$(REVISION))" \
+ 		--loadaddr $(if $(TRX_LOADADDR),$(TRX_LOADADDR),0x80002000) \
++		$(if $(HDR2_MAX_KERNEL),--max-kernel $(HDR2_MAX_KERNEL)) \
+ 		--output $@.new
+ 	mv $@.new $@
+ endef
+@@ -82,6 +83,7 @@ define Device/Default
+   TRX_MODEL :=
+   TRX_LOADADDR :=
+   HDR2_VERSION :=
++  HDR2_MAX_KERNEL :=
+ endef
+ 
+ # Kernel in a raw TRX partition, root squashfs in UBI. FACTORY_SIZE must be the
+diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
+index 50f85108ac..07cd08fa43 100644
+--- a/target/linux/econet/image/en7528.mk
++++ b/target/linux/econet/image/en7528.mk
+@@ -58,22 +58,28 @@ define Device/jiofiber_jcow407
+ endef
+ TARGET_DEVICES += jiofiber_jcow407
+ 
+-# Initramfs-only test device: the HDR2 image is meant to be written to one
+-# stock slot and booted. The size is checked against the 7480k decompression
+-# limit before compression, and the LZMA properties (lc3 lp0 pb2, 8 MiB
+-# dictionary) match the stock Nokia kernels.
++# Initramfs-only test device: the HDR2 image is written to stock slot B
++# and booted once. LZMA properties (lc3 lp0 pb2, 8 MiB dictionary) match
++# the stock Nokia kernels; see the size note below.
+ define Device/nokia_g-2425g
+   DEVICE_VENDOR := Nokia
+   DEVICE_MODEL := G-2425G
+   DEVICE_DTS := en7528_nokia_g-2425g
+   TRX_LOADADDR := 0x80002000
+   HDR2_VERSION := OpenWrt-g2425g-test
++  HDR2_MAX_KERNEL := 0x5f0000
+   KERNEL_INITRAMFS := kernel-bin | append-dtb | econet-wdt-jump | \
+     check-size $$(KERNEL_SIZE) | lzma-no-dict -lc3 -lp0 -pb2 | \
+     tclinux-hdr2
+-  # wpad and USB are left out to fit the 7480k decompression buffer; the
+-  # radios stay disabled in this test image anyway.
+-  DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap iw \
+-    -wpad-basic-mbedtls
++  # Minimal boot/SSH test image. The stock bootram copies the LZMA kernel
++  # to 0x80002000 + 4*len (len = (kernel_len + 0x10118) & ~0xffff) before
++  # decoding, which overruns the bootram itself at 0x81f00000 unless
++  # kernel_len < 0x62fee8; tclinux-hdr2 enforces 0x5f0000 for margin.
++  # Wi-Fi, PPP, firewall, DHCP and the package manager are left out.
++  DEVICE_PACKAGES := -kmod-mt7603 -kmod-mt7615e -kmod-mt7663-firmware-ap \
++    -wpad-basic-mbedtls -iw -wifi-scripts -wireless-regdb \
++    -ppp -ppp-mod-pppoe -firewall4 -nftables -kmod-nft-offload \
++    -dnsmasq -odhcpd-ipv6only -odhcp6c -apk-mbedtls -ca-bundle \
++    -nand-utils -procd-ujail -procd-seccomp
+ endef
+ TARGET_DEVICES += nokia_g-2425g
+diff --git a/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
+index a7243ad9e5..1c0e0d17b0 100644
+--- a/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
++++ b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
+@@ -8,12 +8,72 @@ and if the watchdog is already running at probe (armed by boot code),
+ reprogram it to our timeout and mark it WDOG_HW_RUNNING so the watchdog core
+ keeps it fed until userspace takes over.
+ 
++On EN7528 only the timer and watchdog enable bits are set (stock firmware
++never sets WDT_TIMER_INTERRUPT), and the timeout is changed by rewriting the
++load value and reloading, never by stopping the watchdog.
++
+ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+ ---
+-diff --color -ruN a/drivers/watchdog/airoha_wdt.c b/drivers/watchdog/airoha_wdt.c
++diff -ruN a/drivers/watchdog/airoha_wdt.c b/drivers/watchdog/airoha_wdt.c
+ --- a/drivers/watchdog/airoha_wdt.c	2026-12-01 02:49:52.448392610 +0530
+-+++ b/drivers/watchdog/airoha_wdt.c	2026-12-01 02:49:52.457478565 +0530
+-@@ -164,6 +164,21 @@
+++++ b/drivers/watchdog/airoha_wdt.c	2026-12-01 03:10:45.128389947 +0530
++@@ -33,9 +33,17 @@
++ #define WDT_RELOAD			0x38
++ #define   WDT_RLD			BIT(0)
++ 
+++struct airoha_wdt_soc_data {
+++	/* TIMER_CTRL bits set by start() */
+++	u32 ctrl_enable;
+++	/* change the timeout without stopping the watchdog */
+++	bool live_timeout;
+++};
+++
++ /* Airoha watchdog structure description */
++ struct airoha_wdt_desc {
++ 	struct watchdog_device wdog_dev;
+++	const struct airoha_wdt_soc_data *soc;
++ 	unsigned int wdt_freq;
++ 	void __iomem *base;
++ };
++@@ -57,7 +65,7 @@
++ 	u32 val;
++ 
++ 	val = readl(airoha_wdt->base + TIMER_CTRL);
++-	val |= (WDT_TIMER_ENABLE | WDT_ENABLE | WDT_TIMER_INTERRUPT);
+++	val |= airoha_wdt->soc->ctrl_enable;
++ 	writel(val, airoha_wdt->base + TIMER_CTRL);
++ 	val = wdog_dev->timeout * airoha_wdt->wdt_freq;
++ 	writel(val, airoha_wdt->base + WDT_TIMER_LOAD_VALUE);
++@@ -91,8 +99,17 @@
++ 
++ static int airoha_wdt_set_timeout(struct watchdog_device *wdog_dev, unsigned int timeout)
++ {
+++	struct airoha_wdt_desc *airoha_wdt = watchdog_get_drvdata(wdog_dev);
+++
++ 	wdog_dev->timeout = timeout;
++ 
+++	if (airoha_wdt->soc->live_timeout) {
+++		/* new load value takes effect on the reload */
+++		writel(timeout * airoha_wdt->wdt_freq,
+++		       airoha_wdt->base + WDT_TIMER_LOAD_VALUE);
+++		return airoha_wdt_ping(wdog_dev);
+++	}
+++
++ 	if (watchdog_active(wdog_dev)) {
++ 		airoha_wdt_stop(wdog_dev);
++ 		return airoha_wdt_start(wdog_dev);
++@@ -136,6 +153,10 @@
++ 	if (!airoha_wdt)
++ 		return -ENOMEM;
++ 
+++	airoha_wdt->soc = of_device_get_match_data(dev);
+++	if (!airoha_wdt->soc)
+++		return -ENODEV;
+++
++ 	airoha_wdt->base = devm_platform_ioremap_resource(pdev, 0);
++ 	if (IS_ERR(airoha_wdt->base))
++ 		return PTR_ERR(airoha_wdt->base);
++@@ -164,6 +185,21 @@
+  	watchdog_set_nowayout(wdog_dev, nowayout);
+  	watchdog_stop_on_unregister(wdog_dev);
+  
+@@ -35,15 +95,32 @@ diff --color -ruN a/drivers/watchdog/airoha_wdt.c b/drivers/watchdog/airoha_wdt.
+  	ret = devm_watchdog_register_device(dev, wdog_dev);
+  	if (ret)
+  		return ret;
+-@@ -195,6 +210,7 @@
++@@ -193,8 +229,23 @@
++ 	return 0;
++ }
+  
+++static const struct airoha_wdt_soc_data en7581_soc_data = {
+++	.ctrl_enable = WDT_TIMER_ENABLE | WDT_ENABLE | WDT_TIMER_INTERRUPT,
+++};
+++
+++/*
+++ * EN7528: stock firmware and boot code only ever set the timer and watchdog
+++ * enable bits (never WDT_TIMER_INTERRUPT), and the watchdog is never
+++ * stopped to change its timeout.
+++ */
+++static const struct airoha_wdt_soc_data en7528_soc_data = {
+++	.ctrl_enable = WDT_TIMER_ENABLE | WDT_ENABLE,
+++	.live_timeout = true,
+++};
+++
+  static const struct of_device_id airoha_wdt_of_match[] = {
+- 	{ .compatible = "airoha,en7581-wdt", },
+-+	{ .compatible = "econet,en7528-wdt", },
++-	{ .compatible = "airoha,en7581-wdt", },
+++	{ .compatible = "airoha,en7581-wdt", .data = &en7581_soc_data },
+++	{ .compatible = "econet,en7528-wdt", .data = &en7528_soc_data },
+  	{ },
+  };
+  
+-diff --color -ruN a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
++diff -ruN a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+ --- a/drivers/watchdog/Kconfig	2026-12-01 02:49:52.448343819 +0530
+ +++ b/drivers/watchdog/Kconfig	2026-12-01 02:49:52.457401775 +0530
+ @@ -422,7 +422,7 @@
+-- 
+2.56.1
+
