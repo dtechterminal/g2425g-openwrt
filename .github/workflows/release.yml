@@ -140,7 +140,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          gh release create "$TAG" --verify-tag --title "OpenWrt for the Nokia G-2425G $TAG" \
+          gh release create "$TAG" --verify-tag --prerelease --title "OpenWrt for the Nokia G-2425G $TAG" \
             --notes-file release-notes.md \
             install.sh install-from-pc.sh slotcompose slotwrite bootflag SHA256SUMS \
             openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin \
