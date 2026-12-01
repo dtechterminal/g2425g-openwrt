@@ -212,14 +212,14 @@ This writes `/some/private/dir/airoha-voice/{DXS_FW.bin,DXS_BBD_IBB12.bin}` and 
 - **On the box:** copy the files to `/lib/firmware/airoha-voice/`. The `g2425g-fxs` package's keep.d entry keeps them across sysupgrade.
 
 ### 8.4 Build an FXS-capable image (step 1, build host only)
-1. In `openwrt/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi`, change `status = "disabled"` to `"okay"` on `pcm0`, `csi0` and `dxs_fxs`. Leave `reset-gpios` commented out.
-2. Optionally add the firmware (§8.3).
-3. Run `make -j$(nproc)`, then check the kernel size (`kernel_len` at 0x50 of the HDR2 `kernel` member of the sysupgrade tar must be ≤ 0x5f0000).
+1. Build with `G2425G_FXS_DT=1 make -j$(nproc)` (openwrt patch 0010). `en7528.mk` then passes `-DG2425G_FXS_DT_ENABLE` to the DTS preprocessor, and the dtsi sets `pcm0`, `csi0` and `dxs_fxs` to `"okay"`. Without the variable they stay `"disabled"`, so CI and release builds are unchanged. `reset-gpios` stays commented out either way. Since 2026-12-01 every local test image is built with the switch.
+2. Optionally add the firmware (§8.3), or copy it to the box.
+3. Check the kernel size: `kernel_len` is the **little-endian** u32 at 0x50 of the HDR2 `kernel` member of the sysupgrade tar, and it must be ≤ 0x5f0000. Then run `make -C tools/flash test`.
 4. Install the image with the usual sysupgrade into slot B.
 
-An image with the nodes enabled is still inert at boot: the modules are not loaded and the init script is off. Do not commit the `okay` edit to the default image.
+An image with the nodes enabled is still inert at boot: the modules are not loaded and the init script is off.
 
-### 8.5 Bring-up stages, each one needs the owner's go-ahead at that moment
+### 8.5 Bring-up stages (as planned before §9; the procedure that was actually used is in §9.7)
 All of these steps load modules that write SoC registers:
 - PCM clock: chip SCU 0x12c/0x130;
 - pin mux 0x15c: PCM1 pins GPIO12-15;
@@ -270,3 +270,133 @@ Or sysupgrade back to an image with the nodes disabled.
 ### 8.7 Image impact (build of 2026-12-01)
 - HDR2 `kernel_len` went from 0x36d2c2 to 0x36d561. Only the DTB changed. That is well under the 0x5f0000 limit (margin 0x282a9f).
 - The squashfs rootfs went from 6,301,696 to 6,386,688 bytes (+83 KB), and the sysupgrade file from 9,902,346 to 9,994,506 bytes.
+
+## 9. Bring-up log (2026-12-01, on the box)
+
+First run of the FXS stack on real hardware. Image: the test image plus `G2425G_FXS_DT=1` (§8.4); dev flavour. Firmware: the owner's own `DXS_FW.bin` / `DXS_BBD_IBB12.bin`, copied to `/lib/firmware/airoha-voice/` on the box (overlay, kept by keep.d), not in any image. Every step was done by hand, after boot, with the image committed (`g2425g-bootflag show`: w0 commit = 1). Each risky step wrote an `fxs-step: …` marker to `/dev/kmsg` first, so a hang would show the last step in ramoops. Nothing autoloads: `g2425g-fxs.main.enabled` stayed 0, and there is no rc.d link for g2425g-fxs or asterisk.
+
+**GPIO2 was never driven, exported or claimed**, and `reset-gpios` stays commented out. It was not needed: the DXS answers with GPIO2 left as the bootloader set it (§9.1). GPIO16/18/21/38 were not touched.
+
+### 9.1 Read-only pre-check (register reads, before any module)
+| Register | Value | Meaning |
+|---|---|---|
+| GPIO data 0x1fbf0204 | bit 2 = 1 | GPIO2 reads **high** |
+| GPIO output enable 0x1fbf0214 | bit 2 = 0 | GPIO2 is an **input** (debugfs: "input enabled, bias disabled", UNCLAIMED). So the DXS reset (active low) is held released by board pull-up: no GPIO action needed. |
+| chip SCU 0x15c | 0x00002aa0 | pcm1 (bit 19), pcm_spi (18), pcm_int (17), PCM reset pad (16) all clear |
+| chip SCU 0x130 / 0x12c | 0x00230000 / 0x8 | PCM clock config partly preset; enable bit 0 and the 0xc00 route clear |
+| SYS SCU 0x94 | 0x820 | interface nibble 0 (SPI) |
+| SYS SCU 0x834 | 0 | no block in reset |
+| CSI wrapper 0x1fbd1000 / +0x10 | 0x19030303 / 0x19 | reset value / already enabled |
+
+### 9.2 Register changes made by the modules (identify run)
+| After | 0x15c | 0x130 | 0x94 | GPIO data bits 12-15 |
+|---|---|---|---|---|
+| en75xx-pcm (pinctrl pcm1 mux) | 0x00082aa0 (bit 19 set) | – | – | 0xf → 0xa |
+| en75xx-isi-spi (CSI quirks) | – | 0x00230c01 (stock free-running value) | 0x825 (CSI) | → 0x0 |
+
+GPIO2 (data bit 2) stayed 1 throughout; output enable never changed. SYS 0x834 reads 0 afterwards (pulses only).
+
+### 9.3 Failures found and fixed (packages/en75xx-voip/patches)
+1. **`en75xx-isi-spi: error -ENOTSUPP: cannot pulse the ISI reset`** (probe -524). clk-en7523's reset controller (`airoha,en7523-scu`) implements only assert/deassert/status, so `reset_control_reset()` fails. **Patch 002**: `en75xx_reset_pulse()` falls back to assert, 5 ms, deassert (stock `SPI_Reset` timing) for the CSI wrapper, the PCM soft reset and ZSI.
+2. **`DXS bring-up failed` -EIO in 37 ms** (access test). drv_tapi_dxs `dxs_is_csi()` only knew `airoha,en7523-csi-spi` and `econet,en751221-csi-spi`, so on `econet,en7528-csi-spi` it used plain-SPI framing instead of the OEM CSI quirks (10-byte read response, byte 0 discarded, duplicated register writes). **Patch 003** adds the EN7528 compatible.
+3. **Patch 004** (tooling, not a fix): `maxlinear,pcm-timeslots = <rx tx>` / `pcm_rx_slot`, `pcm_tx_slot` override the DXS timeslots of line 0, and `test_loop=1` closes the DXS 8 kHz loop in voice mode (`IFX_TAPI_TEST_LOOP`, `En8kLoop`), for PCM slot discovery without a phone. `en75xx-looptest` (package en75xx-fxs-bench-test) writes a tone and measures what comes back.
+4. **Patch 005**: restores the SoC PCM slot table after the shared ISI/PCM reset, and adds `rx_byteswap` for the capture byte order (§9.5).
+
+`rmmod` of the whole stack, drv_tapi_dxs included, works (tested repeatedly, with and without a bound DXS).
+
+### 9.4 Stage results (`/etc/init.d/g2425g-fxs load MODE`)
+All stages **passed**, each from a clean unload:
+
+```
+identify : en75xx-isi-spi 1fbd1000.spi: CSI mode selected, wrapper enabled
+           en75xx-isi-spi 1fbd1000.spi: CSI SPI controller ready (status ACK read/OR/write, ...)
+           duslicxs spi1.0: DXS TAPI device 0 bound (reset external, IRQ 0)
+           en75xx-dxs-fxs dxs-fxs: DXS 0: starting basic access test (identify mode)
+           en75xx-dxs-fxs dxs-fxs: DXS access test passed; no firmware/BBD or linefeed started
+firmware : DXS ROM: HW 0xc FW 0x2000000, 1 FXS
+           en75xx-dxs-init: device 0 runtime HOST_CFG: requested=0x6 read=0x6 status=0x0
+           DXS firmware running: HW 0xc FW 0x2010100, 1 FXS
+           DXS after firmware download: HW 0xc FW 0x2010100, 1 FXS (expected FW 0x2010100)
+           DXS firmware test passed; no BBD, PCM activation or linefeed started
+start    : DXS after DEV_START: HW 0xc FW 0x2010100, 1 FXS (expected FW 0x2010100)
+           DXS DEV_START test passed; ...
+bbd      : DXS DEV_START completed; loading BBD airoha-voice/DXS_BBD_IBB12.bin (498 bytes)
+           en75xx-dxs-bbd: device 0 BBD blocks complete, before calibration: FW 0x2010100 (expected 0x2010100)
+           DXS BBD blocks test passed; calibration pending; ...
+calibrate: en75xx-dxs-alm: device 0 channel 1 calibration start status=0x0
+           DXS BBD accepted: 498 bytes, topology IBB12
+           DXS after calibration, before PCM activation: HW 0xc FW 0x2010100, 1 FXS (expected ...)
+           DXS calibration test passed; no PCM activation or linefeed started
+voice    : DXS PCM: 4096000 Hz, TX/RX edges 0/1, offsets 7/1 bits
+           FXS 0: PCM channel 0, TX/RX bits 32/32 (DXS RX/TX slots 4/4)
+           registered PEF32001 as /dev/en75xx-fxs0 on PCM channel 0
+```
+
+Voice mode, line checks without a phone (`en75xx-test /dev/en75xx-fxs0 info` / `hook 3`):
+- `SLIC=PEF32001 ABI=1 channel=0 rate=8000 bits=16 frame=80 caps=0xf` (ring, hook, linefeed, PCM)
+- `hook=on-hook linefeed=1 (standby) faults=0x0`: the line idles normally with the DC/DC up and no fault event.
+- PCM DMA runs at the right rate: RX 47,840 bytes in 3 s (8000 samples/s × 2 bytes), `dma_errors=0`. The PCM block has no IRQ in the DT (`irq=-6`); the driver polls.
+- The bridge derives DXS slots 4/4 from the SoC default (bit 32 both ways); stock uses RX 4 / TX 3 (§2.4). See §9.5.
+
+### 9.5 PCM slots and sample byte order, found without a phone
+Tools: `test_loop=1` (patch 004: the DXS loops its PCM input back to its PCM output, digitally) and `en75xx-looptest` (package en75xx-fxs-bench-test). The tool writes a 1 kHz sine (peak 8192) and measures the share of the energy at 1 kHz in what it reads back, under four byte orders. Its `hwtone` mode instead has the DXS tone generator (`hardware_tones=1`) play 1 kHz on the open line and reads what the line hybrid returns, which checks the receive direction on its own. Echo canceller and ALC off (`en75xx_pcm lec_enable=0 alc_enable=0`).
+
+1. **The SoC slot table is lost at every load (fixed in patch 005).** On EN7528 the CSI wrapper shares its reset line with PCM. en75xx-isi-spi pulses it at probe (now that patch 002 makes the pulse work), so `PCM_TX/RX_SLOT0` (0x1fbd0004 / 0x1fbd0014) fall back to the reset value 0x00080000 (channel 0 at bit 0, 8-bit). en75xx-pcm still believes its interface is programmed (`preserve_interface`), so the DT table (0x10301020: channel 0 at bit 32, 16-bit) is never written again. The SoC then reads the wrong bits: a first sweep of DXS slots 3-5 read **all zeros** for every pair. Only one load, the first after boot, happened to work. `preserve_interface=0` is no way out: the PCM soft reset hits the same shared line and the next DXS command fails (`TAPI command … failed`). **Patch 005**: en75xx-slic-dxs calls `en75xx_pcm_iface_kick()` at probe, before the first DXS access. That rewrites the table with a CFG_VALID clear→set edge, the same as writing it by hand with devmem between the drv_tapi_dxs load and the bridge load, which is how it was tested first.
+2. **Slots.** With the table restored, both self-consistent pairings work identically: SoC bit 32/32 with DXS RX/TX 4/4 (the bridge's default derivation), and SoC TX 32 / RX 24 with DXS 4/3 (stock). Loop: tone share 1.000 with an exact peak of 8192, `rx_overruns`/`tx_underruns`/`dma_errors` +0. So the DXS honours the override, and either works. **Keep the default 4/4; `maxlinear,pcm-timeslots` is not needed.**
+3. **Byte order (patch 005, `rx_byteswap`).** With the EN7528 default pair swap (`swap_samples`), playback is right, but capture comes back with the two bytes of every sample swapped as well. The result is the same in loop mode (share 1.000 only after the extra swap) and in hwtone mode, which does not involve the playback direction (0.998 only after the extra swap; 0.487 for the driver's existing `airoha,pcm-big-endian` variant, which byte-swaps without the pair swap). Since the loop returns playback exactly once capture is corrected, playback needs no change. Patch 005 adds `en75xx_pcm rx_byteswap` (-1 = DT `airoha,pcm-rx-byteswap`, 0, 1), and g2425g-fxs (r3) loads en75xx-pcm with `rx_byteswap=1`. After that, "as read" gives share 1.000 (loop) and 0.998 (line hybrid, RMS ≈ 3470, about -19 dBFS for -10 dBm sent).
+
+Ringing (allowed by the owner late in the session; nothing attached to the RJ11): `asterisk -rx "en75xx ring 0 on"` is accepted with no fault event. A SIP INVITE to 200 from the LAN gives `100 Trying`, `180 Ringing`, `Dial(EN75XX/0)` with the line in state `ringing`, then CANCEL, 487, and the line back to idle.
+
+### 9.6 Asterisk test config (hand-made, LAN only; not the product config)
+Package g2425g-voice generates the real configs from UCI (its default `enabled=0` leaves `/etc/asterisk` alone, so the two do not collide). This is only a bench setup. Files: `fxs/asterisk-test/` in this repo, installed by `fxs/asterisk-test/install.sh` (runs on the box) into `/etc/asterisk/` (root:asterisk 0640; originals kept as `*.orig`):
+
+| File | Content |
+|---|---|
+| `en75xx.conf` | `[line0] device=/dev/en75xx-fxs0, context=fxs-test, immediate=no, extension=s, hardware_dtmf=no, hardware_tones=no` (`g2425g-fxs-test start hotline` switches to `immediate=yes`) |
+| `extensions.conf` | `[fxs-test]` (dialled from the handset): `600` Answer + Echo, `100` Dial(PJSIP/softphone), `s` (hot line only) Ringing, Wait(3), Answer, Echo. `[softphone]`: `200` Dial(EN75XX/0,30), `600` Echo |
+| `/usr/sbin/g2425g-fxs-test` | `start [hotline]` / `stop` / `status`: loads the FXS stack (`g2425g-fxs load voice`), fixes device permissions, sets `asterisk.general.enabled=1` **uncommitted** and (re)starts Asterisk; `stop` undoes all of it. Nothing survives a reboot. |
+| `pjsip.conf` | one UDP transport bound to **192.168.1.254:5060**; ACL deny all, permit 192.168.1.0/24; endpoint/auth/aor `softphone` (ulaw/alaw, `media_address=192.168.1.254`, `bind_rtp_to_media_address=yes`, `direct_media=no`, rfc4733 DTMF). No trunk, no outbound registration. |
+| `rtp.conf` | RTP 10000-10100 |
+| `modules.conf` | autoload, plus noload for hep, outbound registration, phoneprov, http websocket |
+| `softphone.password` | generated on the box (0600; `sha256sum` of random bytes, busybox here has neither `base64` nor `od`); never leaves it |
+
+chan_en75xx options that matter on this board:
+- `immediate=no` (default here): dial tone from Asterisk's indications, digits detected in software from the line audio (needs the §9.5 byte-order fix). A line with no digits within 16 s gets congestion and hangs up (`FIRST_DIGIT_TIMEOUT`). `immediate=yes` + `extension=s` gives a hot line that does not depend on DTMF detection.
+- `hardware_tones` only helps if `en75xx-slic-dxs` is loaded with `hardware_tones=1`. It is off by default, so dial/ring tones are software (Asterisk indications) through PCM.
+- `hardware_dtmf=no`: the bridge reports no digits out of band.
+- Asterisk runs as user `asterisk`. `/dev/en75xx-fxs0` is created root-only (0600); `/etc/init.d/en75xx-fxs-perms start` (or its hotplug hook) makes it root:asterisk 0660. Load the voice stack before starting Asterisk, or chan_en75xx stays "Not Running" until Asterisk restarts. That is why Asterisk is not a boot service here: `g2425g-fxs-test start` does both, in order.
+- Not in this build: `app_milliwatt`/`PlayTones` and `res_clioriginate` (`channel originate`). `en75xx ring <line> on|off` rings a line directly from the CLI.
+
+Packages installed (from the local build, `apk add --allow-untrusted`): asterisk, asterisk-pjsip, -res-pjproject, -res-sorcery, -res-http-websocket, -res-rtp-asterisk, -bridge-simple, -codec-ulaw, -codec-alaw, asterisk-chan-en75xx, libpj*, plus the dependencies missing from the image: libcap, libedit, libncurses6, terminfo, libopenssl3, libatomic1, libsqlite3-0, libstdcpp6, libxml2-16. Overlay use: about 7 MB of 12.7 MB. A sysupgrade wipes them (only config is kept), so install again after each flash.
+
+Verified with the service started by hand (UCI enable left uncommitted): the only listening socket is `udp 192.168.1.254:5060` (asterisk); `res_pjsip_acl` running; AMI disabled, no HTTP/websocket listener, no outbound registration. Stopped again, `asterisk.general.enabled` = 0, no `/etc/rc.d` link.
+
+Re-verified on the 08:36 UTC image (FXS r5, g2425g-fxs r3): listener `udp 192.168.1.254:5060` only; a digest REGISTER from the LAN as `softphone` gets 401, then 200 OK.
+
+### 9.7 How to test, and the owner's handset test
+Everything is by hand. After a reboot nothing FXS-related runs.
+
+```
+ssh root@192.168.1.254
+g2425g-fxs-test start          # load DXS stack (voice), then Asterisk; ~15 s
+g2425g-fxs-test status         # line 0 on-hook/idle, Asterisk running
+g2425g-fxs-test stop           # Asterisk off, modules unloaded, UCI delta reverted
+```
+
+Owner handset test (analog phone on the box's RJ11 phone port):
+1. If `g2425g-fxs-test status` says Asterisk is stopped, run `g2425g-fxs-test start`.
+2. Lift the handset: dial tone. Dial **600**: your own voice comes back (echo test).
+3. If no dial tone, or dialling does nothing: `g2425g-fxs-test start hotline`, then lift the handset. You hear about 3 s of ringback, then your voice is echoed back, with no digits needed.
+4. Softphone (any SIP app on the LAN): server `192.168.1.254`, UDP 5060, user `softphone`, password from `cat /etc/asterisk/softphone.password`. Dial **200**: the handset rings; answer it and talk. Dial **600** from the softphone to check the softphone alone. From the handset, **100** calls the softphone.
+5. Done: `g2425g-fxs-test stop`.
+
+What to report back: dial tone yes/no; whether the echo sounds clean or garbled (garbled means byte order, §9.5); whether the handset rings on 200; and `dmesg | grep -i -e dxs -e en75xx | tail` plus `asterisk -rx "en75xx show lines"` if anything fails.
+
+Lower-level: `/etc/init.d/g2425g-fxs load MODE` (identify … voice) / `unload` / `info`; loop test: load by hand as in §9.5 with `test_loop=1`, then `en75xx-looptest /dev/en75xx-fxs0 4 1000`.
+
+### 9.8 Box resets during this session
+- ~08:01 UTC: intentional, the first trial sysupgrade (FXS DT image), committed fine.
+- ~08:04:30 UTC: one **unexplained** silent reset in the boot after that, after the commit, with **no FXS modules loaded**. ramoops of that boot shows nothing unusual. Not reproduced since; not attributed to FXS.
+- Another reboot that morning came from the GPON agent's own sysupgrade (FXS DT disabled in that build) and a hang about 181 s after its ux3320 probe; see the GPON notes.
+- ~08:36 UTC: intentional combined sysupgrade (current tree + `G2425G_FXS_DT=1` + GPON state). Healthy and committed. All FXS work since then (module loads, the §9.5 tests, Asterisk, ringing) ran without a reset.
+- GPIO2: late in the session the owner allowed driving it if needed. It never was needed and was never touched.

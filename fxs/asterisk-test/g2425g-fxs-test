@@ -1,0 +1,65 @@
+#!/bin/sh
+# G-2425G FXS TEST helper: hand-made test setup, not the product voice model
+# (package g2425g-voice owns that). Installed by fxs/asterisk-test/install.sh.
+#
+#   g2425g-fxs-test start [hotline]   load the FXS stack, start Asterisk
+#   g2425g-fxs-test stop              stop Asterisk, unload the FXS stack
+#   g2425g-fxs-test status
+#
+# Nothing here survives a reboot: modules are loaded by hand, and Asterisk
+# is enabled only in the uncommitted UCI delta (asterisk.general.enabled
+# stays 0 on flash), so the box always boots without FXS or Asterisk.
+set -u
+DEV=/dev/en75xx-fxs0
+CONF=/etc/asterisk/en75xx.conf
+
+ast_cli() { asterisk -rx "$1" 2>/dev/null; }
+
+case "${1:-}" in
+start)
+	if ! /usr/sbin/g2425g-bootflag show 2>/dev/null | grep -qE "^  w0 commit +=  ?1 \("; then
+		echo "running slot is not committed yet; try again once boot is healthy" >&2
+		exit 1
+	fi
+	if [ ! -c "$DEV" ]; then
+		/etc/init.d/g2425g-fxs load voice || exit 1
+	fi
+	[ -c "$DEV" ] || { echo "$DEV missing after load" >&2; exit 1; }
+	/etc/init.d/en75xx-fxs-perms start
+	case "${2:-}" in
+	hotline) imm=yes ;;
+	*) imm=no ;;
+	esac
+	sed -i "s/^immediate *=.*/immediate     = $imm/" "$CONF"
+	uci -q set asterisk.general.enabled=1	# not committed
+	/etc/init.d/asterisk restart
+	i=0
+	while [ $i -lt 20 ] && ! ast_cli "en75xx show lines" | grep -q fxs0; do
+		sleep 1; i=$((i + 1))
+	done
+	ast_cli "en75xx show lines"
+	[ "$imm" = yes ] && echo "hot line: lift the handset for ringback, then echo" ||
+		echo "lift the handset: dial tone; dial 600 echo, 100 softphone"
+	echo "softphone: 192.168.1.254 UDP 5060, user softphone, password: cat /etc/asterisk/softphone.password; dial 200 to ring the phone"
+	;;
+stop)
+	/etc/init.d/asterisk stop 2>/dev/null
+	uci -q revert asterisk
+	/etc/init.d/g2425g-fxs unload
+	echo "stopped; FXS stack unloaded"
+	;;
+status)
+	if pidof asterisk >/dev/null; then
+		echo "asterisk: running"
+		ast_cli "en75xx show lines"
+		ast_cli "pjsip show contacts" | grep -i -e contact: -e "Objects found"
+	else
+		echo "asterisk: stopped"
+	fi
+	/etc/init.d/g2425g-fxs info 2>&1 | tail -n 4
+	;;
+*)
+	echo "usage: $0 start [hotline] | stop | status" >&2
+	exit 1
+	;;
+esac
