@@ -277,7 +277,7 @@ function status() {
 /* ---------------- writes ---------------- */
 
 /* run [ [object, method, args], ... ] in order through rpcd, then reply */
-function run_calls(req, calls) {
+function run_calls(req, calls, after) {
 	let sid = req.args?.ubus_rpc_session;
 	let i = 0;
 
@@ -285,8 +285,10 @@ function run_calls(req, calls) {
 		if (rc != null && rc != 0)
 			return req.reply({ ok: false, error: `uci ${calls[i - 1][1]} failed (${rc})` });
 
-		if (i >= length(calls))
+		if (i >= length(calls)) {
+			if (after) after();
 			return req.reply({ ok: true, staged: !req.args?.commit, session: sid != null });
+		}
 
 		let c = calls[i++];
 		let args = { ...c[2] };
@@ -557,9 +559,21 @@ function set_service(req) {
 	if (type(a.enabled) != 'bool' && !(a.enabled in [ 0, 1, '0', '1' ]))
 		return err('enabled must be true or false', { enabled: 'invalid' });
 
-	let values = { enabled: to_str(type(a.enabled) == 'bool' ? a.enabled : (+a.enabled == 1)) };
+	let on = type(a.enabled) == 'bool' ? a.enabled : (+a.enabled == 1);
+	let values = { enabled: to_str(on) };
 
-	return run_calls(req, [ ...section_calls(VCONF, 'main', 'voice', c.get(VCONF, 'main') != null, values), ...commit_calls(req, VCONF) ]);
+	/* procd only reacts to the commit (reload trigger) when the service is
+	 * registered: make sure the init script is enabled and started */
+	function after() {
+		let registered = ubus.call('service', 'list', { name: VCONF })?.[VCONF] != null;
+
+		if (on)
+			system('/etc/init.d/g2425g-voice enabled || /etc/init.d/g2425g-voice enable');
+		if (!registered)
+			system('/etc/init.d/g2425g-voice start >/dev/null 2>&1 &');
+	}
+
+	return run_calls(req, [ ...section_calls(VCONF, 'main', 'voice', c.get(VCONF, 'main') != null, values), ...commit_calls(req, VCONF) ], after);
 }
 
 function set_softphone(req) {

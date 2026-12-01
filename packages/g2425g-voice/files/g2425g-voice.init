@@ -52,6 +52,7 @@ log_once() {
 
 # state.json for cortex.voice: state, detail, time
 set_state() {
+	mkdir -p "$STATE_DIR"
 	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" "$2" "$(date +%s)" > "$STATE_DIR/state.json.tmp" &&
 		mv "$STATE_DIR/state.json.tmp" "$STATE_DIR/state.json"
 }
@@ -178,6 +179,13 @@ start_service() {
 	procd_set_param stdout 0
 	procd_set_param stderr 1
 	procd_close_instance
+}
+
+# a clean stop (restart, shutdown) with the line up: the stack survived,
+# so this is not a crash for the run wrapper's crash-loop guard
+stop_service() {
+	[ -c "$FXS_DEV" ] && rm -f /etc/g2425g-voice/fxs-load-attempt
+	return 0
 }
 
 service_stopped() {

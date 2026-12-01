@@ -465,7 +465,13 @@ to the box's LAN address, through the `lan_source` rule. Results
 | GPV `AuthPassword`, `ManagementServer.Password`, `ConnectionRequestPassword` | empty strings |
 | syslog after the session | 0 occurrences of the test password |
 | connection request: wrong credentials / digest with the generated ones | 401 / 200, followed by an Inform `6 CONNECTION REQUEST` |
-| generator with `main.enabled=1` staged (Asterisk untouched) | `/var/etc/g2425g-voice/asterisk/` 0750 root:asterisk, files 0600 asterisk; `pjsip.conf` registers `sip:1000@sip.example.invalid` via `sip:proxy.example.invalid:5060\;lr`; dialplan `from-sip0` → `EN75XX/0`, `line0-out` → `PJSIP/…@sip0`; after `uci revert` the directory is removed; `asterisk.general.options` unchanged |
+| generator with `main.enabled=1` staged (Asterisk untouched) | `/var/etc/g2425g-voice/asterisk/` 0750 root:asterisk, files 0600 asterisk; `pjsip.conf` registers `sip:1000@sip.example.invalid` via `sip:proxy.example.invalid:5060\;lr`; dialplan `from-sip0` → `EN75XX/0`, `line0-out` → `PJSIP/…@sip0`; after `uci revert` the directory is removed |
+| service on the box (2026-12-01, image r38665+13, g2425g-voice r6, Asterisk 23.2.2 apks: overlay 7.5 MB used of 12.4) | `/etc/g2425g-commit-pending` present: the service reports `waiting-for-healthy-boot` and loads no module; marker removed: stack loaded and Asterisk up within 20 s |
+| | `core show settings`: configuration directory `/var/etc/g2425g-voice/asterisk`; `en75xx show lines`: line 0 PEF32001 on-hook idle, context `line0-out`; only listener `udp 192.168.1.254:5060` |
+| | fake account (`sip.example.invalid`, user 1000): `pjsip show registrations` shows `sip0/sip:sip.example.invalid:5060 sip0-auth Unregistered`; the fake password is in no log, status or file except the 0600 config and generated pjsip.conf |
+| | LAN softphone (`tests/sip_probe.py`): REGISTER 401 → 200 (wrong password 401 → 401); INVITE 200 → 100, 180 (handset rings), CANCEL → 487; 600 → 200 (echo), BYE 200; 601 → 200 (PlayTones), BYE 200 |
+| | `set_service {enabled:false, commit:true}` → Asterisk stopped, FXS stack unloaded; with the init script disabled and the service unregistered, `set_service {enabled:true, commit:true}` enables and starts it (line up in 2 s) |
+| | `cortex.voice status`: `service {state: running, firmware_missing: [], line_device: true, lan_ip}`, `softphone {password_set: true, …}`, `lines[0] {hook: on-hook, state: idle}`, account `registration {state: unregistered}` |
 | full mode: Download firmware | 9001 (`allow_firmware_download=0`) |
 | full mode: SPV `PeriodicInformInterval=7200` | accepted, client config re-rendered and reloaded, one session only (patch 007 removed a stray Inform without EventCode) |
 | full mode: SPV on an unmodelled object | 9003 with 9005 |
