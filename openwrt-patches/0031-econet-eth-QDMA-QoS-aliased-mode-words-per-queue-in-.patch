@@ -1,7 +1,7 @@
 From 5b66ce54c2619ab4506122d6148e59e9a31043c9 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 22:49:58 +0530
-Subject: [PATCH 31/31] econet-eth: QDMA QoS: aliased mode words, per-queue
+Subject: [PATCH 31/32] econet-eth: QDMA QoS: aliased mode words, per-queue
  in-flight cap, leaf routing
 
 Review fixes for patch 110 (tc ETS / HTB offload), tested on the box with

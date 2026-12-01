@@ -1,0 +1,86 @@
+From 58d7bd4451ccc12f3e82c241fbb18a743332020e Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 23:36:04 +0530
+Subject: [PATCH 32/32] netifd: keep RPS off the SMT siblings of the interrupt
+ CPUs
+
+For a device whose NAPI runs as a softirq on the CPUs that take its
+interrupts, packet-steering.uc spreads RPS over all the other CPUs. On
+an SMT system that includes the sibling threads of those CPUs, which
+share the pipeline the NAPI runs on: every packet the sibling processes
+slows the interrupt CPU down.
+
+Leave the siblings out (topology/thread_siblings_list) while CPUs on
+other cores remain, and fall back to all non-interrupt CPUs otherwise.
+Systems without SMT get the same mask as before.
+
+On an EcoNet EN7528 (Nokia G-2425G: MIPS 1004Kc, 2 cores x 2 VPEs,
+econet-eth softirq NAPI on CPU0) the eth0 mask goes from e (CPUs 1-3)
+to c (CPUs 2-3). A CPU-path NAT of 4 UDP flows of 64-byte packets, same
+boot and same driver, so the flows hash to the same RPS CPUs:
+
+  offered   rps_cpus e        rps_cpus c
+  40 kpps   97.4% delivered   101.5% / 101.6%
+  60 kpps   60.4% delivered    91.6% /  95.8%
+
+With e, CPU0 sat at 100% while CPU1 handled a flow; with c, CPU0 was at
+66% at 40 kpps.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../usr/libexec/network/packet-steering.uc    | 28 +++++++++++++++++--
+ 1 file changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
+index 0007ed8d2d..1fce50c838 100755
+--- a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
++++ b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
+@@ -311,6 +311,21 @@ function dev_irqs(path)
+ 	return irqs;
+ }
+ 
++// A CPU and its SMT siblings, from a list like "0-1" or "0,2"
++function cpu_siblings(cpu)
++{
++	let ids = [ cpu ];
++	let list = trim(readfile(`/sys/bus/cpu/devices/cpu${cpu}/topology/thread_siblings_list`));
++	for (let range in split(list ?? "", ",")) {
++		let r = match(range, /^(\d+)(-(\d+))?$/);
++		if (!r)
++			continue;
++		for (let i = int(r[1]); i <= int(r[3] ?? r[1]); i++)
++			push(ids, i);
++	}
++	return ids;
++}
++
+ // CPUs the receive interrupts of a device are pinned to; transmit
+ // completions do not say where received packets are handled
+ function dev_irq_cpus(path)
+@@ -343,12 +358,21 @@ function assign_dev_cpu(dev) {
+ 		length(irq_cpus) == length(cpus);
+ 
+ 	// A softirq NAPI runs where its interrupts are taken; spread the
+-	// stack work over the other CPUs instead of piling it on top
++	// stack work over the other CPUs instead of piling it on top. Leave
++	// out the SMT siblings of those CPUs too while other cores remain:
++	// they share the pipeline the NAPI runs on
+ 	let rps_cpus;
+ 	if (!all_cpus && !length(dev.tasks) && length(irq_cpus) > 0 &&
+ 	    length(irq_cpus) < length(cpus)) {
+-		rps_cpus = map(filter(cpus, (cpu) => index(irq_cpus, cpu.id) < 0),
++		let busy = {};
++		for (let cpu in irq_cpus)
++			for (let sibling in cpu_siblings(cpu))
++				busy[`${sibling}`] = true;
++		rps_cpus = map(filter(cpus, (cpu) => !busy[`${cpu.id}`]),
+ 			       (cpu) => cpu.id);
++		if (!length(rps_cpus))
++			rps_cpus = map(filter(cpus, (cpu) => index(irq_cpus, cpu.id) < 0),
++				       (cpu) => cpu.id);
+ 		for (let cpu in irq_cpus)
+ 			cpu_add_weight(cpu, napi_weight / length(irq_cpus));
+ 		for (let cpu in rps_cpus)
+-- 
+2.56.1
+
