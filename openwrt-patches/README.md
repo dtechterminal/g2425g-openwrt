@@ -12,9 +12,13 @@ To rebuild the tree:
     git checkout -b nokia-g2425g 43276866f7fd98951943de8110351b317e382f82
     git am ../openwrt-patches/*.patch
     ln -s ../configs/files files          # test overlay: early SSH, bootcount
+    cp ../configs/feeds.conf feeds.conf   # feeds pinned to the tested revisions
     ./scripts/feeds update -a && ./scripts/feeds install -a
     for p in ../packages/*; do ln -s "../$p" package/; done    # Cortex theme and views
     cp ../configs/g2425g-test.diffconfig .config && make defconfig
+
+ci/build.sh does all of this (and the release flavour, see
+../notes/release-pipeline.md); its OPENWRT_BASE must match the commit above.
 
 The flash tools in tools/flash must be built first (`make -C tools/flash files`),
 because the image ships /usr/sbin/g2425g-bootflag from the overlay.
