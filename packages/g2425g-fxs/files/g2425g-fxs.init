@@ -19,8 +19,11 @@
 START=94
 STOP=10
 
-EXTRA_COMMANDS="info"
-EXTRA_HELP="	info	Show DT node status, firmware, loaded modules and DXS log lines"
+EXTRA_COMMANDS="info load unload"
+EXTRA_HELP="	info	Show DT node status, firmware, loaded modules and DXS log lines
+	load [MODE]	Load the stack now in MODE (default: g2425g-fxs.main.mode), even
+		with enabled=0. Manual bring-up only: never runs at boot.
+	unload	Unload the stack (same as stop)"
 
 FW_DIR=/lib/firmware/airoha-voice
 DT=/proc/device-tree
@@ -31,6 +34,10 @@ DT_SLIC=$DT_CSI/slic@0
 
 # load order; unloaded in reverse
 MODULES="en75xx-lec en75xx-pcm en75xx-voice en75xx-isi-spi drv_tapi_dxs en75xx-slic-dxs"
+
+# Result of the last load, read by the cortex.hw rpcd plugin (Settings > Phone)
+STATE=/var/run/g2425g-fxs.state
+DRV_DXS=/sys/bus/platform/drivers/en75xx-dxs-fxs
 
 log() {
 	logger -t g2425g-fxs -s "$*"
@@ -47,7 +54,7 @@ module_loaded() {
 }
 
 start() {
-	local enabled mode n
+	local enabled mode
 
 	config_load g2425g-fxs
 	config_get_bool enabled main enabled 0
@@ -57,6 +64,44 @@ start() {
 		log "disabled (g2425g-fxs.main.enabled=0); not loading the FXS stack"
 		return 0
 	fi
+	do_load "$mode"
+}
+
+load() {
+	local mode="$1"
+
+	config_load g2425g-fxs
+	[ -n "$mode" ] || config_get mode main mode identify
+	do_load "$mode"
+}
+
+unload() {
+	stop
+}
+
+# kernel log lines of the DXS bridge since the last "starting basic access test"
+dxs_log() {
+	dmesg | sed -n '/DXS [0-9]*: starting basic access test/,$p' | \
+		grep -e en75xx-dxs-fxs -e dxs-fxs -e duslicxs -e DXS
+}
+
+write_state() {
+	local mode="$1" result="$2" rom fw
+
+	rom=$(dxs_log | sed -n 's/.*DXS ROM: \(HW [^,]*\),.*/\1/p' | tail -n 1)
+	fw=$(dxs_log | sed -n 's/.*DXS firmware running: \(HW [^,]*\),.*/\1/p' | tail -n 1)
+	{
+		echo "mode=$mode"
+		echo "result=$result"
+		echo "time=$(date +%s)"
+		echo "rom=$rom"
+		echo "fw=$fw"
+		echo "last=$(dxs_log | tail -n 1 | sed 's/^\[[^]]*\] *//')"
+	} > "$STATE"
+}
+
+do_load() {
+	local mode="$1" n
 
 	case "$mode" in
 	identify|firmware|start|bbd|calibrate|voice) ;;
@@ -97,13 +142,25 @@ start() {
 		module_loaded "$n" && continue
 		case "$n" in
 		en75xx-slic-dxs) insmod "$n" bringup_mode="$mode" ;;
+		# The DXS sends capture with each sample's bytes swapped on
+		# top of the pair swap (fxs.md 9.5); needs en75xx-voip r5.
+		en75xx-pcm) insmod "$n" rx_byteswap=1 ;;
 		*) insmod "$n" ;;
 		esac || {
 			log "insmod $n failed; see dmesg"
+			write_state "$mode" insmod-failed
 			return 1
 		}
 	done
-	log "done; check 'dmesg | grep -i -e dxs -e en75xx' and /etc/init.d/g2425g-fxs info"
+	# A failed probe leaves the module loaded; the driver binding tells.
+	if ls "$DRV_DXS" 2>/dev/null | grep -q dxs-fxs; then
+		write_state "$mode" passed
+		log "stage '$mode' passed: $(dxs_log | grep -e 'test passed' -e 'DXS ROM' -e 'firmware running' | tail -n 1 | sed 's/^\[[^]]*\] *//')"
+	else
+		write_state "$mode" failed
+		log "stage '$mode' FAILED; see 'dmesg | grep -i -e dxs -e en75xx'. Unload with '$0 unload' before retrying."
+		return 1
+	fi
 }
 
 stop() {
@@ -115,6 +172,7 @@ stop() {
 	for n in $rev; do
 		module_loaded "$n" && rmmod "$n"
 	done
+	rm -f "$STATE"
 	return 0
 }
 
@@ -143,5 +201,6 @@ info() {
 		module_loaded "$n" && echo "mod: $n loaded" || echo "mod: $n not loaded"
 	done
 	ls /dev/en75xx-fxs* 2>/dev/null
+	[ -f "$STATE" ] && sed 's/^/state: /' "$STATE"
 	dmesg | grep -i -e dxs -e en75xx -e tapi | tail -n 20
 }
