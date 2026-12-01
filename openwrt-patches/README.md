@@ -3,13 +3,13 @@
 The port's OpenWrt changes, exported from the local `nokia-g2425g` branch with
 `git format-patch`. They apply on top of upstream openwrt/openwrt `main` at:
 
-    1887aaf81978cca4972659635b80b5ce4c227eb5  (2026-11-30 realtek: eth: enable the RTL838x CPU port in its MAC register)
+    43276866f7fd98951943de8110351b317e382f82  (2026-12-01 realtek: dgs-1210-10p: switch PoE to the realtek-pse-mcu driver)
 
 To rebuild the tree:
 
     git clone https://github.com/openwrt/openwrt.git openwrt
     cd openwrt
-    git checkout -b nokia-g2425g 1887aaf81978cca4972659635b80b5ce4c227eb5
+    git checkout -b nokia-g2425g 43276866f7fd98951943de8110351b317e382f82
     git am ../openwrt-patches/*.patch
     ln -s ../configs/files files          # test overlay: early SSH, bootcount
     ./scripts/feeds update -a && ./scripts/feeds install -a
