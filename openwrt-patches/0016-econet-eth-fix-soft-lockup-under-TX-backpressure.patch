@@ -1,7 +1,7 @@
 From 1e9bbed331e6dc2c2f4e229b92c7c7f75cb4bd80 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 18:18:59 +0530
-Subject: [PATCH 16/25] econet-eth: fix soft lockup under TX backpressure
+Subject: [PATCH 16/26] econet-eth: fix soft lockup under TX backpressure
 
 Add econet-eth patch 103. Routing 1400-byte frames into a flow-controlled
 100 Mbit/s port soft-locked CPU0 and panicked the box. Two causes:

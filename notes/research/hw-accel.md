@@ -625,3 +625,93 @@ as it does for a received frame after the non-coherent DMA invalidate. ns per ca
   close to the DRAM latency. A cold 1460 B call is still 2x the hot one, so 384-512 B might help a little
   on the 1004K. It would be an econet-only tweak to an upstream-pending patch. Measure it with this
   module before carrying anything.
+
+## 12. IGMP/MLD snooping on br-lan (chip-docs plan #3)
+
+**What ships** (image default for fresh installs, `configs/files/etc/uci-defaults/90-g2425g-igmp-snooping`):
+on the LAN bridge device, only while `igmp_snooping` is unset, `igmp_snooping 1`, `multicast_querier 1`,
+`snoop_igmp_version 3`, `snoop_mld_version 2`. An explicit `igmp_snooping '0'` survives upgrades. The UI
+toggle is in Settings › Networks › (LAN) › Advanced: "Multicast Snooping" and "Multicast Querier". Off
+writes `igmp_snooping '0'`, so the default does not turn it back on.
+
+- **Why v3/v2 queries.** The mt7530 driver does not trap IGMP/MLD to the CPU. IGMPv3/MLDv2 reports go
+  to 224.0.0.22 / ff02::16. Those are never in the MDB, so they always reach the CPU. IGMPv2/MLDv1
+  reports go to the group address, which the switch may forward in hardware without the CPU. The bridge
+  default (v2/v1 queries) would push hosts into v2/v1 mode.
+- **Querier source.** netifd has no `multicast_query_use_ifaddr` option, so IGMP queries go out from
+  0.0.0.0. The bridge gives way to any other querier with a real address (`br_multicast_select_querier`).
+
+### 12.1 MDB offload in the switch driver
+
+The driver offloads the MDB. `mt7530_switch_ops` has `.port_mdb_add`/`.port_mdb_del`, and EN7528 uses the
+same ops: a static ATU entry with a port map. On the box every learned lan1 group showed `offload` in
+`bridge -d mdb show`.
+
+**The gap (measured).** The bridge offloads a group only to the switch ports that joined it. Two kinds of
+member sit behind the CPU port and never appear in the ATU port map:
+- foreign bridge ports (Wi-Fi);
+- the host, unless one of its sockets joined.
+
+The ATU entry then drops the group's LAN frames before they reach the CPU. Test: snooping on, a
+temporary static entry `239.7.7.7 → lan1`, and 2000 frames at 500 pps from a PC behind lan1.
+
+| Group | lan1 HW MIB multicast | eth0 RX (frames reaching the CPU) |
+|---|---|---|
+| 239.7.7.7 (MDB entry on lan1 only) | +2001 | +70 (background only) |
+| 239.7.7.8 (no entry: unknown, flooded incl. CPU) | +2011 | +2062 |
+
+With snooping on, every group a wired host joins is lost to Wi-Fi members of that group and to the box.
+Real groups learned within 20 s on the owner's LAN show the problem: `ff02::fb` (IPv6 mDNS), `ff02::c`
+and `239.255.255.250` (SSDP), `ff02::1:3` (LLMNR), `ff05::2`, 233.89.188.1, 239.254.127.63 and a dozen
+solicited-node groups. IPv4 mDNS (224.0.0.251) is link-local: the bridge never snoops it, so it is not
+affected.
+
+**Fix:** openwrt `target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch`
+(about 40 lines).
+- `port_mdb_add` on a user port also sets the CPU port bit.
+- `port_mdb_del` clears the CPU bit with the last user port, unless the host holds the address. It checks
+  this in `cpu_dp->mdbs` under `addr_lists_lock`, taken before `reg_mutex`, the same order DSA uses for
+  host MDB.
+- A host leave keeps the CPU bit while user ports remain.
+- The bridge does not send these frames back out of the switch ports (`offload_fwd_mark`); it forwards
+  them only to its other members (Wi-Fi).
+- LAN ports still get only their groups. The CPU still gets known groups, as it does today without
+  snooping.
+
+`mt7530` is built into the kernel, so the patch could not be loaded by hand. It compiled with the
+kernel's own command line and `-Werror` (mipsel gcc 15.3). **Not tested on the box. It needs the
+combined image.** Test there: rerun the table above, and expect the 239.7.7.7 row to reach the CPU
+(about +2000).
+
+### 12.2 Live test (temporary, 2026-12-01, runtime sysfs only; uci untouched; auto-revert armed at 600 s)
+
+Steps: `multicast_igmp_version 3`, `multicast_mld_version 2`, `multicast_snooping 1`,
+`multicast_querier 1` on br-lan. A `start-stop-daemon` job would restore the saved values after 600 s.
+I reverted by hand after about 7.5 min and checked the result. On the box, only lan1 is linked and
+Wi-Fi is off, so no home traffic passes *through* the box. The test covers the box's own reception, its
+querier role on the home LAN, and the MDB/offload state.
+
+- **Querier:** `mcast_querier_state_ipv4 0.0.0.0` (own querier, no other IGMP querier on the LAN).
+  `mcast_querier_state_ipv6` showed the box's own link-local address, so it was the elected MLD querier.
+  Within 20 s, 36 MDB entries: 32 offloaded on lan1, 4 host entries. Of these, 4 IPv4 groups:
+  239.255.255.250, 233.89.188.1, 239.254.127.63, 224.0.37.42.
+- **mDNS on the box:** a listener joined to 224.0.0.251 counted 10 packets from 6 hosts in 20 s with
+  snooping on, and 13 from 2 hosts in 20 s after the revert. mDNS flows either way, as expected for a
+  link-local group.
+- **`cortex-clientid` mDNS counters:** `captured 60 / mdns 60 / mdns_parsed 38` did not move before,
+  during or after the test, while `mdns_queries` went 15 → 20. They were already flat with snooping off,
+  so snooping is not the cause. Snooping also cannot be the cause: the bridge does not snoop
+  224.0.0.251. But I could **not** confirm "the counters keep growing". This is a separate clientid
+  question.
+- **SSDP:** a box listener joined to 239.255.255.250 received 30/30 NOTIFYs sent from the PC. That is the
+  host-joined path: the bridge adds a `port br-lan` entry, and DSA puts the CPU in the ATU entry. No
+  SSDP between home devices crosses the box here. The PC-side M-SEARCH/NOTIFY listeners heard nothing
+  either before or during the test (the PC firewall, without root), so there is no end-to-end SSDP
+  measurement.
+- **Revert verified:** sysfs back to 0/0/2/1, `ip -d link` the same, lan1 MDB entries gone at once.
+  The 4 host entries expired by themselves (timers about 12 s; `bridge mdb show` empty afterwards).
+  The ATU entries went with them: 2000 frames to 233.89.188.1, which had been offloaded on lan1, reached
+  the CPU again (eth0 RX +2046). `/etc/config/network` md5 was
+  unchanged, `igmp_snooping` still unset in uci, the auto-revert job ended, and `/tmp/igmp` was removed.
+- **Not tested:** Wi-Fi members (no Wi-Fi test client, radios off); IPTV; per-port switch MIB with
+  several LAN hosts (only lan1 has a link).

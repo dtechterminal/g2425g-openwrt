@@ -1,0 +1,139 @@
+From a8289e52e1ab8e18dbb904597d1507b6dd747b64 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:19:09 +0530
+Subject: [PATCH 26/26] econet: mt7530: keep the CPU port in offloaded MDB
+ entries
+
+With IGMP/MLD snooping on, the mt7530 ATU entry for a group holds only
+the LAN ports that joined it, so the switch drops the group's frames from
+the LAN before they reach the CPU: Wi-Fi members and passive host
+listeners lose them. Measured on the G-2425G: 2000 frames to a group with
+an MDB entry on lan1 only reached the CPU 0 times (eth0 RX +70 background),
+2000 to a group without one +2062.
+
+Keep the CPU port in every entry that has a user port; it leaves with the
+last user port unless the host joined the group.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...530-keep-the-CPU-port-in-MDB-entries.patch | 108 ++++++++++++++++++
+ 1 file changed, 108 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
+
+diff --git a/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch b/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
+new file mode 100644
+index 0000000000..239eafe001
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
+@@ -0,0 +1,108 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] net: dsa: mt7530: keep the CPU port in offloaded MDB entries
++
++With IGMP/MLD snooping the bridge offloads a group only to the switch
++ports that joined it. Members behind the CPU port are not offloaded:
++bridge ports outside the switch (Wi-Fi) and the host itself when it
++listens without joining (or its socket joined later). The ATU entry then
++holds only the LAN ports, and the switch drops the group's frames from
++the LAN before they reach the CPU, so a Wi-Fi member of a group that a
++LAN port also joined stops receiving it from the LAN. A group joined by
++one LAN port only is dropped for everyone else, the bridge included.
++
++Keep the CPU port in every MDB entry that has a user port, the way the
++switch already floods unknown multicast to it. The bridge does not send
++these frames back to the switch ports (offload_fwd_mark) and only
++forwards them to its other members. The CPU port leaves the entry with
++the last user port unless the host joined the group itself.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++--- a/drivers/net/dsa/mt7530.c
+++++ b/drivers/net/dsa/mt7530.c
++@@ -1837,12 +1837,36 @@
++ 	return 0;
++ }
++ 
+++/* The bridge offloads a multicast group only to the switch ports that joined
+++ * it. Members behind the CPU port are not offloaded: bridge ports outside the
+++ * switch (Wi-Fi), and the host itself unless one of its sockets joined. An
+++ * ATU entry without the CPU port drops the group's frames from the LAN ports
+++ * before they reach the CPU, so keep the CPU port in every entry that has a
+++ * user port, as the switch does for unknown multicast. The bridge does not
+++ * send these frames back to the switch ports (offload_fwd_mark) and only
+++ * forwards them to its other members.
+++ */
+++static bool
+++mt7530_mdb_host_joined(struct dsa_port *cpu_dp, const u8 *addr, u16 vid)
+++{
+++	struct dsa_mac_addr *a;
+++
+++	lockdep_assert_held(&cpu_dp->addr_lists_lock);
+++
+++	list_for_each_entry(a, &cpu_dp->mdbs, list)
+++		if (ether_addr_equal(a->addr, addr) && a->vid == vid)
+++			return true;
+++
+++	return false;
+++}
+++
++ static int
++ mt7530_port_mdb_add(struct dsa_switch *ds, int port,
++ 		    const struct switchdev_obj_port_mdb *mdb,
++ 		    struct dsa_db db)
++ {
++ 	struct mt7530_priv *priv = ds->priv;
+++	struct dsa_port *dp = dsa_to_port(ds, port);
++ 	const u8 *addr = mdb->addr;
++ 	u16 vid = mdb->vid;
++ 	u8 port_mask = 0;
++@@ -1856,6 +1880,8 @@
++ 			    & PORT_MAP_MASK;
++ 
++ 	port_mask |= BIT(port);
+++	if (dsa_port_is_user(dp))
+++		port_mask |= BIT(dp->cpu_dp->index);
++ 	mt7530_fdb_write(priv, vid, port_mask, addr, -1, STATIC_ENT);
++ 	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
++ 
++@@ -1870,11 +1896,16 @@
++ 		    struct dsa_db db)
++ {
++ 	struct mt7530_priv *priv = ds->priv;
+++	struct dsa_port *dp = dsa_to_port(ds, port);
+++	struct dsa_port *cpu_dp = dsa_port_is_user(dp) ? dp->cpu_dp : NULL;
++ 	const u8 *addr = mdb->addr;
++ 	u16 vid = mdb->vid;
++ 	u8 port_mask = 0;
++ 	int ret;
++ 
+++	/* the host's own memberships (taken in the same order by DSA) */
+++	if (cpu_dp)
+++		mutex_lock(&cpu_dp->addr_lists_lock);
++ 	mutex_lock(&priv->reg_mutex);
++ 
++ 	mt7530_fdb_write(priv, vid, 0, addr, 0, STATIC_EMP);
++@@ -1883,11 +1914,22 @@
++ 			    & PORT_MAP_MASK;
++ 
++ 	port_mask &= ~BIT(port);
+++	if (dsa_port_is_cpu(dp)) {
+++		/* the host left; the CPU port stays while a user port is in */
+++		if (port_mask & dsa_user_ports(ds))
+++			port_mask |= BIT(port);
+++	} else if (cpu_dp && !(port_mask & dsa_user_ports(ds)) &&
+++		   !mt7530_mdb_host_joined(cpu_dp, addr, vid)) {
+++		port_mask &= ~BIT(cpu_dp->index);
+++	}
+++
++ 	mt7530_fdb_write(priv, vid, port_mask, addr, -1,
++ 			 port_mask ? STATIC_ENT : STATIC_EMP);
++ 	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
++ 
++ 	mutex_unlock(&priv->reg_mutex);
+++	if (cpu_dp)
+++		mutex_unlock(&cpu_dp->addr_lists_lock);
++ 
++ 	return ret;
++ }
+-- 
+2.56.1
+
