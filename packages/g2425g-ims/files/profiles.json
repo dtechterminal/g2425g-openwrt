@@ -1,0 +1,119 @@
+{
+  "_comment": [
+    "Binary IMS profile for g2425g-ims: Jio-special vs standard (owner: 'this",
+    "is only Jio specific. No other operator uses custom stuff like this').",
+    "The Jio values are the operator's EXACT expectations, lifted byte-for-byte",
+    "from the owner's jiofiber-sip-proxy (src/), which is the authoritative spec",
+    "for how Jio expects the call. For each quirk we record the Asterisk/pjsip",
+    "mechanism that reproduces it natively (no proxy is shipped). Nothing here is",
+    "a per-unit secret; Jio's public ASNs and infra hostnames are public info.",
+    "",
+    "GATING: every Jio field below activates ONLY when the detected/selected",
+    "upstream is Jio. When the upstream is unknown or non-Jio, the `standard`",
+    "profile is used: ordinary pjsip/RFC SIP via the existing g2425g-voice /",
+    "TR-069 / manual-SIP path, with NONE of these headers and NO Jio provisioner.",
+    "AMR-NB is available in both paths."
+  ],
+
+  "profiles": {
+    "standard": {
+      "label": "Standard SIP / IMS (no Jio quirks)",
+      "jio_special": false,
+      "provisioner": "none",
+      "note": "g2425g-voice owns the account (manual or TR-069). No Jio headers, no Jio provisioner."
+    },
+
+    "jio": {
+      "label": "Reliance Jio (JioFiber IMS)",
+      "jio_special": true,
+      "provisioner": "ccs-acs",
+
+      "home_domain": "ue.wln.ims.jio.com",
+      "pcscf_discovery": {
+        "method": "naptr-srv-per-ts24.229",
+        "asterisk_support": false,
+        "mechanism": "provisioner resolves NAPTR->SRV->A/AAAA and writes the P-CSCF host:port as the pjsip endpoint outbound_proxy + the registration server_uri"
+      },
+
+      "provisioning": {
+        "ccs_host": "ue.wln.ccs.jio.com",
+        "ccs_scheme": "https-ipv6-GET",
+        "ccs_query_const": {
+          "terminal_vendor": "FX",
+          "client_version": "HGWVoice-3.0",
+          "rcs_version": "5.1B",
+          "client_vendor": "WITS",
+          "rcs_profile": "joyn_blackbird",
+          "sim_mode": "2",
+          "SMS_port": "0"
+        },
+        "acs_host": "acs.oss.jio.com",
+        "acs_address": "49.40.134.113:8443",
+        "acs_path": "/ftacs-digest/ACS",
+        "acs_scheme": "https-ipv4-SOAP-POST",
+        "acs_auth": "digest",
+        "digest_username": "device-serial",
+        "datamodel_number_node": "Device.X_RJIL_FixedVoice.FLN",
+        "datamodel_identity_node": "Public_User_Identity",
+        "soapaction": "\"\"",
+        "content_type": "text/xml; charset=utf-8"
+      },
+
+      "tls": {
+        "cipher_iana": "TLS_RSA_WITH_AES_128_CBC_SHA256",
+        "cipher_openssl": "AES128-SHA256",
+        "min_version": "1.2",
+        "asterisk_mechanism": "pjsip transport (protocol=tlsv1_2) cipher=AES128-SHA256; VERIFY the OpenWrt libopenssl build exposes this legacy RSA kx cipher (pjsip list ciphers / openssl ciphers)",
+        "risk": "legacy non-PFS RSA-kx cipher may be disabled in the stock libopenssl build"
+      },
+
+      "sip_register": {
+        "contact_header_params": "+sip.instance=\"<device-token>\";+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\"",
+        "asterisk_mechanism": "res_pjsip_outbound_registration: contact_header_params (17.0.0+); contact_user=<auth-user>; manual_register to control timing",
+        "device_token": "md5(serial) rendered as upper-case urn:uuid (computed by the provisioner/identity helper, never the raw serial)"
+      },
+
+      "sip_invite": {
+        "headers": {
+          "P-Access-Network-Info": "GPON",
+          "P-Preferred-Identity": "<from-uri>"
+        },
+        "allow": "INVITE, ACK, CANCEL, BYE, UPDATE, PRACK, OPTIONS",
+        "user_agent": "JCOW414/JUICEJFV-1.3.31",
+        "prack": "100rel (pjsip endpoint 100rel=require)",
+        "asterisk_mechanism": "PJSIP_HEADER(add,...) in the dialplan on the IMS-bound outbound leg (Dial b-option); User-Agent via pjsip global useragent"
+      },
+
+      "sdp": {
+        "owner_username": "JioCall",
+        "owner_template": "o=JioCall 1 <version> IN <family> <ip>",
+        "asterisk_mechanism": "pjsip endpoint sdp_owner=JioCall (sets the o= username token; Asterisk owns session-id/version and increments version per RFC3264)",
+        "residual_risk": "the proxy uses session-id '1'; Asterisk uses its own numeric session-id. Unknown whether Jio validates the exact session-id; low risk (RFC3264 only requires the username+address stay constant and version increment)",
+        "audio_codec": "AMR/8000",
+        "amr_fmtp": "octet-align=1;mode-set=7",
+        "dtmf": "telephone-event/8000",
+        "qos_preconditions": "a=curr/des:qos lines (proxy emits them; pjsip precondition support limited - RISK, verify)"
+      },
+
+      "number": {
+        "national_to_e164": "+91",
+        "ten_digit_prefix": "+91",
+        "asterisk_mechanism": "dialplan: prepend +91 to bare 10-digit, pass +<e164> through"
+      },
+
+      "device": {
+        "model": "JCOW414",
+        "sw_ver": "R2.57",
+        "msisdn_source": "ACS Device.X_RJIL_FixedVoice.FLN when unset"
+      }
+    }
+  },
+
+  "_comment_asn": [
+    "Jio public ASNs (APNIC / PeeringDB / CAIDA, 2026-12): AS55836 Reliance Jio",
+    "Infocomm Ltd (India, RELIANCEJIO-IN, the fibre/fixed ASN), AS64049 Reliance",
+    "Jio Infocomm Pte (Singapore), AS132410 Reliance Jio Infocomm Ltd. Upstream",
+    "ASN in this set => jio; anything else or unknown => standard (never jio)."
+  ],
+  "jio_asns": ["55836", "64049", "132410"]
+}

@@ -1,0 +1,10 @@
+{
+	"cortex-ims": {
+		"description": "Native IMS/VoLTE status for the G-2425G. Read-only, fully masked: no read access to the g2425g-ims UCI file, so the serial, TR-069/ACS password, SIP password and MSISDN can never be read back through rpcd.",
+		"read": {
+			"ubus": {
+				"cortex.ims": [ "status" ]
+			}
+		}
+	}
+}

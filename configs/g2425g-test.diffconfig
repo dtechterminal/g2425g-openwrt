@@ -40,6 +40,12 @@ CONFIG_PACKAGE_asterisk-bridge-simple=m
 CONFIG_PACKAGE_asterisk-chan-en75xx=m
 CONFIG_PACKAGE_asterisk-codec-alaw=m
 CONFIG_PACKAGE_asterisk-codec-ulaw=m
+# AMR-NB codec for IMS/VoLTE. opencore-amr cross-compiles clean (libopencore-amrnb
+# .so ~143 KB). asterisk-codec-amr is NOT enabled yet: it needs Traud's
+# Asterisk-13 format-cache/codec-builtin/rtp-engine patches rebased to 23.2.2 and
+# tested on the box (see notes/research/ims-voice.md).
+CONFIG_PACKAGE_libopencore-amrnb=m
+CONFIG_PACKAGE_libopencore-amrwb=m
 CONFIG_PACKAGE_asterisk-pjsip=m
 CONFIG_PACKAGE_asterisk-res-http-websocket=m
 CONFIG_PACKAGE_asterisk-res-pjproject=m
@@ -64,6 +70,9 @@ CONFIG_PACKAGE_en75xx-fxs-bench-test=y
 CONFIG_PACKAGE_g2425g-cwmp=y
 CONFIG_PACKAGE_g2425g-fxs=y
 CONFIG_PACKAGE_g2425g-gpon=y
+# Native IMS/VoLTE (Jio provisioner + profile). =m: installed on demand, default
+# mode=off. No Rust binary. Depends on libopencore-amrnb + curl + ucode mods.
+CONFIG_PACKAGE_g2425g-ims=m
 CONFIG_PACKAGE_g2425g-voice=y
 CONFIG_PACKAGE_ip-tiny=y
 CONFIG_PACKAGE_kmod-crypto-cbc=m
