@@ -75,6 +75,8 @@ CONFIG_PACKAGE_g2425g-gpon=y
 CONFIG_PACKAGE_g2425g-ims=m
 CONFIG_PACKAGE_g2425g-voice=y
 CONFIG_PACKAGE_ip-tiny=y
+# In-kernel speed-test data path; not autoloaded, cortex-speedtest loads it on demand.
+CONFIG_PACKAGE_kmod-cortex-speedtest=y
 CONFIG_PACKAGE_kmod-crypto-cbc=m
 CONFIG_PACKAGE_kmod-crypto-hw-eip93=m
 CONFIG_PACKAGE_kmod-crypto-kpp=y

@@ -340,6 +340,11 @@ hundred Mbit/s, below a gigabit GPON plan. Stock worked around this with an in-k
 orchestrate from the box; use several TCP streams spread over the VPEs; and build the client
 `no-mips16` (#4). TSO (§5.4) would help the upload direction.
 
+Done 2026-12-01: `kmod-cortex-speedtest` moves the data in the kernel (recvmsg `MSG_TRUNC` / `MSG_SPLICE_PAGES`
+from kernel pages, per-stream kthreads) while the ucode client keeps control; the userspace loop stays as the
+fallback. Stock's own kernel tester turned out to be the TR-143 one (a private TCP stack in the driver hook);
+stock's Ookla test was Ookla's userspace binary. Details and measurements: `speedtest.md`.
+
 ## 8. Open items
 
 1. DDR part number and DDR clock: needs a board photo (no register reads).
