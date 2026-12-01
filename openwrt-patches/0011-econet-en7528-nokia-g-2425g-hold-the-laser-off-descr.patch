@@ -1,0 +1,193 @@
+From 57b4afeae8a10956e96aadf1e8332e9eb0920814 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 14:03:13 +0530
+Subject: [PATCH 11/11] econet: en7528: nokia g-2425g: hold the laser off,
+ describe the PON blocks
+
+GPIO21 is the optical transmitter's TX_DISABLE line (stock gpio_mgr
+"OPT_TXDIS", high = laser off). Until now nothing drove it: the pin was
+an input held high by the board pull-up. Hog it as an output-high from
+the device tree, so the laser is held off from the moment the GPIO
+controller probes and no other consumer can claim the line. Verified on
+the box: UX3320 A2 0x6e bit 7 (TX_DISABLE pin state) reads 1.
+
+pinctrl-airoha set a GPIO's direction before its level, so the hog would
+have driven the stale data latch (low = laser on) for a few cycles.
+Write the level first, then enable the output.
+
+Add the receive-only GPON nodes: the SIF I2C master with the UX3320
+optics controller, the EN7528 PON PHY and the GPON MAC monitor. Their
+drivers are the out-of-tree RX-only modules of package g2425g-gpon,
+which never autoload, so the nodes are inert at boot. The PHY's "pon"
+pinctrl state is not a default state: those pads (17-20) include GPIO18
+and stay untouched unless a module parameter asks for them.
+
+Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../econet/dts/en7528_nokia_g-2425g-pon.dtsi  | 99 +++++++++++++++++++
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts |  3 +
+ ...et-the-output-level-before-enabling-.patch | 34 +++++++
+ 3 files changed, 136 insertions(+)
+ create mode 100644 target/linux/econet/dts/en7528_nokia_g-2425g-pon.dtsi
+ create mode 100644 target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch
+
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g-pon.dtsi b/target/linux/econet/dts/en7528_nokia_g-2425g-pon.dtsi
+new file mode 100644
+index 0000000000..457cd4e3d2
+--- /dev/null
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g-pon.dtsi
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Nokia G-2425G-A: GPON optics, PON PHY and GPON MAC, for the receive-only
++ * bring-up. Included at the end of en7528_nokia_g-2425g.dts.
++ *
++ * 1. Laser off from boot: GPIO21 is the optical transmitter's TX_DISABLE
++ *    line (stock gpio_mgr logical 73 "OPT_TXDIS", down_bosa_tx.sh writes 1
++ *    to turn TX off). It is hogged high here so it is driven to "laser off"
++ *    as soon as the GPIO controller probes, and nothing else can request it.
++ *    Under OpenWrt the pin was an undriven input before (reading high
++ *    through the board pull-up).
++ *
++ * 2. Everything else is inert in the default image. None of these
++ *    compatibles has an in-kernel driver; the drivers are the out-of-tree
++ *    RX-only modules of package g2425g-gpon, which never autoload. So the
++ *    nodes can be "okay": with no module loaded nothing binds, no register
++ *    is touched and no pin is muxed.
++ *      - i2c@1fbf8000: SIF I2C master 0 (i2c-en7528-sif.ko), with the
++ *        UX3320 optics controller at 0x51 (ux3320.ko; the chip reports
++ *        "UX3320S0", the B1 compatible is what the driver matches);
++ *      - pon-phy@1faf0000: EN7528 PON PHY (phy-airoha-xpon*.ko);
++ *      - gpon-rxmon@1fb64000: receive-only GPON MAC monitor
++ *        (gpon-rxmon.ko).
++ *    The PON pads 17-20 (TX_FAULT, TX_SD, RX_SD, BURST_EN) keep their GPIO
++ *    function: the PHY's "pon" pinctrl state is not a "default" state and
++ *    is selected only when the PHY module is loaded with pon_pinmux=1.
++ *    That group includes GPIO18, so it is not used on this board for now.
++ *    GPIO16, GPIO18 and GPIO38 are not referenced otherwise.
++ *
++ * Evidence and procedure: notes/research/gpon.md in the port repository.
++ */
++
++/ {
++	sif_clock: sif-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		/* 20 MHz: stock clkDiv 199 gives 100 kHz */
++		clock-frequency = <20000000>;
++	};
++
++	sif0: i2c@1fbf8000 {
++		compatible = "airoha,en7523-i2c";
++		reg = <0x1fbf8000 0x100>;
++		clocks = <&sif_clock>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		bosa: optical-frontend@51 {
++			compatible = "ux,ux3320b1";
++			reg = <0x51>;
++			#optical-frontend-cells = <0>;
++		};
++	};
++
++	pon_phy: pon-phy@1faf0000 {
++		compatible = "airoha,en7528-xpon-phy";
++		/* PHY registers, then the NP-SCU page (WAN mode, PHY enables) */
++		reg = <0x1faf0000 0x600>, <0x1fb00000 0x1000>;
++		reg-names = "pcs", "scu";
++		/*
++		 * XPON_SETTING 0x14f: the stock phy.ko default for a BOSA it
++		 * cannot identify, and the value the register holds after boot.
++		 * Burst-enable polarity is not inverted.
++		 */
++		airoha,rx-sd-inverted;
++		/* TX_DISABLE is the GPIO21 hog below, not owned by the PHY. */
++		pinctrl-names = "pon";
++		pinctrl-0 = <&pon_pins>;
++		#phy-cells = <0>;
++	};
++
++	gpon_rxmon: gpon-rxmon@1fb64000 {
++		compatible = "nokia,g2425g-gpon-rxmon";
++		/* GPON MAC; NP-SCU and GPIO pages are read-only interlocks */
++		reg = <0x1fb64000 0x1000>, <0x1fb00000 0x1000>,
++		      <0x1fbf0200 0x80>;
++		reg-names = "mac", "scu", "gpio";
++		phys = <&pon_phy>;
++		phy-names = "xpon";
++		optical-frontends = <&bosa>;
++	};
++};
++
++&pinctrl {
++	opt-txdis-hog {
++		gpio-hog;
++		gpios = <21 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "pon-tx-disable";
++	};
++
++	pon_pins: pon-pins {
++		mux {
++			function = "pon";
++			groups = "pon";
++		};
++	};
++};
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index c7bead0be6..a49f2f301f 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -511,3 +511,6 @@
+ 
+ /* FXS port: all nodes disabled; see en7528_nokia_g-2425g-fxs.dtsi */
+ #include "en7528_nokia_g-2425g-fxs.dtsi"
++
++/* GPON: laser held off (GPIO21 hog); PON nodes inert until the RX-only modules are loaded */
++#include "en7528_nokia_g-2425g-pon.dtsi"
+diff --git a/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch b/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch
+new file mode 100644
+index 0000000000..bea46efbb6
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch
+@@ -0,0 +1,34 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: pinctrl: airoha: set the output level before enabling the driver
++
++airoha_gpio_direction_output() enabled the output driver and only then
++wrote the requested level, so the pin briefly drove whatever the data
++latch held. Write the level first (the data register latches it while
++the pin is still an input), then switch the direction, then write it
++again in case the controller ignores data writes to inputs.
++
++On the Nokia G-2425G, GPIO21 is the optical transmitter's TX_DISABLE
++line (high = laser off), hogged high from the device tree; it must not
++pulse low at boot.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++--- a/drivers/pinctrl/airoha/pinctrl-airoha.c
+++++ b/drivers/pinctrl/airoha/pinctrl-airoha.c
++@@ -196,6 +196,16 @@
++ {
++ 	int err;
++ 
+++	/*
+++	 * Latch the level first, then enable the driver, so the pin never
+++	 * drives a stale level, not even for a few cycles. On the Nokia
+++	 * G-2425G this matters for the optical TX_DISABLE line (GPIO21),
+++	 * which must never glitch low.
+++	 */
+++	err = airoha_gpio_set(chip, gpio, value);
+++	if (err)
+++		return err;
+++
++ 	err = airoha_gpio_set_direction(chip, gpio, false);
++ 	if (err)
++ 		return err;
+-- 
+2.56.1
+

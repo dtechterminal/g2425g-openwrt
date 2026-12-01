@@ -1,0 +1,10 @@
+{
+	"cortex-gpon": {
+		"description": "Read the receive-only GPON status (optics, PON PHY, GPON MAC monitor)",
+		"read": {
+			"ubus": {
+				"cortex.gpon": [ "status" ]
+			}
+		}
+	}
+}

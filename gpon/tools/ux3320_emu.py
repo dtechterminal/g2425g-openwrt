@@ -464,14 +464,14 @@ class CPU:
 # ------------------------------------------------------------ UX3320 ----
 
 class UX3320Model:
-    def __init__(self):
+    def __init__(self, chip_id=b'UX3320B1'):
         self.lower = bytearray(128)
         self.banks = {}
         self.bank = 0
         self.writes = []
         self.reads = 0
         b3 = self.bankbuf(3)
-        b3[0xf5 - 0x80:0xfd - 0x80] = b'UX3320B1'
+        b3[0xf5 - 0x80:0xfd - 0x80] = chip_id.ljust(8, b'\0')[:8]
 
     def bankbuf(self, n):
         return self.banks.setdefault(n, bytearray(128))
@@ -601,13 +601,13 @@ def make_hooks(chip, bosa_img, log):
     }
 
 
-def emulate(ko_path, bosa_img, verbose=False):
+def emulate(ko_path, bosa_img, verbose=False, chip_id=b'UX3320B1'):
     mem = Memory()
     mem.add(STACK_TOP - STACK_SIZE, STACK_SIZE)
     mem.add(RET_MAGIC, 16)
     mem.add(THREAD_INFO, 0x2000)
     named, stubs = load_module(ko_path, mem)
-    chip = UX3320Model()
+    chip = UX3320Model(chip_id)
     log = [] if verbose else None
     cpu = CPU(mem, stubs, make_hooks(chip, bosa_img, log))
     rv = cpu.call(named['bosa_chip_init'], [])
@@ -620,9 +620,11 @@ def main():
     ap.add_argument('bosa', help='bosa partition image (>= 512 bytes)')
     ap.add_argument('--out', help='write the 768-byte register image here (per-unit secret!)')
     ap.add_argument('-v', action='store_true', help='print stock printk format strings seen')
+    ap.add_argument('--chip-id', default='UX3320B1',
+                    help='chip ID the model returns (bank 3 0xF5); the G-2425G reads UX3320S0')
     a = ap.parse_args()
     img = open(a.bosa, 'rb').read()
-    chip, cpu, rv, log, _, _ = emulate(a.ko, img, a.v)
+    chip, cpu, rv, log, _, _ = emulate(a.ko, img, a.v, a.chip_id.encode())
     print('bosa_chip_init returned %d after %d instructions' % (s32(rv), cpu.steps))
     print('UX3320 writes: %d, reads: %d, banks touched: %s' %
           (len(chip.writes), chip.reads, sorted({b for b, r, v in chip.writes if r >= 0x80})))

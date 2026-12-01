@@ -1,0 +1,164 @@
+// rpcd ucode plugin: object "cortex.gpon", read-only GPON status for the
+// Cortex UI (Settings > Internet > Fibre). Package g2425g-gpon.
+//
+//   status -> {
+//     build:        "rx-only",
+//     laser:        "off (RX-only build)",
+//     tx_disable:   { gpio21: "asserted" | "not-asserted" | "unknown",
+//                     optics_pin: true | false | null },   // UX3320 A2 0x6e bit 7
+//     loaded:       { i2c, optics, phy, mac },              // booleans
+//     drivers:      { ux3320: "0.1-rx" | null, "gpon-rxmon": "0.1-rx" | null },
+//     rx_power_dbm: number | null,  rx_power_uw: number | null,
+//     temperature_c: number | null, voltage_v: number | null,
+//     ddm_calibrated: false,        // DDM values are raw until the optics
+//                                   // calibration is loaded (never, in RX-only)
+//     los:          true | false | null,                    // optics RX LOS
+//     phy:          { powered, ready, los } | null,
+//     sync:         "locked" | "searching" | "no-signal" | "not-running",
+//     sync_seconds: number,
+//     onu_state:    "O1" | "O2" | "O3" | null,   // logical G.984.3 state
+//     mac_state:    "O1" | "O2" | "off" | null,  // hardware, never beyond O2
+//     upstream_overhead_seen: bool,
+//     ds_frames, ds_superframe_delta: number | null,
+//     ploam:        { total, broadcast, types: { name: count } } | null,
+//     upstream:     { mac_bursts, mac_gem, phy_frames, phy_bursts } | null, // must stay 0
+//     halted:       bool, halt_reason: string | null
+//   }
+//
+// Only reads files: the status files of the ux3320 and gpon-rxmon drivers,
+// /proc/modules and /sys/kernel/debug/gpio. No register, I2C or GPIO
+// access, and no per-unit identity (serial, password, calibration, PON-ID).
+'use strict';
+
+import { readfile, glob } from 'fs';
+import { log } from 'math';
+
+function kv(path_glob) {
+	for (let p in glob(path_glob) ?? []) {
+		const s = readfile(p);
+
+		if (s == null)
+			continue;
+
+		const o = {};
+
+		for (let l in split(s, '\n')) {
+			const i = index(l, '=');
+
+			if (i > 0)
+				o[substr(l, 0, i)] = substr(l, i + 1);
+		}
+
+		return o;
+	}
+
+	return null;
+}
+
+function num(v) {
+	if (v == null || v == '')
+		return null;
+
+	const n = +v;
+
+	return (n == n) ? n : null;
+}
+
+function bool(v) {
+	return v == null ? null : v == '1';
+}
+
+function loaded(mods, name) {
+	return !!match(mods, regexp(`(^|\n)${name} `));
+}
+
+function gpio21() {
+	const s = readfile('/sys/kernel/debug/gpio');
+
+	if (s == null)
+		return 'unknown';
+
+	for (let l in split(s, '\n'))
+		if (match(l, /^ *gpio-21 /))
+			return match(l, / out hi/) ? 'asserted' : 'not-asserted';
+
+	return 'not-asserted';
+}
+
+const methods = {
+	status: {
+		call: function() {
+			const mods = readfile('/proc/modules') ?? '';
+			const ux = kv('/sys/bus/i2c/drivers/ux3320b1/*/status');
+			const rx = kv('/sys/bus/platform/drivers/gpon-rxmon/*/status');
+			const out = {
+				build: 'rx-only',
+				laser: 'off (RX-only build)',
+				tx_disable: { gpio21: gpio21(), optics_pin: ux ? bool(ux.tx_disable_pin) : null },
+				loaded: {
+					i2c: loaded(mods, 'i2c_en7528_sif'),
+					optics: loaded(mods, 'ux3320'),
+					phy: loaded(mods, 'phy_airoha_xpon_en7528'),
+					mac: !!(rx && rx.mac_state != 'off')
+				},
+				drivers: {
+					ux3320: ux ? replace(ux.driver ?? '', /^ux3320 /, '') : null,
+					'gpon-rxmon': rx ? replace(rx.driver ?? '', /^gpon-rxmon /, '') : null
+				},
+				rx_power_dbm: null, rx_power_uw: null,
+				temperature_c: null, voltage_v: null,
+				ddm_calibrated: false,
+				los: ux ? bool(ux.rx_los) : null,
+				phy: null,
+				sync: 'not-running', sync_seconds: 0,
+				onu_state: null, mac_state: null,
+				upstream_overhead_seen: false,
+				ds_frames: null, ds_superframe_delta: null,
+				ploam: null, upstream: null,
+				halted: false, halt_reason: null
+			};
+
+			if (ux) {
+				const nw = num(ux.rx_power_nw), mc = num(ux.temperature_mc), uv = num(ux.voltage_uv);
+
+				if (nw != null) {
+					out.rx_power_uw = nw / 1000;
+					out.rx_power_dbm = nw > 0 ? round(100 * 10 * log(nw / 1e6) / log(10)) / 100 : null;
+				}
+				out.temperature_c = mc != null ? mc / 1000 : null;
+				out.voltage_v = uv != null ? uv / 1e6 : null;
+				out.ddm_calibrated = ux.calibration_loaded == '1';
+			}
+
+			if (rx) {
+				out.phy = { powered: bool(rx.phy_powered), ready: bool(rx.phy_ready), los: bool(rx.phy_los) };
+				out.sync = rx.phy_powered != '1' ? 'not-running' :
+					rx.sync == '1' ? 'locked' : rx.phy_los == '1' ? 'no-signal' : 'searching';
+				out.sync_seconds = num(rx.sync_seconds) ?? 0;
+				out.onu_state = rx.onu_state;
+				out.mac_state = rx.mac_state;
+				out.upstream_overhead_seen = rx.upstream_overhead_seen == '1';
+				out.ds_frames = num(rx.ds_frames);
+				out.ds_superframe_delta = num(rx.ds_superframe_delta);
+				out.halted = rx.halted == '1';
+				out.halt_reason = out.halted ? rx.halt_reason : null;
+				out.upstream = {
+					mac_bursts: num(rx.us_mac_bursts), mac_gem: num(rx.us_mac_gem),
+					phy_frames: num(rx.us_phy_frames), phy_bursts: num(rx.us_phy_bursts)
+				};
+
+				const types = {};
+
+				for (let k, v in rx)
+					if (match(k, /^ploam_/) && !(k in [ 'ploam_total', 'ploam_broadcast', 'ploam_other_onu' ]))
+						types[substr(k, 6)] = num(v);
+
+				out.ploam = { total: num(rx.ploam_total), broadcast: num(rx.ploam_broadcast), types };
+			}
+
+			return out;
+		}
+	}
+};
+
+return { 'cortex.gpon': methods };

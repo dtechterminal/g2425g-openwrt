@@ -412,3 +412,150 @@ Total ≈ 25–50 engineer-days, of which roughly 10–15 can be done before fib
   PON seam into econet-eth instead?
 - [O] Provenance: does the Sirherobrine code pass an upstream clean-room review? It does not matter for a private image; it
   does matter for upstreaming.
+
+---
+
+## 12. RX-only bring-up log (2026-12-01)
+
+Goal: optics, PON PHY and the GPON MAC running **receive-only** on the box, with the laser held off throughout. The box
+may be on a live ISP PON. No per-unit values (serial, password, BOSA calibration, PON-ID, measured levels) are recorded
+here; they stayed on the box or in gitignored `backups/`.
+
+### 12.1 What was built
+
+- **Package `g2425g-gpon`** (`packages/g2425g-gpon`). Kernel modules, all out of tree and none autoloaded (no
+  `/etc/modules.d` entries; nothing in the image loads them):
+  - `i2c-en7528-sif`: SIF I2C master 0;
+  - `optical_frontend` + `ux3320`: read-only UX3320 driver;
+  - `phy-airoha-xpon` + `phy-airoha-xpon-en7528`: PON PHY;
+  - `gpon-rxmon`: a new downstream-only GPON MAC monitor.
+
+  The userspace part is `/usr/sbin/g2425g-gpon` (`laser | load optics|phy|mac | unload | status`, with `gpon-step:` kmsg
+  markers before every step for ramoops) and the rpcd object `cortex.gpon`.
+- **Source:** github.com/Sirherobrine23/airoha_kernel, branch airoha_all, commit
+  `83fc64e197ba81758c38054245335d4d81ea7816`, GPL-2.0-only (`i2c-mt7621.c` GPL-2.0). The files are copied into `src/` and
+  changed for RX-only; each carries an origin header.
+- **`G2425G_GPON_RX_ONLY`:** defined in `src/g2425g_rx_only.h`, which every file includes. It is a compile-time constant
+  that errors out if defined elsewhere, and no module parameter reads it.
+- **openwrt patch 0011:**
+  - `en7528_nokia_g-2425g-pon.dtsi`: GPIO21 `gpio-hog` output-high "pon-tx-disable", plus the I2C, UX3320, PON PHY and
+    rxmon nodes (status okay; inert without the modules);
+  - kernel patch `103-pinctrl-airoha-set-the-output-level-before-enabling-.patch`: `direction_output` latches the level
+    before enabling the driver, so the hog cannot pulse GPIO21 low.
+
+### 12.2 Results (values redacted)
+
+| step | result |
+|---|---|
+| GPIO21 TX_DISABLE | Hogged output-high from boot (`/sys/kernel/debug/gpio`: `pon-tx-disable out hi`; CTRL1 bit 10, OE and DATA bit 21 set). **[V]** |
+| GPIO21 reaches the optics | UX3320 A2 0x6E bit 7 (TX_DISABLE pin state) = 1 while GPIO21 is high. This settles the GPIO16 vs GPIO21 question from pad naming: GPIO21 is TX disable on this board. **[V]** |
+| SIF I2C | 100 kHz from a 20 MHz fixed clock; the UX3320 answers at 0x51. **[V]** |
+| Chip ID | **`UX3320S0`**, not B1. Stock `ux3320_chip_init()` checks for exactly "UX3320S0" and then uses `deviceSettingsFlash_3320s` for bank 3; everything else is shared. Upstream `ux3320.c` rejects UX3320S at probe. The RX-only driver accepts any "UX3320*" because it programs nothing. **[V]** |
+| DDM | Temperature and Vcc are live and plausible. Bias = 0, TX power = 0 (laser off). The **RX power raw ADC (A2 0x68) = 0**. External calibration: Rx_PWR(1) is the only non-zero coefficient, so the reported RX power is 0 too. Status 0x6E = 0x80: RX_LOS = 0, TX_FAULT = 0, soft TX disable = 0. **[V]** |
+| Chip vs offline image | See 12.3. |
+| PON PHY | Started in GPON mode (WAN_CONF 3 → 0, restored to 3 on unload; LAN unaffected). XPON_SETTING 0x14f, delimiter 0xaaab5983. **LOS = 1, no frame sync**, PHY RX frame counters 0. |
+| PON pads | Chip-SCU 0x15c bit 21 (PON pad mux) = 0: pads 17-20 (TX_FAULT, TX_SD, RX_SD, BURST_EN) are plain GPIO inputs, so the PHY does not get RX_SD from the optics. Stock sets 0x15c \|= 0x00200001. Read without touching direction: GPIO18 = 0, GPIO19 = 0 (stable). |
+| GPON MAC (rxmon `mac=1`) | Started and held at **O2**: MBI/MPI stop = 0x81010101, ONU-ID 0xff, serial number registers 0, INT status at start 0x20000000 (bit 29, meaning unknown; no upstream bit). No sync, so no PLOAM, superframe or PON-ID. All TX counters (MAC bursts/GEM, PHY frames/bursts) stayed 0; no interlock fired. Unloaded cleanly. |
+
+**Is there light on the fibre?** Unclear. Against: the RX power ADC reads 0. For: the chip's RX_LOS = 0, GPIO18/19 = 0, and
+the earlier stock session saw LOS = 0. The UX3320S RSSI path may need what stock's init sets up (APD bias and the
+temperature-scaled LUTs) before it measures. The PHY's LOS = 1 says nothing until RX_SD is routed to it.
+
+### 12.3 UX3320 chip vs `ux3320_emu.py` (structure only)
+
+`gpon/tools/ux3320_compare.py` (new) runs the stock `bosa_chip_init()` emulation with the chip ID read from the chip, then
+compares it with a read-only 768-byte readback (debugfs `0-0051/image`). It reports only counts and offsets. Both inputs
+live in gitignored `backups/`. `ux3320_emu.py` gained `--chip-id` (default UX3320B1; this board needs UX3320S0).
+
+| region | stock-written | equal | differ |
+|---|---|---|---|
+| lower page 0x00-0x79 (DDM live bytes 0x60-0x6f, 0x7f skipped) | 106 | 104 | 0x70, 0x74 (alarm/warning flags, live) |
+| bank 0 (user settings) | 128 | 128 | - |
+| bank 3 (device settings + calibration) | 128 | 112 | 0xde, 0xe0-0xea, 0xf0, 0xf2-0xf4 |
+| bank 4 (bias LUT) | 105 | 105 | - |
+| bank 5 (modulation LUT) | 105 | 3 | 102 |
+| bank 6 (APD LUT) | 93 | 93 | - |
+
+Total: 545/665 stock-written registers equal. Banks 4-6 also have 23 non-zero bytes at 0xe9-0xff that stock never
+writes. Reading:
+- The chip still holds stock's configuration under OpenWrt: thresholds, user settings, bias and APD LUTs, most of bank 3.
+  That is either NVM or the values persisted because the optics were never power-cycled since stock last ran **[O]**.
+- Bank 5 differs because stock rewrites the modulation LUT at runtime (`ux3320_update_mod_lut`, temperature-scaled), while
+  the emulation stops after init **[I]**.
+- The bank-3 differences sit in a block that looks like live status/ADC **[I]**.
+- The offline generator is right for everything static.
+
+### 12.4 Two bus hangs (both watchdog resets, both recovered healthy)
+
+1. A `devmem` read of the GPON MAC (0x1fb64000) while SCU WAN_CONF (0x1fb00070) low bits = 3. The MAC is not decoded until
+   GPON (0) is selected. rxmon now checks WAN_CONF == 0 before any MAC access, and only touches the MAC after the PHY
+   selected GPON.
+2. A `devmem` read of PON PHY offset **0x000**. Stock `phy.ko` uses only 70 offsets in 0x100..0x5f8 (list from
+   `mmio_consts.py`), and 0x000 is a hole. `phy-xpon-core.c` now has that list as an allowlist: any other offset reads 0
+   and is not written (with a warning).
+
+Rule: no raw `devmem` on PON blocks; go through the drivers.
+
+### 12.5 TX-path audit (RX-only build)
+
+Hardware layer:
+- GPIO21 hog (TX_DISABLE high), verified at the chip.
+- rxmon refuses to start, and halts at runtime (20 ms poll), if GPIO21 is not an output driven high.
+- The optics must report TX disabled (checked every second).
+
+| path | where | RX-only build |
+|---|---|---|
+| Laser enable / rearm / timing calibration | `optical-core.c` `optical_frontend_tx_enable(true)`, `_tx_rearm`, `_tx_timing_calibrate` | return -EPERM before reaching the provider |
+| UX3320 TX gate, soft TX disable, bias/mod programming, calibration load | `ux3320.c` | not built: `ux3320_write()` refuses every register except bank select 0x7f; `tx_enable(true)`/`tx_rearm` → -EPERM; no hwconfig/firmware load |
+| PHY TX enable | `phy-xpon-core.c` `set_tx_enable(true)` | -EPERM |
+| PHY TX-disable GPIO | `set_tx_gpio` | always writes "asserted"; the board hog owns GPIO21 anyway |
+| PHY TX calibration / PRBS23 test pattern | `set_tx_calibration_mode(true)` | -EPERM |
+| GPON upstream framing (overhead, extended preamble, bit delay) | `set_gpon_overhead`, `_extended_preamble`, `_bit_delay` | -EPERM |
+| Burst formatter RANGING / OPERATION | `set_gpon_oper_state` | -EPERM; only DISABLED is allowed |
+| XGS-PON burst profile | `set_xgspon_profile` | -EPERM stub |
+| BURST_EN pad | pinctrl "pon" state | not selected unless `pon_pinmux=1` (unused here: includes GPIO18) |
+| ONU activation beyond O2 (O3 = HW answers SN requests) | `gpon-rxmon.c` `rxmon_set_activation` | only O1/O2 writable; poll halts if the HW state leaves O1/O2 |
+| Serial number / Vendor-ID / ONU-ID / EqD | rxmon `mac_start` | written as 0 / 0 / 0xff (unassigned) / 0; RI and bosa are never read |
+| PLOAM upstream (SN response, ranging, password, acks) | MAC PLOAMu FIFO 0x50/0x54 | no code writes it; an INT upstream-sent bit halts rxmon |
+| OMCI / GEM upstream, upstream DMA | MBI/MPI stop, no QDMA/WAN DMA code, econet-eth untouched | datapath stopped at start; MAC TX burst/GEM and PHY TX frame/burst counters are interlocks (any change halts) |
+| US FEC | GBL_CFG bit 16 | cleared |
+| Halt | `rxmon_halt` | O1, MBI/MPI stop, IRQs off, PHY off, never restarts |
+
+No PLOAM password, serial or BOSA value is read by any of these modules.
+
+### 12.6 What is needed to go further
+
+1. **Get downstream sync:**
+   - the owner's OK to select the "pon" pad group (pads 17-20, GPIO18 included) so RX_SD reaches the PHY;
+   - possibly also chip-SCU 0x15c bit 0, which stock sets (meaning unknown);
+   - confirm light on the fibre (connector, an OLT port that is up).
+
+   Then frame sync, superframe counter and downstream PLOAM types should appear in `g2425g-gpon status` with no further
+   code.
+2. **RX power:** find how the UX3320S RSSI starts measuring (the APD bias/LUT path in stock `ux3320_update_apd_lut`,
+   `getVbrOn25C`). That likely needs a chip write, which is outside the read-only authorisation.
+3. **TX enable test** (G2b/G4), only with the owner present and a power meter on a fibre **not** connected to the live PON:
+   - generate and load the UX3320S0 calibration (`ux3320_emu.py --chip-id UX3320S0`, generated on-device);
+   - release GPIO21, measure launch power, then re-assert;
+   - build a separate non-RX-only package, never the same modules.
+4. **PLOAM password source:** the stock `ri` partition (RI parser in `gpon/tools/ri_parse.py`), read in kernel memory only,
+   or whatever the ISP has registered. Ranging (O3 → O5) needs the serial number from `ri` as well.
+5. **OMCI:** an OMCI stack with an identity profile matching the stock Nokia unit (G6), then the WAN datapath via
+   econet-eth/QDMA (G7).
+
+### 12.7 `cortex.gpon` API (rpcd ucode, read-only)
+
+`ubus call cortex.gpon status` returns:
+- `build` ("rx-only") and `laser` ("off (RX-only build)");
+- `tx_disable {gpio21: asserted|not-asserted|unknown, optics_pin: bool|null}`;
+- `loaded {i2c, optics, phy, mac}` and `drivers {ux3320, gpon-rxmon}`;
+- `rx_power_dbm`, `rx_power_uw`, `temperature_c`, `voltage_v`, `ddm_calibrated` (false) and `los`;
+- `phy {powered, ready, los}`;
+- `sync` (locked|searching|no-signal|not-running) and `sync_seconds`;
+- `onu_state` (O1|O2|O3, logical) and `mac_state` (O1|O2|off, hardware);
+- `upstream_overhead_seen`, `ds_frames` and `ds_superframe_delta`;
+- `ploam {total, broadcast, types{name: count}}`;
+- `upstream {mac_bursts, mac_gem, phy_frames, phy_bursts}`, which must stay 0;
+- `halted` and `halt_reason`.
+
+It only reads sysfs/debugfs files and never returns per-unit identity. The ACL is `cortex-gpon` (read: `cortex.gpon status`).
