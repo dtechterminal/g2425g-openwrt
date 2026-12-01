@@ -495,7 +495,8 @@ measured on the box from `/tmp` (the last four on 2026-12-01, §10.1, before the
 rpcd and Asterisk transcoding not measured; first in an image with the combined accel-batch build
 (`accel-batch.md`).** Persistent box state was not changed. The first harness left its two private
 uhttpd instances running after it exited (its own log shows them); the box has rebooted since, so their
-removal can no longer be checked. The §10.1 runs left nothing behind (checked).
+removal can no longer be checked. The §10.1 runs left nothing behind (checked). A second batch
+(§10.3, 2026-12-02) measured 25 more candidate packages; libmd, uci, rrdtool1 and pjproject joined the list.
 
 **Reproducing.** The scripts behind every number below are in `tools/test/mips16-bench/` (README there:
 staging from `build_dir`, the box runner, the timing method of each row). The ubus benchmark there
@@ -673,3 +674,95 @@ the package's own files).
 the accel-batch image (r38665+31) can be flashed as built. Not measured: RAM (larger text of
 the long-running processes: uhttpd, ubusd, rpcd, asterisk); compare MemAvailable in the soak
 (`accel-batch.md` §3 step 7).
+
+### 10.3 Second batch (2026-12-02): web UI, firewall, scripts, DNS, SIP, graphs, fetches
+
+Run on the accel-batch image (flashed 2026-12-02; `/etc/openwrt_release` says r38665+31), one boot,
+box lock held per script, about 20 minutes in all. On this image the first batch (`asterisk ucode uhttpd rpcd ubus
+libubox json-c zlib`) is already MIPS32, so it is the baseline on both sides. **MIPS16** = the
+candidates' build trees from before the change (the box's 64 ELF files of these packages and the
+image's root squashfs match them byte for byte); **MIPS32** = the same sources rebuilt with the
+package added to `CONFIG_PKG_NO_MIPS16` (passed on the make command line, the shared `.config`
+untouched; e_flags checked: 0x7400xxxx vs 0x7000xxxx on every file). Both builds were run from
+`/tmp/m16b` with `LD_LIBRARY_PATH` or private binaries, interleaved, order alternating each round,
+n = 6 rounds, nice 5. CPU = user+sys from `wait4()` rusage (`cpurun`, µs) for commands, or the
+server process's ticks (10 ms) for daemons. ± is the sample sd over rounds; "paired" is the mean
+± sd of the per-round difference (MIPS32 − MIPS16). Scripts: `tools/test/mips16-bench/` (`b2-*.sh`).
+Before and after every script, the live services' PIDs (procd, ubusd, logd, rpcd, netifd, uhttpd,
+dnsmasq, hostapd, wpa_supplicant, asterisk, nlbwmon, collectd) were the same; nothing was left in
+`/tmp`, and no ruleset was applied.
+
+| Workload (what is swapped) | MIPS16 | MIPS32 | Paired | Change |
+|---|---|---|---|---|
+| **pjsip**: SIP INVITE (20 headers, IMS-style) + SDP parse and print, 2000× (`pjbench`: libpjsip, libpjmedia, libpjlib-util, libpj; no endpoint I/O) | 525.0 ± 2.1 ms | 407.0 ± 4.1 ms | −118.0 ± 4.5 | **−22.5%** (262 → 204 µs per message) |
+| **rrdtool graph** ×10, 600×150 PNG of the live collectd load/memory RRDs (rrdtool + librrd, as luci-app-statistics draws every chart) | 1731.7 ± 5.7 ms | 1240.1 ± 5.1 ms | −491.6 ± 3.7 | **−28.4%** |
+| rrdtool: create + 2000 updates + 20 fetches on a temp RRD | 1181.6 ± 2.6 ms | 1160.1 ± 0.9 ms | −21.5 ± 2.4 | −1.8% |
+| **digest**: ucode (MIPS32, installed) + `digest.so` 2000× md5 + 2000× sha256 of 1 KB (libmd is linked statically into ucode-mod-digest) | 644.1 ± 2.3 ms | 302.2 ± 1.0 ms | −341.9 ± 3.0 | **−53.1%** |
+| **uci show** ×30, whole `/etc/config` (uci CLI + libuci) | 816.4 ± 2.2 ms | 755.1 ± 1.9 ms | −61.2 ± 3.4 | **−7.5%** |
+| uci show ×30, MIPS16 CLI, only libuci swapped | 816.2 ± 4.9 ms | 762.0 ± 2.9 ms | −54.2 ± 6.7 | −6.6% |
+| nft -c -f <`fw4 print`, 181 lines> ×10 (check only; all of nft, libnftables, libnftnl, libmnl) | 480.5 ± 1.2 ms | 449.5 ± 0.9 ms | −31.1 ± 1.6 | −6.5% |
+| the same, only nft + libnftables swapped | 482.5 ± 0.9 ms | 451.0 ± 4.1 ms | −31.5 ± 3.6 | −6.5% |
+| the same, only libnftnl + libmnl swapped | 482.0 ± 0.7 ms | 483.1 ± 2.5 ms | +1.1 ± 2.8 | **none** |
+| busybox: `sh shloop.sh 8` (config parsing with sed/awk/grep/cut, ash builtins, subshells; every applet linked to the busybox under test) | 6956.1 ± 24.8 ms | 6889.4 ± 18.4 ms | −66.7 ± 31.6 | −1.0% |
+| dnsmasq: private instance on 127.0.0.1, 1200 queries/round (3 forwarded to a TTL-0 stub, 1 local `--address`), server CPU | 611.7 ± 53.1 ms | 586.7 ± 30.1 ms | −25.0 ± 36.2 | −4% (within noise) |
+| LuCI login page `/cgi-bin/luci/` ×10 (lucihttp.so + liblucihttp, html.so, luci/core.so, libuci; uhttpd, ucode MIPS32 on both) | 1191.7 ± 11.7 ms | 1183.3 ± 10.3 ms | −8.3 ± 19.4 | −0.7%: none |
+| LuCI `admin/status/overview` ×10, authenticated (200, 11.8 KB) | 1066.7 ± 8.2 ms | 1065.0 ± 8.4 ms | −1.7 ± 11.7 | −0.2%: none |
+| LuCI `admin/translations/en` ×10 (catalog via luci/core.so) | 615.0 ± 8.4 ms | 610.0 ± 0.0 ms | −5.0 ± 8.4 | −0.8%: none |
+| rpcd-mod-luci `luci.so` in a plugin host on a private ubusd: getNetworkDevices + getBoardJSON + getWirelessDevices ×150 | 2686.7 ± 23.4 ms | 2661.7 ± 9.8 ms | −25.0 ± 24.3 | −0.9%: none |
+| libustream-ssl: private HTTPS uhttpd, 30 fresh TLS connections + luci.js per round, server CPU (mbedtls MIPS32 on both) | 1681.7 ± 97.7 ms | 1741.7 ± 113.0 ms | +60 ± 145 | none |
+| jsonfilter ×40 over `network.interface dump` + board JSON | 475.3 ± 1.3 ms | 474.6 ± 3.9 ms | −0.6 ± 4.3 | none |
+| nlbw -c json ×20 (client side of the nlbwmon binary, against the live daemon) | 169.9 ± 0.7 ms | 168.3 ± 1.4 ms | −1.6 ± 1.6 | −0.9%: none |
+| curl ×50 of luci.js from 127.0.0.1:80 (curl, libcurl, libnghttp2) | 864.4 ± 12.8 ms | 867.3 ± 14.9 ms | +3.0 ± 25.6 | none |
+| libiwinfo: 15 calls × 2 phys ×100 (`iwbench`; nl80211 queries) | 3520.7 ± 19.9 ms | 3533.8 ± 15.8 ms | +13.2 ± 21.7 | none |
+
+Why the large gains are where they are: rrdtool's graph path is floating-point and pixel loops in
+librrd (soft-float, so MIPS16 pays for every libgcc call and spill); the digest and pjsip parsers are
+tight byte loops. Everything else spends its time in syscalls, the kernel (nl80211, sockets, TLS
+handshakes in MIPS32 mbedtls) or in libucode/libc, which are already MIPS32: the LuCI pages are
+dominated by the ucode VM, so the small C modules under it do not show.
+
+**Not measured, decided by analogy** (no safe private instance):
+- **procd / init**: PID 1; a second instance cannot run. **netifd**, **odhcpd**: a second instance
+  would fight the live one for the same netlink objects and sockets (odhcpd is not running on this
+  box: IPv4-only LAN). **logd**: its syslog socket is fixed at `/dev/log`, which it unlinks on start
+  (would cut off the live logd). **wpad/hostapd**: owns the radios through nl80211.
+- CPU share since boot of the live daemons (1 h 18 min uptime, ticks/uptime): netifd 0.19%,
+  procd 0.10%, logd 0.05%, hostapd 0.04%, wpa_supplicant 0.04%, dnsmasq 0.03% of one CPU (for
+  comparison: rpcd 1.2%, asterisk 1.6%, uhttpd 0.2-0.7%). None is visible, so none goes MIPS32 now;
+  an image A/B (§10.2's soak) can revisit netifd/procd if their share grows (e.g. on link flaps).
+
+**Flash cost.** Per source package, the image's subpackages, the package's own files squashed with
+the image options (`size.sh` method), and the whole-image check: the r38665+31 root squashfs unpacked,
+the MIPS32 files of the kept packages swapped in (33 files) and re-squashed:
+
+| Source package (subpackages in the image) | Raw MIPS16 → MIPS32 | squashfs-xz, own files | Whole image, this package alone |
+|---|---|---|---|
+| pjproject (libpj, -lib-util, -media, -nath, -sip, -sip-simple, -sip-ua, -sua, -sua2) | 1.80 → 2.21 MB (+23%) | −4.1 KB | −3.5 KB |
+| rrdtool1 (librrd1, rrdtool1) | 552 → 622 KB (+13%) | −0.0 KB | +0.0 KB |
+| libmd (in ucode-mod-digest) | 33 → 37 KB (+12%) | −1.3 KB | −1.2 KB |
+| uci (libuci, uci) | 46 → 58 KB (+27%) | +1.4 KB | +1.2 KB |
+| *rejected:* nftables-json | 744 → 879 KB (+18%) | +10.1 KB | +10.2 KB |
+| *rejected:* libnftnl + libmnl | 152 → 206 KB | −0.3 KB | −0.8 KB |
+| *rejected, for the record:* busybox +14.2 KB, curl+libcurl +9.3 KB, hostapd/wpad +4.8 KB, dnsmasq +3.5 KB, netifd +2.9 KB, ubox +2.0 KB, nghttp2 +1.9 KB, libiwinfo +1.4 KB, odhcpd +1.3 KB, nlbwmon +1.2 KB, procd +0.9 KB, jsonfilter +0.8 KB, rpcd-mod-luci +0.8 KB, luci-base +0.7 KB, lucihttp +0.6 KB, ucode-mod-html +0.2 KB, luci-mod-status +0.1 KB, ustream-ssl +0.1 KB (own files) | | | |
+
+**Kept set together: root squashfs 11,881,646 → 11,878,242 bytes (−3.4 KB)**, raw +492 KB. The
+negative deltas are real and repeatable: MIPS32 code compresses better than MIPS16 under xz (as in
+§10's size table), enough that some libraries come out smaller in flash than before.
+
+**Decision** (keep if ≥ ~10% on its workload, or tiny and on a hot path):
+
+| Source package | Gain | Flash | Decision |
+|---|---|---|---|
+| pjproject | SIP parse/print −22.5% (Asterisk's res_pjsip runs it for every SIP message; the IMS bridge will add REGISTER/SUBSCRIBE refreshes) | −3.5 KB | **MIPS32** |
+| rrdtool1 | graph −28% (every luci-app-statistics chart; collectd's rrdtool plugin links librrd too); update −1.8% | ±0 | **MIPS32** |
+| libmd | digest −53% (cortex-clientid's md5, any ucode digest user) | −1.2 KB | **MIPS32** (the flag on `libmd`, not ucode, since it is linked statically into `digest.so`) |
+| uci | −7.5% on `uci show` (−6.6% libuci alone); every init script, uci-defaults, LuCI/rpcd UCI call, ucode's uci.so | +1.2 KB | **MIPS32**: under 10%, but tiny and on the hottest config path |
+| nftables | −6.5% on a ruleset check (all in libnftables) | +10.2 KB | **MIPS16**: under the bar, the biggest cost, and only on firewall reloads |
+| libnftnl, libmnl | none | ±0 | MIPS16 |
+| busybox, dnsmasq, lucihttp, luci-base, rpcd-mod-luci, ucode-mod-html, ustream-ssl, jsonfilter, nlbwmon, luci-mod-status, curl, nghttp2, libiwinfo | none measurable (≤ ±1%, dnsmasq −4% within noise) | +0.1 to +14 KB | MIPS16 |
+| procd, ubox (logd), netifd, odhcpd, hostapd | not measurable from `/tmp`; ≤ 0.2% CPU each | | MIPS16; revisit in an image A/B |
+
+`CONFIG_PKG_NO_MIPS16` is now `"asterisk ucode uhttpd rpcd ubus libubox json-c zlib libmd uci
+rrdtool1 pjproject"`. No package needed a fix to build without MIPS16. Rebuilding with the new list
+re-prepares those four packages (the prepare stamp changes); `build_dir` currently holds them as
+MIPS32 and every rejected candidate back as MIPS16 (byte-identical to the box).

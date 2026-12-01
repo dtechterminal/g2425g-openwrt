@@ -20,6 +20,43 @@ Hold the box lock (`flock .box.lock ...`) for every run.
 | `boxrun.sh <stage> <cmd>` | uploads the staged tree to `/tmp/m16b`, runs `<cmd>`, checks nothing is left |
 | `size.sh <m16 tree> <m32 tree> <label>` | raw and squashfs-xz (image options) size of two package trees |
 
+### Second batch (§10.3)
+
+Here both builds of every candidate run from `/tmp/m16b` (`m16/`, `m32/`): the MIPS16 side is a
+saved copy of the `build_dir/.../ipkg-mipsel_24kc` trees from before the change (md5-checked against
+the box), the MIPS32 side the same trees after `make package/<p>/compile CONFIG_PKG_NO_MIPS16="..."`
+(the list on the command line, so the shared `.config` is not touched). Every box script records the
+live services' PIDs and checks them again on exit, and removes `/tmp/m16b`.
+
+| File | What it is |
+|---|---|
+| `stage2.sh <ipk16> <ipk32> <bin> <out>` | flattens the ELF files of both saved trees into `<out>/m16`, `<out>/m32` (ucode modules into `umod/`), adds the harnesses and scripts |
+| `build2.sh <openwrt> <out>` | cross-compiles the harnesses below (plain MIPS32, -O2) |
+| `cpurun.c` | runs a command at nice 5, prints user+sys ms from `wait4()` rusage (µs resolution) |
+| `pjbench.c` | pjsip INVITE + SDP parse/print loop (libpjsip, libpjmedia, libpjlib-util, libpj) |
+| `rpchost.c` | minimal rpcd plugin host: loads one rpcd plugin `.so` on a private ubusd (a second rpcd would purge the real one's UCI savedirs) |
+| `iwbench.c` | the libiwinfo calls of rpcd/LuCI per radio, N times |
+| `dnsq.c`, `dnsstub.c` | sequential UDP A-query client; TTL-0 stub upstream on 127.0.0.1 |
+| `lib2.sh` | shared helpers: PID check, cleanup trap, `ab` (interleaved A/B), `stats` |
+| `b2-cli.sh [rounds]` | nft -c, busybox (`shloop.sh`), uci, jsonfilter, rrdtool update and graph, nlbw, curl, pjsip, iwinfo |
+| `b2-split.sh [rounds]` | nft split (libnftables vs libnftnl+libmnl), libuci alone, ucode-mod-digest |
+| `b2-dns.sh [rounds] [q]` | two private dnsmasq on 127.0.0.1:18516/18532 + stub; server ticks |
+| `b2-rpc.sh [rounds] [n]` | rpcd-mod-luci (`luci.so`) in `rpchost` on private ubusds; server ticks |
+| `b2-luci.sh [rounds] [n]` | two private uhttpd/LuCI on 127.0.0.1:18116/18132 with `luci-h.uc`, which puts `m<b>/umod` first in require()'s search path; login page, an authenticated page (session made with `ubus call session create/grant`, destroyed on exit), translations |
+| `b2-tls.sh [rounds] [n]` | libustream-ssl in two private HTTPS uhttpd; also prints the live daemons' CPU share since boot |
+
+```sh
+O=openwrt S=$SCRATCH
+# MIPS16 trees: cp -a the build_dir ipkg trees to $S/ipk16/<dir> before switching; then
+flock .build.lock make -C $O package/<p>/compile CONFIG_PKG_NO_MIPS16="<list>"   # per candidate
+# ... copy the ipkg trees again to $S/ipk32/<dir>
+tools/test/mips16-bench/build2.sh $O $S/bin
+tools/test/mips16-bench/stage2.sh $S/ipk16 $S/ipk32 $S/bin $S/stage
+for t in 'b2-cli.sh 6' 'b2-split.sh 6' 'b2-dns.sh 6 300' 'b2-rpc.sh 6 150' 'b2-luci.sh 6 10' 'b2-tls.sh 6 30'; do
+	flock .box.lock tools/test/mips16-bench/boxrun.sh $S/stage "sh $t"
+done
+```
+
 The MIPS16 side is always the installed system binary or library. For the
 AMR MIPS16 library, keep a copy of `libopencore-amrnb.so.0*` from a build made
 before the switch and pass its directory to `stage.sh`.
