@@ -12,3 +12,8 @@ configs/files/usr/sbin/g2425g-kernelwrite
 
 # your SSH public key, baked into your own images (see README)
 configs/files/etc/dropbear/authorized_keys
+
+# local-only notes and build coordination
+HANDOFF.md
+handoff/
+.build.lock
