@@ -40,8 +40,9 @@ Prototype files: `gpon/` (see §10).
 4. **Most of the remaining work is blocked on optics, not on the MAC:**
    - The UX3320 needs a per-unit 768-byte register image. Sirherobrine's driver expects it to be dumped from a running stock
      firmware, and **we may not boot stock**.
-   - The fix is an offline generator that emulates the stock `ux3320_chip_init` on the unit's own `bosa` partition (§8 step 3).
-     This needs no hardware.
+   - The fix is an offline generator that runs the stock `bosa_chip_init` on the unit's own `bosa` partition (§7.5, §9.3 step 3).
+     **Done as a prototype** (`gpon/tools/ux3320_emu.py`): on the real backup it produces an image that passes the GPL
+     driver's own `ux3320_check_image()`. No hardware was touched and no image was written.
 5. **Blocked on fibre (and the owner):**
    - downstream sync and O2→O5;
    - OMCI interop with the ISP's (likely Nokia/ALU) OLT;
@@ -277,7 +278,38 @@ More data follows up to 0x1000, which this driver does not read. The fallback fi
 - It needs a **768-byte final register image**: lower half plus banks 0, 3, 4, 5, 6. Its doc says to dump the image with
   `tools/net/optical/ux3320-stock-dump.c` on the *running stock* firmware (AOT4221NK ABI: ioctl 0x40044265, 0x2214-byte argument).
   It explicitly refuses cfg.bob/modlut.bob as inputs.
-- We cannot boot stock, so see §8 step 3.
+- We cannot boot stock, so see §7.5.
+
+### 7.5 Offline register-image generator (`gpon/tools/ux3320_emu.py`)
+
+- A small MIPS32r2-LE interpreter in pure Python (no Unicorn: no pip on this host). It loads the stock `bosa_ux3320.ko`
+  as data, applies its ELF relocations (R_MIPS_32/26/HI16/LO16) and runs **`bosa_chip_init()`** **[V tool]**.
+- The real code path runs: `bosa_read_cfg` → `bosa_read_params_from_mtd` (fed through a `nand_read_skip_bad` stub) →
+  `ux3320_chip_init` → closed-loop and LUT helpers.
+- External calls are stubbed:
+  - `SMT_Read/Write[_Bytes]` go to a UX3320 model (lower A2 + 128-byte banks selected by 0x7F, 0x6E reports ready,
+    chip ID "UX3320B1" read-only at bank 3 0xF5);
+  - `vfs_stat`/`filp_open` fail, so the cfg.bob fallback is not taken;
+  - `__floatsisf`/`__divsf3` are emulated; `printk` format strings are captured.
+- Output: the 768-byte image in the `ux3320.c` layout (lower, banks 0/3/4/5/6), plus a mirror of its `ux3320_check_image()`.
+- Tests **[V]**:
+  - Synthetic `bosa` images (random params, valid CRC, `bob_param[42]` = 0/1/2):
+    - `bosa_chip_init` returns 0 with no unhandled externals; `bob_param` and `base_mod_lut` equal the input;
+    - all 15 checked bank-3 calibration registers in the final image equal the input bytes predicted by the static
+      trace (§7.1);
+    - mode 0 touches banks 0/3/4/5, modes 1 and 2 also bank 6;
+    - all three images pass the check.
+  - A corrupted-CRC image takes the stock "check BOSA CheckSum failed … use default value" path, as expected.
+  - The **real backup** (summary only, nothing written or printed) takes the "read … from mtd ok!" path: 943 chip writes,
+    banks 0/3/4/5/6, `update bias lut` + `update mod lut` executed, image check **PASS**.
+- Limits **[I]**:
+  - chip reads return the modelled value (written value, or 0). If stock init derives anything from live ADC readbacks
+    (`ux3320_get_ibias` uses `SMT_Read_Bytes`), the image holds modelled values there;
+  - bytes the stock code never writes stay 0 (on the real chip they keep their power-on or EEPROM content).
+  - Before G4, compare the generated image with a read-only readback of the real chip (G2), and only then let `ux3320.c`
+    write it.
+- The generated image is **per-unit calibration**. Write it only with `--out` into `backups/` (git-ignored) or into the
+  device's firmware directory. Never commit it.
 
 ---
 
@@ -314,7 +346,7 @@ LED triggers. Use them, and set `linux,default-trigger` in our DTS once the stac
 |---|---|---|---|---|
 | SIF I2C (`i2c-mt7621` + `airoha,en7523-i2c` caps, Kconfig dep on ECONET) | yes | no | 0.5–1 | no |
 | UX3320 driver (`ux3320.c`, optical_frontend + hwmon DDM) | yes | no | 1–2 to integrate | no (read-only probe); TX needs G2b |
-| **UX3320 calibration image** from our `bosa` partition (offline emulation of stock `ux3320_chip_init`, see step 3) | ours | stock `.ko` used only as data, offline | 3–5 | no |
+| **UX3320 calibration image** from our `bosa` partition (offline emulation of stock `bosa_chip_init`, §7.5; prototype done) | ours | stock `.ko` used only as data, offline | 1–2 left | no |
 | TX-disable GPIO21 hog / `tx-disable-gpios` | DT | no | 0.5 | needs a power meter to verify |
 | PON PHY `en7528.c` | yes | no | 2–4 (EN7571-oriented paths must be skipped for a UX3320 BOB) | RX sync needs fibre |
 | xPON MAC + PLOAM (`airoha_xpon.c`, `net/xpon`) | yes | no | 3–6 to build on 6.18 + OpenWrt packaging | O2..O5 need fibre |
@@ -343,12 +375,11 @@ Total ≈ 25–50 engineer-days, of which roughly 10–15 can be done before fib
 2. **G2 (RAM-boot or slot-B test image, no fibre):** enable `i2c@1fbf8000` only. Do a **read-only** probe of 0x51:
    - chip ID at bank 3 0xF5, status 0x6E, DDM (temperature/VCC);
    - no writes except the bank selector 0x7F. Check with the owner whether that selector write is acceptable.
-3. **Calibration image generator (offline, no hardware):**
-   - Emulate the stock MIPS `bosa_ux3320.ko` `ux3320_chip_init` / `bosa_chip_init` (e.g. Unicorn MIPS32el; stub `SMT_Read`
-     to return chip ID "UX3320B1" and status ready; record `SMT_Write` (bank, reg, val); implement the soft-float helpers
-     `__divsf3`/`__floatsisf`).
-   - Feed it the unit's `bosa` partition. The output is the 768-byte image in Sirherobrine's layout.
-   - Validate on synthetic `bob_param` first. The real image is per-unit secret: keep it out of git (`backups/`-class data).
+3. **Calibration image generator (offline, no hardware): prototype done** (§7.5). Remaining work:
+   - diff the image against a G2 read-only chip readback;
+   - check that `ux3320.c`'s write order (banks 0,4,5,6,3 and the loop-mode dance) matches stock's;
+   - package the image as `/lib/firmware/ux/g2425g-ux3320b1-hwconfig.bin`, generated on-device from the `bosa` partition
+     at first boot, so nothing per-unit ships in an image.
 4. **G2b:** GPIO21 hog high (TX disabled). Measure with a power meter; the owner has to do this.
 5. **G3 RX-only with fibre:** PON PHY + MAC to O2/O3 (downstream sync, PLOAM broadcast), laser held off.
 6. **G4/G5:** load the calibration, TX enabled, ranging to O5 with the identity from `ri`, rogue-ONU guards.
@@ -364,6 +395,7 @@ Total ≈ 25–50 engineer-days, of which roughly 10–15 can be done before fib
 | `gpon/tools/mmio_consts.py` | recovers 32-bit MMIO constants (lui+ori/addiu/lw) per function from `objdump -d` | used for §3 |
 | `gpon/tools/ri_parse.py` | RI field table + both checksums; structure-only unless `--reveal`; `--gpon` prints SN/password (reveal only) | both checksums OK on ri and riback backups (no values printed) |
 | `gpon/tools/bosa_parse.py` | bosa/cfg.bob/modlut.bob validator (head code, CRC-16/MODBUS), bob_param→UX3320 register map | OK on bosa backup; synthetic CRC self-test |
+| `gpon/tools/ux3320_emu.py` | MIPS interpreter running stock `bosa_chip_init` → 768-byte UX3320 image + `ux3320.c` validity check; prints summary only unless `--out` | synthetic modes 0/1/2 + bad-CRC path; real backup: PASS (no image written) |
 | `gpon/dts/g2425g-pon.dtsi.proposal` | SIF i2c + ux3320b1@51, GPIO21 TX-disable hog (disabled), RI nvmem identity cells | not built (proposal) |
 
 ---
