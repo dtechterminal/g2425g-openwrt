@@ -1,0 +1,151 @@
+From 356aca72643450077e48e073c54171c7d1ed303a Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:09:07 +0530
+Subject: [PATCH 19/25] econet-eth: take the RX hash from the PPE only when it
+ hashed the flow
+
+With the PPE running, the RX descriptor's ppe_entry is the FOE slot of
+the packet's 5-tuple, a ready-made flow hash for RPS (mtk_eth_soc uses its
+FOE entry the same way). It is only that when the engine looked the
+packet up. Frames the PPE bypasses (CPU reason PPE_BYPASS, 0x1e: the PPE
+off, or ARP, IPv6 link-local, multicast and VLAN frames with it on) carry
+a small constant there: 0 with the PPE off, 1 or 2 with it on. Hashing
+that sends every such frame to one RPS CPU; patch 101 therefore left the
+hash to the stack unless rx_ppe_hash=1, which then applied to all frames.
+
+Set the hash only for the lookup reasons 0x0c-0x16 (TCP FIN/SYN/RST,
+miss, unbound hit, bound hit to CPU), and leave every other frame without
+one so the stack computes a flow hash. On EN7528 (Nokia G-2425G) a dump
+of 243 descriptors with the PPE on showed every packet of a TCP or ICMP
+flow with the same ppe_entry whether it came as 0x0c, 0x0d, 0x0e or 0x0f,
+so SYN/FIN and data of a flow stay on one RPS CPU; all 0x1e frames
+reported 1 or 2. rx_ppe_hash now defaults to on and means "use the PPE
+hash where there is one".
+
+rx_desc_dump prints 64 bytes of the frame instead of 40, so the TCP
+flags are in the dump.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../104-qdma-rx-hash-from-ppe-lookups.patch   | 109 ++++++++++++++++++
+ 1 file changed, 109 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch
+
+diff --git a/package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch b/package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch
+new file mode 100644
+index 0000000000..7f101b20f8
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch
+@@ -0,0 +1,109 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: take the RX hash from the PPE only when it hashed the flow
++
++With the PPE running, the RX descriptor's ppe_entry is the FOE slot of
++the packet's 5-tuple, a ready-made flow hash for RPS (mtk_eth_soc uses its
++FOE entry the same way). It is only that when the engine looked the
++packet up. Frames the PPE bypasses (CPU reason PPE_BYPASS, 0x1e: the PPE
++off, or ARP, IPv6 link-local, multicast and VLAN frames with it on) carry
++a small constant there: 0 with the PPE off, 1 or 2 with it on. Hashing
++that sends every such frame to one RPS CPU; patch 101 therefore left the
++hash to the stack unless rx_ppe_hash=1, which then applied to all frames.
++
++Set the hash only for the lookup reasons 0x0c-0x16 (TCP FIN/SYN/RST,
++miss, unbound hit, bound hit to CPU), and leave every other frame without
++one so the stack computes a flow hash. On EN7528 (Nokia G-2425G) a dump
++of 243 descriptors with the PPE on showed every packet of a TCP or ICMP
++flow with the same ppe_entry whether it came as 0x0c, 0x0d, 0x0e or 0x0f,
++so SYN/FIN and data of a flow stay on one RPS CPU; all 0x1e frames
++reported 1 or 2. rx_ppe_hash now defaults to on and means "use the PPE
++hash where there is one".
++
++rx_desc_dump prints 64 bytes of the frame instead of 40, so the TCP
++flags are in the dump.
++
++---
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -22,9 +22,11 @@
++  * all three mean the engine missed and, under SEARCH_MISS=FORWARD_BUILD,
++  * auto-learned an UNBIND entry at its real search slot for this tuple.
++  */
+++#define EN75_PPE_CRSN_TCP_FIN_SYN_RST		0x0c
++ #define EN75_PPE_CRSN_UN_HIT			0x0d
++ #define EN75_PPE_CRSN_HIT_UNBIND		0x0e
++ #define EN75_PPE_CRSN_HIT_UNBIND_RATE_REACHED	0x0f
+++#define EN75_PPE_CRSN_HIT_BIND_FORCE_CPU	0x16
++ 
++ /* RX buffer layout. NET_SKB_PAD of headroom lets the stack push headers
++  * (bridge, VLAN, tunnels) without reallocating the skb, and the QDMA writes
++@@ -59,13 +61,16 @@ module_param(napi_threaded, bool, 0444);
++ MODULE_PARM_DESC(napi_threaded, "Run the QDMA NAPI handlers in kthreads (default: softirq)");
++ MODULE_PARM_DESC(rx_csum_mode, "RX checksum: 1 = use descriptor flags (default), 0 = mark every frame verified");
++ 
++-/* The descriptor's ppe_entry is a FOE hash only while the PPE runs. With the
++- * PPE off it is a constant, and using it as the skb hash sends every flow to
++- * the same RPS CPU. Off by default; the stack computes a flow hash instead.
+++/* The descriptor's ppe_entry is the flow's FOE slot only when the PPE looked
+++ * the packet up. Otherwise (PPE off: crsn PPE_BYPASS; non-IP, multicast and
+++ * other bypassed frames with the PPE on) it is a small constant, and using it
+++ * as the skb hash would send every such frame to the same RPS CPU. Only the
+++ * lookup reasons carry a per-flow value, see en75_rx_ppe_hash_valid().
+++ * Everything else is left without a hash, so the stack computes one.
++  */
++-static bool rx_ppe_hash;
+++static bool rx_ppe_hash = true;
++ module_param(rx_ppe_hash, bool, 0644);
++-MODULE_PARM_DESC(rx_ppe_hash, "Use the PPE entry as the RX skb hash (only meaningful with the PPE on)");
+++MODULE_PARM_DESC(rx_ppe_hash, "Use the PPE flow hash as the RX skb hash when the PPE provides one (default on)");
++ 
++ /* Diagnostic: print the raw RX descriptor message words of the next N frames. */
++ static int rx_desc_dump;
++@@ -236,6 +241,18 @@ static void en75_fill_rx_queue(struct en75_q_rx *q, u32 end_i)
++ 	en75_wreg(cpu_i, &q->qchain_regs->rx_cpui);
++ }
++ 
+++/* CPU reasons 0x0c-0x16 (TCP FIN/SYN/RST, miss, unbound hit, bound hit sent
+++ * to the CPU) all come from a FOE table lookup, and ppe_entry then holds the
+++ * slot of the flow's 5-tuple. On EN7528 every TCP and ICMP packet of a flow
+++ * carried the same value whether it was reported as 0x0c, 0x0d, 0x0e or 0x0f,
+++ * so SYN/FIN and data stay on one RPS CPU. Other reasons report a constant.
+++ */
+++static bool en75_rx_ppe_hash_valid(u8 crsn)
+++{
+++	return crsn >= EN75_PPE_CRSN_TCP_FIN_SYN_RST &&
+++	       crsn <= EN75_PPE_CRSN_HIT_BIND_FORCE_CPU;
+++}
+++
++ static void en75_qdma_rx_process_one(struct en75_q_rx *q, u32 cpu_i,
++ 				     enum dma_data_direction dir)
++ {
++@@ -275,7 +292,7 @@ static void en75_qdma_rx_process_one(struct en75_q_rx *q, u32 cpu_i,
++ 		rx_desc_dump--;
++ 		pr_info("econet-eth rx: len=%d msg %08x %08x %08x %08x data %*ph\n",
++ 			len, desc.msg.raw[0], desc.msg.raw[1], desc.msg.raw[2],
++-			desc.msg.raw[3], 40, (u8 *)e->buf + EN75_RX_HEADROOM);
+++			desc.msg.raw[3], 64, (u8 *)e->buf + EN75_RX_HEADROOM);
++ 	}
++ 
++ 	skb_reserve(skb, EN75_RX_HEADROOM + EN75_RX_HW_OFFSET);
++@@ -293,9 +310,6 @@ static void en75_qdma_rx_process_one(struct en75_q_rx *q, u32 cpu_i,
++ 	}
++ 
++ 	hash = get_erx_ppe_entry(&desc.msg.erx);
++-	if (rx_ppe_hash)
++-		skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
++-
++ 	crsn = get_erx_crsn(&desc.msg.erx);
++ 	ppe = en75_eth_ppe(q->qdma->eth);
++ 	if (IS_ERR_OR_NULL(ppe))
++@@ -303,6 +317,9 @@ static void en75_qdma_rx_process_one(struct en75_q_rx *q, u32 cpu_i,
++ 	else
++ 		ppe->diag_crsn[crsn]++;
++ 
+++	if (rx_ppe_hash && en75_rx_ppe_hash_valid(crsn))
+++		skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
+++
++ 	switch (crsn) {
++ 	case EN75_PPE_CRSN_UN_HIT:
++ 	case EN75_PPE_CRSN_HIT_UNBIND:
+-- 
+2.56.1
+

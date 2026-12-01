@@ -1,0 +1,945 @@
+From 169d471dfb4b165762dbaa743e9f381477c3b7ca Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:10:15 +0530
+Subject: [PATCH 24/25] econet: eip93: fix the crypto self-test failures on
+ EN7528
+
+With CONFIG_CRYPTO_SELFTESTS_FULL the EIP-93 driver failed ctr(aes),
+rfc3686(ctr(aes)) and the ccm templates on the Nokia G-2425G, and a
+decrypt-then-encrypt probe showed that encryption after a decryption on
+the same tfm decrypted. Five driver fixes, written for upstream:
+
+322 process whole blocks for an unaligned CTR tail (the engine
+    sometimes corrupts the last byte of a partial block)
+323 fix the CTR and RFC 3686 output IV (lost carry on a 32-bit counter
+    wrap; rfc3686 wrote the nonce into req->iv)
+324 use separate SA records for encryption and decryption
+325 bounce destinations that share a cache line (the EN7528 is not DMA
+    coherent; ccm decryption read a stale tag block)
+326 do not sleep in allocations for atomic (IPsec) requests
+
+and 047, a backport of upstream 9503ab5a1d0e (ebc -> ecb(des-eip93)).
+
+With them all 36 algorithms (the driver's 32 plus ccm, rfc4309, gcm and
+rfc4106 on its ctr(aes)) pass the full self-tests at 2000-10000 fuzz
+iterations on the box.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...ure-eip93-correct-ecb-des-eip93-typo.patch |  24 ++
+ ...ole-blocks-for-an-unaligned-CTR-tail.patch | 134 +++++++++
+ ...3-fix-the-CTR-and-RFC-3686-output-IV.patch |  68 +++++
+ ...ecords-for-encryption-and-decryption.patch | 265 ++++++++++++++++++
+ ...destinations-that-share-a-cache-line.patch | 219 +++++++++++++++
+ ...p-in-allocations-for-atomic-requests.patch | 154 ++++++++++
+ 6 files changed, 864 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
+ create mode 100644 target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
+ create mode 100644 target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
+ create mode 100644 target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
+ create mode 100644 target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
+ create mode 100644 target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
+
+diff --git a/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch b/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
+new file mode 100644
+index 0000000000..b015b347df
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
+@@ -0,0 +1,24 @@
++From 9503ab5a1d0ef4cad2731d88699d7e6bb1a8a85d Mon Sep 17 00:00:00 2001
++From: Mieczyslaw Nalewaj <namiltd@yahoo.com>
++Date: Sat, 21 Mar 2026 09:59:37 +0000
++Subject: [PATCH] crypto: inside-secure/eip93 - correct ecb(des-eip93) typo
++
++Correct the typo in the name "ecb(des-eip93)".
++
++Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
++Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
++---
++ drivers/crypto/inside-secure/eip93/eip93-cipher.c | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++@@ -320,7 +320,7 @@ struct eip93_alg_template eip93_alg_ecb_des = {
++ 		.ivsize	= 0,
++ 		.base = {
++ 			.cra_name = "ecb(des)",
++-			.cra_driver_name = "ebc(des-eip93)",
+++			.cra_driver_name = "ecb(des-eip93)",
++ 			.cra_priority = EIP93_CRA_PRIORITY,
++ 			.cra_flags = CRYPTO_ALG_ASYNC |
++ 					CRYPTO_ALG_KERN_DRIVER_ONLY,
+diff --git a/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch b/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
+new file mode 100644
+index 0000000000..782040216b
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
+@@ -0,0 +1,134 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] crypto: eip93 - process whole blocks for an unaligned CTR tail
++
++On EcoNet EN7528 (EIP-93 rev 3.0p1, MIPS 1004Kc), ctr(aes-eip93) fails
++the full crypto self-tests on random vectors such as len=3082 or
++len=7178:
++
++  alg: skcipher: ctr(aes-eip93) encryption test failed (wrong result)
++  on test vector "random: len=7178 klen=32", ...
++
++and rfc3686(ctr(aes-eip93)) fails the same way. It is not cache
++coherency: every such request goes through the driver's page aligned
++bounce buffers (a CTR length that is not a multiple of the block size
++never passes eip93_is_sg_aligned()), the result is the same read
++through KSEG1 right at completion and 200 us later, and the buffer
++offsets do not matter. It is the engine's write of a short last word:
++for a length of 0x40a modulo 0x800 (1034, 3082, 5130, 7178, 9226, ...)
++the result often comes back with the byte at len - 2 overwritten by
++the byte at len - 1. It happens with any key and counter, in roughly
++half of the attempts (it varies between runs, so something besides
++the length matters, such as the buffer address or bus timing). No other
++length failed in sweeps of 128 consecutive lengths from a dozen bases
++between 128 and 9343.
++
++Let the engine process whole AES blocks in the bounce buffers and copy
++back only the requested bytes. The extra keystream is discarded and
++the source pad is zeroed. CBC and ECB lengths are block multiples and
++are not affected; neither is IPsec ESP (authenc), whose payload is
++padded to 4 bytes.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ drivers/crypto/inside-secure/eip93/eip93-cipher.h |  2 ++
++ drivers/crypto/inside-secure/eip93/eip93-common.c | 38 +++++++++++++++++++++++++++++++-------
++ 2 files changed, 33 insertions(+), 7 deletions(-)
++
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++index b61ff4a..43b84e7 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++@@ -31,6 +31,8 @@ struct eip93_cipher_reqctx {
++ 	unsigned int			blksize;
++ 	unsigned int			ivsize;
++ 	unsigned int			textsize;
+++	/* extra bytes the engine processes past textsize (CTR tail) */
+++	unsigned int			padsize;
++ 	unsigned int			assoclen;
++ 	unsigned int			authsize;
++ 	dma_addr_t			sa_record_base;
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
++index 43a2df5..63b8866 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
++@@ -167,9 +167,12 @@ static int eip93_make_sg_copy(struct scatterlist *src, struct scatterlist **dst,
++ 	sg_init_table(*dst, 1);
++ 	sg_set_buf(*dst, pages, len);
++ 
++-	/* copy only as requested */
++-	if (copy)
++-		sg_copy_to_buffer(src, sg_nents(src), pages, len);
+++	/* copy only as requested, zero what the source does not cover */
+++	if (copy) {
+++		size_t copied = sg_copy_to_buffer(src, sg_nents(src), pages, len);
+++
+++		memset(pages + copied, 0, len - copied);
+++	}
++ 
++ 	return 0;
++ }
++@@ -212,6 +215,8 @@ int check_valid_request(struct eip93_cipher_reqctx *rctx)
++ 	int src_nents, dst_nents;
++ 	int err = -EINVAL;
++ 
+++	rctx->padsize = 0;
+++
++ 	if (!IS_CTR(rctx->flags)) {
++ 		if (!IS_ALIGNED(textsize, blksize))
++ 			return err;
++@@ -265,7 +270,24 @@ int check_valid_request(struct eip93_cipher_reqctx *rctx)
++ 			dst_align = eip93_is_sg_aligned(dst, totlen_dst, blksize);
++ 	}
++ 
++-	copy_len = max(totlen_src, totlen_dst);
+++	/*
+++	 * The engine can write wrong data into the last bytes of a result
+++	 * that does not end on a 32-bit word: on EN7528, a CTR request of
+++	 * 1034 bytes (or any length 0x40a modulo 0x800) into a page aligned
+++	 * buffer often comes back with byte 1032 overwritten by byte 1033.
+++	 * Only CTR produces such lengths, and an unaligned CTR request goes
+++	 * through the bounce buffers here (eip93_is_sg_aligned() fails), so
+++	 * let the engine process whole AES blocks in the bounce buffers and
+++	 * copy back only textsize bytes. The extra keystream is discarded.
+++	 */
+++	if (IS_CTR(rctx->flags) && !authsize &&
+++	    !IS_ALIGNED(textsize, AES_BLOCK_SIZE)) {
+++		rctx->padsize = ALIGN(textsize, AES_BLOCK_SIZE) - textsize;
+++		src_align = false;
+++		dst_align = false;
+++	}
+++
+++	copy_len = max(totlen_src, totlen_dst) + rctx->padsize;
++ 	if (!src_align) {
++ 		err = eip93_make_sg_copy(src, &rctx->sg_src, copy_len, true);
++ 		if (err)
++@@ -519,7 +541,7 @@ int eip93_send_req(struct crypto_async_request *async,
++ 	struct eip93_descriptor cdesc;
++ 	u32 flags = rctx->flags;
++ 	int offsetin = 0, err;
++-	u32 datalen = rctx->assoclen + rctx->textsize;
+++	u32 datalen = rctx->assoclen + rctx->textsize + rctx->padsize;
++ 	u32 split = datalen;
++ 	u32 start, end, ctr, blocks;
++ 	u32 iv[AES_BLOCK_SIZE / sizeof(u32)];
++@@ -656,7 +678,8 @@ void eip93_unmap_dma(struct eip93_device *eip93, struct eip93_cipher_reqctx *rct
++ 		     DMA_TO_DEVICE);
++ 
++ 	if (rctx->sg_src != reqsrc)
++-		eip93_free_sg_copy(len +  rctx->authsize, &rctx->sg_src);
+++		eip93_free_sg_copy(len + rctx->authsize + rctx->padsize,
+++				   &rctx->sg_src);
++ 
++ 	dma_unmap_sg(eip93->dev, rctx->sg_dst, rctx->dst_nents,
++ 		     DMA_BIDIRECTIONAL);
++@@ -677,7 +700,8 @@ process_tag:
++ 	if (rctx->sg_dst != reqdst) {
++ 		sg_copy_from_buffer(reqdst, sg_nents(reqdst),
++ 				    sg_virt(rctx->sg_dst), len + authsize);
++-		eip93_free_sg_copy(len + rctx->authsize, &rctx->sg_dst);
+++		eip93_free_sg_copy(len + rctx->authsize + rctx->padsize,
+++				   &rctx->sg_dst);
++ 	}
++ }
++ 
+diff --git a/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch b/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
+new file mode 100644
+index 0000000000..d26720f05d
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
+@@ -0,0 +1,68 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] crypto: eip93 - fix the CTR and RFC 3686 output IV
++
++The engine increments only the low 32 bits of the CTR counter. The
++driver splits a request whose counter wraps inside it, but it returns
++the counter the engine saved as the output IV, so a request that ends
++exactly on the wrap (counter 0xffffff00 and 4096 bytes) hands back
++...00000000 with the carry lost instead of the incremented upper
++words. Callers that chain requests through req->iv then reuse
++keystream. Compute the output counter from the input IV and the number
++of blocks instead.
++
++For rfc3686 the driver copies the first 8 bytes of the saved state,
++which hold the nonce and the first IV word, back into the 8 byte
++req->iv. The IV is per request there and the generic template leaves
++req->iv alone, so do the same.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ drivers/crypto/inside-secure/eip93/eip93-common.c | 26 +++++++++++++++++++++++++-
++ 1 file changed, 25 insertions(+), 1 deletion(-)
++
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
++index 63b8866..3663e19 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
++@@ -705,6 +705,18 @@ process_tag:
++ 	}
++ }
++ 
+++/* Add @n to the 128-bit big-endian counter @ctr */
+++static void eip93_ctr_add(u8 *ctr, u32 n)
+++{
+++	int i;
+++
+++	for (i = AES_BLOCK_SIZE - 1; i >= 0 && n; i--) {
+++		n += ctr[i];
+++		ctr[i] = n & 0xff;
+++		n >>= 8;
+++	}
+++}
+++
++ void eip93_handle_result(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
++ 			 u8 *reqiv)
++ {
++@@ -718,8 +730,20 @@ void eip93_handle_result(struct eip93_device *eip93, struct eip93_cipher_reqctx
++ 				 sizeof(*rctx->sa_state),
++ 				 DMA_FROM_DEVICE);
++ 
++-	if (!IS_ECB(rctx->flags))
+++	/*
+++	 * Output IV. The engine increments only the low 32 bits of a CTR
+++	 * counter, so the counter it saves is wrong when they wrap at the end
+++	 * of the request; compute it instead. RFC 3686 has a per-request IV
+++	 * and no chaining: leave req->iv alone, like the generic template
+++	 * (the saved state would hand back the nonce instead).
+++	 */
+++	if (IS_CTR(rctx->flags)) {
+++		if (!IS_RFC3686(rctx->flags))
+++			eip93_ctr_add(reqiv, DIV_ROUND_UP(rctx->textsize,
+++							  AES_BLOCK_SIZE));
+++	} else if (!IS_ECB(rctx->flags)) {
++ 		memcpy(reqiv, rctx->sa_state->state_iv, rctx->ivsize);
+++	}
++ 
++ 	kfree(rctx->sa_state_ctr);
++ 	kfree(rctx->sa_state);
+diff --git a/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch b/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
+new file mode 100644
+index 0000000000..5b51f807e7
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
+@@ -0,0 +1,265 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] crypto: eip93 - use separate SA records for encryption and decryption
++
++skcipher and AEAD decrypt() set EIP93_SA_CMD_DIRECTION_IN (and AEAD
++also clears COPY_PAD/COPY_DIGEST) in the SA record shared by the tfm,
++and encrypt() never clears it again. After the first decryption every
++encryption on the same tfm silently decrypts: setkey, decrypt, then
++encrypt with cbc(aes-eip93), ecb(aes-eip93) or cbc(des3_ede-eip93)
++gives the wrong ciphertext. The self-tests miss it because they set
++the key before every vector. dm-crypt and AF_ALG use one tfm for both
++directions. Changing the record at request time also races with
++requests still queued to the engine, which reads the record when it
++processes the descriptor.
++
++Build an outbound and an inbound SA record at setkey time and give
++each request the one for its direction. setauthsize and the AAD offset
++update both. Map the record per request into the request context and
++unmap it on completion, instead of leaking one mapping per request
++through the tfm context.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ drivers/crypto/inside-secure/eip93/eip93-aead.c   | 56 +++++++++++++++++++++++++++++++++-----------------
++ drivers/crypto/inside-secure/eip93/eip93-cipher.c | 28 +++++++++++++++----------
++ drivers/crypto/inside-secure/eip93/eip93-cipher.h |  3 ++-
++ drivers/crypto/inside-secure/eip93/eip93-common.c |  3 +++
++ 4 files changed, 59 insertions(+), 31 deletions(-)
++
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-aead.c b/drivers/crypto/inside-secure/eip93/eip93-aead.c
++index 18dd8a9..a9bd78d 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-aead.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-aead.c
++@@ -70,9 +70,10 @@ static int eip93_aead_cra_init(struct crypto_tfm *tfm)
++ 	ctx->type = tmpl->type;
++ 	ctx->set_assoc = true;
++ 
++-	ctx->sa_record = kzalloc(sizeof(*ctx->sa_record), GFP_KERNEL);
+++	ctx->sa_record = kcalloc(2, sizeof(*ctx->sa_record), GFP_KERNEL);
++ 	if (!ctx->sa_record)
++ 		return -ENOMEM;
+++	ctx->sa_record_in = ctx->sa_record + 1;
++ 
++ 	return 0;
++ }
++@@ -81,8 +82,6 @@ static void eip93_aead_cra_exit(struct crypto_tfm *tfm)
++ {
++ 	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
++ 
++-	dma_unmap_single(ctx->eip93->dev, ctx->sa_record_base,
++-			 sizeof(*ctx->sa_record), DMA_TO_DEVICE);
++ 	kfree(ctx->sa_record);
++ }
++ 
++@@ -152,6 +151,12 @@ static int eip93_aead_setkey(struct crypto_aead *ctfm, const u8 *key,
++ 				ctx->authsize, sa_record->sa_i_digest,
++ 				sa_record->sa_o_digest, false);
++ 
+++	/* inbound: decrypt and verify, do not copy the digest out */
+++	*ctx->sa_record_in = *sa_record;
+++	ctx->sa_record_in->sa_cmd0_word |= EIP93_SA_CMD_DIRECTION_IN;
+++	ctx->sa_record_in->sa_cmd1_word &= ~(EIP93_SA_CMD_COPY_PAD |
+++					     EIP93_SA_CMD_COPY_DIGEST);
+++
++ 	ctx->set_assoc = true;
++ 
++ 	return ret;
++@@ -163,10 +168,15 @@ static int eip93_aead_setauthsize(struct crypto_aead *ctfm,
++ 	struct crypto_tfm *tfm = crypto_aead_tfm(ctfm);
++ 	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
++ 
+++	int i;
+++
++ 	ctx->authsize = authsize;
++-	ctx->sa_record->sa_cmd0_word &= ~EIP93_SA_CMD_DIGEST_LENGTH;
++-	ctx->sa_record->sa_cmd0_word |= FIELD_PREP(EIP93_SA_CMD_DIGEST_LENGTH,
++-						   ctx->authsize / sizeof(u32));
+++	for (i = 0; i < 2; i++) {
+++		ctx->sa_record[i].sa_cmd0_word &= ~EIP93_SA_CMD_DIGEST_LENGTH;
+++		ctx->sa_record[i].sa_cmd0_word |=
+++			FIELD_PREP(EIP93_SA_CMD_DIGEST_LENGTH,
+++				   ctx->authsize / sizeof(u32));
+++	}
++ 
++ 	return 0;
++ }
++@@ -174,11 +184,16 @@ static int eip93_aead_setauthsize(struct crypto_aead *ctfm,
++ static void eip93_aead_setassoc(struct eip93_crypto_ctx *ctx,
++ 				struct aead_request *req)
++ {
++-	struct sa_record *sa_record = ctx->sa_record;
+++	int i;
++ 
++-	sa_record->sa_cmd1_word &= ~EIP93_SA_CMD_HASH_CRYPT_OFFSET;
++-	sa_record->sa_cmd1_word |= FIELD_PREP(EIP93_SA_CMD_HASH_CRYPT_OFFSET,
++-					      req->assoclen / sizeof(u32));
+++	for (i = 0; i < 2; i++) {
+++		struct sa_record *sa_record = &ctx->sa_record[i];
+++
+++		sa_record->sa_cmd1_word &= ~EIP93_SA_CMD_HASH_CRYPT_OFFSET;
+++		sa_record->sa_cmd1_word |=
+++			FIELD_PREP(EIP93_SA_CMD_HASH_CRYPT_OFFSET,
+++				   req->assoclen / sizeof(u32));
+++	}
++ 
++ 	ctx->assoclen = req->assoclen;
++ }
++@@ -191,9 +206,12 @@ static int eip93_aead_crypt(struct aead_request *req)
++ 	struct crypto_aead *aead = crypto_aead_reqtfm(req);
++ 	int ret;
++ 
++-	ctx->sa_record_base = dma_map_single(ctx->eip93->dev, ctx->sa_record,
++-					     sizeof(*ctx->sa_record), DMA_TO_DEVICE);
++-	ret = dma_mapping_error(ctx->eip93->dev, ctx->sa_record_base);
+++	rctx->sa_record_base = dma_map_single(ctx->eip93->dev,
+++					      IS_DECRYPT(rctx->flags) ?
+++					      ctx->sa_record_in : ctx->sa_record,
+++					      sizeof(*ctx->sa_record),
+++					      DMA_TO_DEVICE);
+++	ret = dma_mapping_error(ctx->eip93->dev, rctx->sa_record_base);
++ 	if (ret)
++ 		return ret;
++ 
++@@ -205,12 +223,16 @@ static int eip93_aead_crypt(struct aead_request *req)
++ 	rctx->sg_dst = req->dst;
++ 	rctx->ivsize = crypto_aead_ivsize(aead);
++ 	rctx->desc_flags = EIP93_DESC_AEAD;
++-	rctx->sa_record_base = ctx->sa_record_base;
++ 
++ 	if (IS_DECRYPT(rctx->flags))
++ 		rctx->textsize -= rctx->authsize;
++ 
++-	return eip93_aead_send_req(async);
+++	ret = eip93_aead_send_req(async);
+++	if (ret != -EINPROGRESS)
+++		dma_unmap_single(ctx->eip93->dev, rctx->sa_record_base,
+++				 sizeof(*ctx->sa_record), DMA_TO_DEVICE);
+++
+++	return ret;
++ }
++ 
++ static int eip93_aead_encrypt(struct aead_request *req)
++@@ -238,10 +260,6 @@ static int eip93_aead_decrypt(struct aead_request *req)
++ 	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(req->base.tfm);
++ 	struct eip93_cipher_reqctx *rctx = aead_request_ctx(req);
++ 
++-	ctx->sa_record->sa_cmd0_word |= EIP93_SA_CMD_DIRECTION_IN;
++-	ctx->sa_record->sa_cmd1_word &= ~(EIP93_SA_CMD_COPY_PAD |
++-					  EIP93_SA_CMD_COPY_DIGEST);
++-
++ 	rctx->flags = ctx->flags;
++ 	rctx->flags |= EIP93_DECRYPT;
++ 	if (ctx->set_assoc) {
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++index b9ea692..95857f3 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++@@ -77,9 +77,10 @@ static int eip93_skcipher_cra_init(struct crypto_tfm *tfm)
++ 	ctx->eip93 = tmpl->eip93;
++ 	ctx->type = tmpl->type;
++ 
++-	ctx->sa_record = kzalloc(sizeof(*ctx->sa_record), GFP_KERNEL);
+++	ctx->sa_record = kcalloc(2, sizeof(*ctx->sa_record), GFP_KERNEL);
++ 	if (!ctx->sa_record)
++ 		return -ENOMEM;
+++	ctx->sa_record_in = ctx->sa_record + 1;
++ 
++ 	return 0;
++ }
++@@ -88,8 +89,6 @@ static void eip93_skcipher_cra_exit(struct crypto_tfm *tfm)
++ {
++ 	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
++ 
++-	dma_unmap_single(ctx->eip93->dev, ctx->sa_record_base,
++-			 sizeof(*ctx->sa_record), DMA_TO_DEVICE);
++ 	kfree(ctx->sa_record);
++ 
++ 	crypto_free_skcipher(ctx->fallback);
++@@ -156,6 +155,9 @@ static int eip93_skcipher_setkey(struct crypto_skcipher *ctfm, const u8 *key,
++ 	ctx->sa_nonce = nonce;
++ 	sa_record->sa_nonce = nonce;
++ 
+++	*ctx->sa_record_in = *sa_record;
+++	ctx->sa_record_in->sa_cmd0_word |= EIP93_SA_CMD_DIRECTION_IN;
+++
++ 	return 0;
++ }
++ 
++@@ -195,9 +197,12 @@ static int eip93_skcipher_crypt(struct skcipher_request *req, bool encrypt)
++ 				 crypto_skcipher_decrypt(&rctx->fallback_req);
++ 	}
++ 
++-	ctx->sa_record_base = dma_map_single(ctx->eip93->dev, ctx->sa_record,
++-					     sizeof(*ctx->sa_record), DMA_TO_DEVICE);
++-	ret = dma_mapping_error(ctx->eip93->dev, ctx->sa_record_base);
+++	rctx->sa_record_base = dma_map_single(ctx->eip93->dev,
+++					      IS_DECRYPT(rctx->flags) ?
+++					      ctx->sa_record_in : ctx->sa_record,
+++					      sizeof(*ctx->sa_record),
+++					      DMA_TO_DEVICE);
+++	ret = dma_mapping_error(ctx->eip93->dev, rctx->sa_record_base);
++ 	if (ret)
++ 		return ret;
++ 
++@@ -209,9 +214,13 @@ static int eip93_skcipher_crypt(struct skcipher_request *req, bool encrypt)
++ 	rctx->ivsize = crypto_skcipher_ivsize(skcipher);
++ 	rctx->blksize = ctx->blksize;
++ 	rctx->desc_flags = EIP93_DESC_SKCIPHER;
++-	rctx->sa_record_base = ctx->sa_record_base;
++ 
++-	return eip93_skcipher_send_req(async);
+++	ret = eip93_skcipher_send_req(async);
+++	if (ret != -EINPROGRESS)
+++		dma_unmap_single(ctx->eip93->dev, rctx->sa_record_base,
+++				 sizeof(*ctx->sa_record), DMA_TO_DEVICE);
+++
+++	return ret;
++ }
++ 
++ static int eip93_skcipher_encrypt(struct skcipher_request *req)
++@@ -228,13 +237,10 @@ static int eip93_skcipher_encrypt(struct skcipher_request *req)
++ 
++ static int eip93_skcipher_decrypt(struct skcipher_request *req)
++ {
++-	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(req->base.tfm);
++ 	struct eip93_cipher_reqctx *rctx = skcipher_request_ctx(req);
++ 	struct eip93_alg_template *tmpl = container_of(req->base.tfm->__crt_alg,
++ 				struct eip93_alg_template, alg.skcipher.base);
++ 
++-	ctx->sa_record->sa_cmd0_word |= EIP93_SA_CMD_DIRECTION_IN;
++-
++ 	rctx->flags = tmpl->flags;
++ 	rctx->flags |= EIP93_DECRYPT;
++ 
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++index 43b84e7..3de6ce4 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++@@ -13,10 +13,11 @@
++ struct eip93_crypto_ctx {
++ 	struct eip93_device		*eip93;
++ 	u32				flags;
+++	/* outbound (encrypt) SA, followed by its inbound (decrypt) twin */
++ 	struct sa_record		*sa_record;
+++	struct sa_record		*sa_record_in;
++ 	u32				sa_nonce;
++ 	int				blksize;
++-	dma_addr_t			sa_record_base;
++ 	/* AEAD specific */
++ 	unsigned int			authsize;
++ 	unsigned int			assoclen;
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
++index 3663e19..4721c82 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
++@@ -720,6 +720,9 @@ static void eip93_ctr_add(u8 *ctr, u32 n)
++ void eip93_handle_result(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
++ 			 u8 *reqiv)
++ {
+++	dma_unmap_single(eip93->dev, rctx->sa_record_base,
+++			 sizeof(struct sa_record), DMA_TO_DEVICE);
+++
++ 	if (rctx->sa_state_ctr)
++ 		dma_unmap_single(eip93->dev, rctx->sa_state_ctr_base,
++ 				 sizeof(*rctx->sa_state_ctr),
+diff --git a/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch b/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
+new file mode 100644
+index 0000000000..eb4ed43bfc
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
+@@ -0,0 +1,219 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] crypto: eip93 - bounce destinations that share a cache line
++
++On a system without DMA coherency, a buffer the engine writes must not
++share a cache line with data the CPU touches while the request is in
++flight. If it does, the line comes back into the cache with the old
++contents of the buffer, and on a CPU without speculative prefetch the
++DMA API does no invalidation after the transfer (MIPS
++cpu_needs_post_dma_flush() is false on the 1004Kc), so the CPU reads
++the stale data instead of the result.
++
++ccm(aes) on top of ctr(aes-eip93) hits this on EcoNet EN7528. On
++decryption it puts its 16 byte tag block, from its request context,
++first in the in-place CTR request. The block shares a cache line with
++the context's scatterlists, which eip93_scatter_combine() walks after
++mapping them. crypto_ccm_decrypt_done() then reads the encrypted tag
++block and every decryption fails with -EBADMSG:
++
++  alg: aead: rfc4309(ccm_base(ctr(aes-eip93),cbcmac(aes-generic)))
++  decryption failed on test vector "random: alen=16 plen=4080
++  authsize=16 klen=35 novrfy=0"; expected_error=0, actual_error=-77
++
++When the device is not DMA coherent, also require every destination
++(and in-place) segment to start and end on dma_get_cache_alignment(),
++and bounce it otherwise, like a segment that is not 32-bit aligned. The
++bounce buffers are whole pages. Coherent systems keep the old 32-bit
++rule.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ drivers/crypto/inside-secure/eip93/eip93-aead.c   |  3 ++-
++ drivers/crypto/inside-secure/eip93/eip93-cipher.c |  3 ++-
++ drivers/crypto/inside-secure/eip93/eip93-cipher.h |  3 ++-
++ drivers/crypto/inside-secure/eip93/eip93-common.c | 53 ++++++++++++++++++++++++++++++--------------------
++ drivers/crypto/inside-secure/eip93/eip93-main.c   |  7 +++++++
++ drivers/crypto/inside-secure/eip93/eip93-main.h   |  2 ++
++ 6 files changed, 47 insertions(+), 24 deletions(-)
++
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-aead.c b/drivers/crypto/inside-secure/eip93/eip93-aead.c
++index a9bd78d..77d8698 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-aead.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-aead.c
++@@ -42,11 +42,12 @@ void eip93_aead_handle_result(struct crypto_async_request *async, int err)
++ 
++ static int eip93_aead_send_req(struct crypto_async_request *async)
++ {
+++	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(async->tfm);
++ 	struct aead_request *req = aead_request_cast(async);
++ 	struct eip93_cipher_reqctx *rctx = aead_request_ctx(req);
++ 	int err;
++ 
++-	err = check_valid_request(rctx);
+++	err = check_valid_request(ctx->eip93, rctx);
++ 	if (err) {
++ 		aead_request_complete(req, err);
++ 		return err;
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++index 750f3ab..3e85f0d 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++@@ -39,11 +39,12 @@ static inline bool eip93_skcipher_is_fallback(const struct crypto_tfm *tfm,
++ 
++ static int eip93_skcipher_send_req(struct crypto_async_request *async)
++ {
+++	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(async->tfm);
++ 	struct skcipher_request *req = skcipher_request_cast(async);
++ 	struct eip93_cipher_reqctx *rctx = skcipher_request_ctx(req);
++ 	int err;
++ 
++-	err = check_valid_request(rctx);
+++	err = check_valid_request(ctx->eip93, rctx);
++ 
++ 	if (err) {
++ 		skcipher_request_complete(req, err);
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++index 3de6ce4..477200d 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++@@ -49,7 +49,8 @@ struct eip93_cipher_reqctx {
++ 	struct skcipher_request		fallback_req;
++ };
++ 
++-int check_valid_request(struct eip93_cipher_reqctx *rctx);
+++int check_valid_request(struct eip93_device *eip93,
+++			struct eip93_cipher_reqctx *rctx);
++ 
++ void eip93_unmap_dma(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
++ 		     struct scatterlist *reqsrc, struct scatterlist *reqdst);
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
++index 4721c82..95a5977 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
++@@ -177,23 +177,28 @@ static int eip93_make_sg_copy(struct scatterlist *src, struct scatterlist **dst,
++ 	return 0;
++ }
++ 
+++/*
+++ * Can the engine use @sg directly for @len bytes? Each segment must start
+++ * and end on @align and hold whole blocks.
+++ */
++ static bool eip93_is_sg_aligned(struct scatterlist *sg, u32 len,
++-				const int blksize)
+++				const int blksize, const unsigned int align)
++ {
++ 	int nents;
++ 
++ 	for (nents = 0; sg; sg = sg_next(sg), ++nents) {
++-		if (!IS_ALIGNED(sg->offset, 4))
+++		if (!IS_ALIGNED(sg->offset, align))
++ 			return false;
++ 
++ 		if (len <= sg->length) {
++ 			if (!IS_ALIGNED(len, blksize))
++ 				return false;
++ 
++-			return true;
+++			return IS_ALIGNED(sg->offset + len, align);
++ 		}
++ 
++-		if (!IS_ALIGNED(sg->length, blksize))
+++		if (!IS_ALIGNED(sg->length, blksize) ||
+++		    !IS_ALIGNED(sg->offset + sg->length, align))
++ 			return false;
++ 
++ 		len -= sg->length;
++@@ -201,7 +206,8 @@ static bool eip93_is_sg_aligned(struct scatterlist *sg, u32 len,
++ 	return false;
++ }
++ 
++-int check_valid_request(struct eip93_cipher_reqctx *rctx)
+++int check_valid_request(struct eip93_device *eip93,
+++			struct eip93_cipher_reqctx *rctx)
++ {
++ 	struct scatterlist *src = rctx->sg_src;
++ 	struct scatterlist *dst = rctx->sg_dst;
++@@ -251,23 +257,28 @@ int check_valid_request(struct eip93_cipher_reqctx *rctx)
++ 			return err;
++ 	}
++ 
++-	if (authsize) {
++-		if (dst_nents == 1 && src_nents == 1) {
++-			src_align = eip93_is_sg_aligned(src, totlen_src, blksize);
++-			if (src ==  dst)
++-				dst_align = src_align;
++-			else
++-				dst_align = eip93_is_sg_aligned(dst, totlen_dst, blksize);
++-		} else {
++-			src_align = false;
++-			dst_align = false;
++-		}
+++	/*
+++	 * The engine reads a source segment at any 32-bit aligned address.
+++	 * What it writes must not share a cache line with other data on a
+++	 * system without DMA coherency (eip93->dst_align): if the CPU touches
+++	 * that data while the request is in flight (ccm(aes) passes its tag
+++	 * block from its request context, next to the scatterlists this
+++	 * driver walks after mapping them), the line comes back into the
+++	 * cache with the old contents, and the CPU reads them instead of the
+++	 * result. Bounce such buffers. An in-place buffer is a destination.
+++	 */
+++	if (authsize && (dst_nents != 1 || src_nents != 1)) {
+++		src_align = false;
+++		dst_align = false;
+++	} else if (src == dst) {
+++		src_align = eip93_is_sg_aligned(src, max(totlen_src, totlen_dst),
+++						blksize, eip93->dst_align);
+++		dst_align = src_align;
++ 	} else {
++-		src_align = eip93_is_sg_aligned(src, totlen_src, blksize);
++-		if (src == dst)
++-			dst_align = src_align;
++-		else
++-			dst_align = eip93_is_sg_aligned(dst, totlen_dst, blksize);
+++		src_align = eip93_is_sg_aligned(src, totlen_src, blksize,
+++						sizeof(u32));
+++		dst_align = eip93_is_sg_aligned(dst, totlen_dst, blksize,
+++						eip93->dst_align);
++ 	}
++ 
++ 	/*
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-main.c b/drivers/crypto/inside-secure/eip93/eip93-main.c
++index 59b19e6..f9cbd40 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-main.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-main.c
++@@ -9,6 +9,7 @@
++ #include <linux/atomic.h>
++ #include <linux/clk.h>
++ #include <linux/delay.h>
+++#include <linux/dma-map-ops.h>
++ #include <linux/dma-mapping.h>
++ #include <linux/interrupt.h>
++ #include <linux/module.h>
++@@ -422,6 +423,12 @@ static int eip93_crypto_probe(struct platform_device *pdev)
++ 	eip93->dev = dev;
++ 	platform_set_drvdata(pdev, eip93);
++ 
+++	/* Without DMA coherency the engine's writes must own their cache lines */
+++	eip93->dst_align = sizeof(u32);
+++	if (!dev_is_dma_coherent(dev))
+++		eip93->dst_align = max_t(unsigned int, eip93->dst_align,
+++					 dma_get_cache_alignment());
+++
++ 	eip93->base = devm_platform_ioremap_resource(pdev, 0);
++ 	if (IS_ERR(eip93->base))
++ 		return PTR_ERR(eip93->base);
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-main.h b/drivers/crypto/inside-secure/eip93/eip93-main.h
++index 79b078f..6416c2b 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-main.h
+++++ b/drivers/crypto/inside-secure/eip93/eip93-main.h
++@@ -101,6 +101,8 @@ struct eip93_device {
++ 	struct clk		*clk;
++ 	int			irq;
++ 	struct eip93_ring		*ring;
+++	/* alignment of the start and end of a buffer the engine writes */
+++	unsigned int		dst_align;
++ };
++ 
++ struct eip93_desc_ring {
+diff --git a/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch b/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
+new file mode 100644
+index 0000000000..13c78c144a
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
+@@ -0,0 +1,154 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] crypto: eip93 - do not sleep in allocations for atomic requests
++
++eip93_send_req() allocates the SA state, and check_valid_request() the
++bounce buffers, with GFP_KERNEL for every request. IPsec submits ESP
++requests from softirq context without CRYPTO_TFM_REQ_MAY_SLEEP, so a
++reclaim there schedules while atomic. Use GFP_ATOMIC unless the request
++may sleep.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ drivers/crypto/inside-secure/eip93/eip93-aead.c   |  2 +-
++ drivers/crypto/inside-secure/eip93/eip93-cipher.c |  2 +-
++ drivers/crypto/inside-secure/eip93/eip93-cipher.h |  2 +-
++ drivers/crypto/inside-secure/eip93/eip93-common.c | 20 +++++++++++---------
++ drivers/crypto/inside-secure/eip93/eip93-common.h |  8 ++++++++
++ 5 files changed, 22 insertions(+), 12 deletions(-)
++
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-aead.c b/drivers/crypto/inside-secure/eip93/eip93-aead.c
++index 77d8698..69fc3a9 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-aead.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-aead.c
++@@ -47,7 +47,7 @@ static int eip93_aead_send_req(struct crypto_async_request *async)
++ 	struct eip93_cipher_reqctx *rctx = aead_request_ctx(req);
++ 	int err;
++ 
++-	err = check_valid_request(ctx->eip93, rctx);
+++	err = check_valid_request(ctx->eip93, rctx, eip93_req_gfp(async));
++ 	if (err) {
++ 		aead_request_complete(req, err);
++ 		return err;
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++index 3e85f0d..1a6c619 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++@@ -44,7 +44,7 @@ static int eip93_skcipher_send_req(struct crypto_async_request *async)
++ 	struct eip93_cipher_reqctx *rctx = skcipher_request_ctx(req);
++ 	int err;
++ 
++-	err = check_valid_request(ctx->eip93, rctx);
+++	err = check_valid_request(ctx->eip93, rctx, eip93_req_gfp(async));
++ 
++ 	if (err) {
++ 		skcipher_request_complete(req, err);
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++index 477200d..42acd2c 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
++@@ -50,7 +50,7 @@ struct eip93_cipher_reqctx {
++ };
++ 
++ int check_valid_request(struct eip93_device *eip93,
++-			struct eip93_cipher_reqctx *rctx);
+++			struct eip93_cipher_reqctx *rctx, gfp_t gfp);
++ 
++ void eip93_unmap_dma(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
++ 		     struct scatterlist *reqsrc, struct scatterlist *reqdst);
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
++index 95a5977..0e38b32 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
++@@ -148,16 +148,15 @@ static void eip93_free_sg_copy(const int len, struct scatterlist **sg)
++ }
++ 
++ static int eip93_make_sg_copy(struct scatterlist *src, struct scatterlist **dst,
++-			      const u32 len, const bool copy)
+++			      const u32 len, const bool copy, gfp_t gfp)
++ {
++ 	void *pages;
++ 
++-	*dst = kmalloc(sizeof(**dst), GFP_KERNEL);
+++	*dst = kmalloc(sizeof(**dst), gfp);
++ 	if (!*dst)
++ 		return -ENOMEM;
++ 
++-	pages = (void *)__get_free_pages(GFP_KERNEL | GFP_DMA,
++-					 get_order(len));
+++	pages = (void *)__get_free_pages(gfp | GFP_DMA, get_order(len));
++ 	if (!pages) {
++ 		kfree(*dst);
++ 		*dst = NULL;
++@@ -207,7 +206,7 @@ static bool eip93_is_sg_aligned(struct scatterlist *sg, u32 len,
++ }
++ 
++ int check_valid_request(struct eip93_device *eip93,
++-			struct eip93_cipher_reqctx *rctx)
+++			struct eip93_cipher_reqctx *rctx, gfp_t gfp)
++ {
++ 	struct scatterlist *src = rctx->sg_src;
++ 	struct scatterlist *dst = rctx->sg_dst;
++@@ -300,13 +299,15 @@ int check_valid_request(struct eip93_device *eip93,
++ 
++ 	copy_len = max(totlen_src, totlen_dst) + rctx->padsize;
++ 	if (!src_align) {
++-		err = eip93_make_sg_copy(src, &rctx->sg_src, copy_len, true);
+++		err = eip93_make_sg_copy(src, &rctx->sg_src, copy_len, true,
+++					 gfp);
++ 		if (err)
++ 			return err;
++ 	}
++ 
++ 	if (!dst_align) {
++-		err = eip93_make_sg_copy(dst, &rctx->sg_dst, copy_len, false);
+++		err = eip93_make_sg_copy(dst, &rctx->sg_dst, copy_len, false,
+++					 gfp);
++ 		if (err)
++ 			return err;
++ 	}
++@@ -556,6 +557,7 @@ int eip93_send_req(struct crypto_async_request *async,
++ 	u32 split = datalen;
++ 	u32 start, end, ctr, blocks;
++ 	u32 iv[AES_BLOCK_SIZE / sizeof(u32)];
+++	gfp_t gfp = eip93_req_gfp(async);
++ 	int crypto_async_idr;
++ 
++ 	rctx->sa_state_ctr = NULL;
++@@ -566,7 +568,7 @@ int eip93_send_req(struct crypto_async_request *async,
++ 
++ 	memcpy(iv, reqiv, rctx->ivsize);
++ 
++-	rctx->sa_state = kzalloc(sizeof(*rctx->sa_state), GFP_KERNEL);
+++	rctx->sa_state = kzalloc(sizeof(*rctx->sa_state), gfp);
++ 	if (!rctx->sa_state)
++ 		return -ENOMEM;
++ 
++@@ -595,7 +597,7 @@ int eip93_send_req(struct crypto_async_request *async,
++ 			crypto_inc((u8 *)iv, AES_BLOCK_SIZE);
++ 
++ 			rctx->sa_state_ctr = kzalloc(sizeof(*rctx->sa_state_ctr),
++-						     GFP_KERNEL);
+++						     gfp);
++ 			if (!rctx->sa_state_ctr) {
++ 				err = -ENOMEM;
++ 				goto free_sa_state;
++diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.h b/drivers/crypto/inside-secure/eip93/eip93-common.h
++index 80964cf..1fb2391 100644
++--- a/drivers/crypto/inside-secure/eip93/eip93-common.h
+++++ b/drivers/crypto/inside-secure/eip93/eip93-common.h
++@@ -9,6 +9,14 @@
++ #ifndef _EIP93_COMMON_H_
++ #define _EIP93_COMMON_H_
++ 
+++#include <crypto/algapi.h>
+++
+++/* IPsec submits from softirq context without CRYPTO_TFM_REQ_MAY_SLEEP */
+++static inline gfp_t eip93_req_gfp(const struct crypto_async_request *async)
+++{
+++	return async->flags & CRYPTO_TFM_REQ_MAY_SLEEP ? GFP_KERNEL : GFP_ATOMIC;
+++}
+++
++ void *eip93_get_descriptor(struct eip93_device *eip93);
++ int eip93_put_descriptor(struct eip93_device *eip93, struct eip93_descriptor *desc);
++ 
+-- 
+2.56.1
+

@@ -1,0 +1,49 @@
+From dcb82bc32458db85ab600de96537bdfb27187b05 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:10:15 +0530
+Subject: [PATCH 25/25] econet: en7528: enable the EIP-93 crypto engine node
+
+With the driver fixes (patches 322-326) every algorithm the EIP-93
+driver registers passes the full crypto self-tests on the G-2425G, and
+the engine runs IPsec-sized requests 5-6x faster than the CPU
+(authenc(hmac(sha1),cbc(aes)) at 1424 B: 44.8 vs 7.5 MB/s). Enable the
+node. kmod-crypto-hw-eip93 stays an optional package (=m), so nothing
+binds unless it is installed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ target/linux/econet/dts/en7528.dtsi | 12 +++++-------
+ 1 file changed, 5 insertions(+), 7 deletions(-)
+
+diff --git a/target/linux/econet/dts/en7528.dtsi b/target/linux/econet/dts/en7528.dtsi
+index 91ca7fc869..84bd8eb78b 100644
+--- a/target/linux/econet/dts/en7528.dtsi
++++ b/target/linux/econet/dts/en7528.dtsi
+@@ -151,19 +151,17 @@
+ 	 * set. Same block and address as on EN7581. It is out of reset at boot
+ 	 * and needs no clock or reset control. Driver: kmod-crypto-hw-eip93.
+ 	 *
+-	 * Disabled: the driver probes and registers its algorithms here, but with
+-	 * CONFIG_CRYPTO_SELFTESTS_FULL ctr(aes-eip93) returns wrong results on
+-	 * the random vectors with unaligned buffers (src/dst at page offsets
+-	 * such as +879/+4069), and rfc3686(ctr(aes)) and rfc4309(ccm(aes))
+-	 * built on it fail as well (G-2425G, 2026-12-01). Do not enable it until
+-	 * that is understood.
++	 * Patches 322-326 fix the driver for this non-coherent SoC (CTR tail,
++	 * CTR output IV, shared SA direction, destination cache lines, atomic
++	 * allocations); with them every algorithm it registers passes
++	 * CONFIG_CRYPTO_SELFTESTS_FULL. The node is enabled, but nothing uses
++	 * the engine unless kmod-crypto-hw-eip93 is installed (it is =m).
+ 	 */
+ 	crypto: crypto@1fb70000 {
+ 		compatible = "econet,en7528-eip93", "inside-secure,safexcel-eip93ies";
+ 		reg = <0x1fb70000 0x1000>;
+ 		interrupt-parent = <&gic>;
+ 		interrupts = <GIC_SHARED 28 IRQ_TYPE_LEVEL_HIGH>;
+-		status = "disabled";
+ 	};
+ 
+ 	usb: usb@1fb90000 {
+-- 
+2.56.1
+

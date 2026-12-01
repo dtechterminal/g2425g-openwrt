@@ -16,7 +16,7 @@ Evidence tags as elsewhere: **[V]** verified on this box or in code/binaries, **
 | Interrupt coalescing | yes (QDMA `rx_int_delay`/`tx_int_delay`) | econet_eth debugfs `regs` shows both 0 [V] | not exposed (no ethtool -C) | small at 100 Mbit/s | small | low |
 | MT7530 switch: bridge/FDB offload | yes | DSA mt7530-mmio | upstream, active (bridged LAN-LAN never touches the CPU) | already used | — | — |
 | Switch VLAN filtering / IGMP snooping | yes | mt7530 DSA | upstream; VLAN handled by the VLAN agent; IGMP snooping = bridge `multicast_snooping` + mt7530 MDB offload | already available | — | — |
-| EIP-93 crypto (0x1fb70000, GIC shared 28) | **yes** | stock `crypto_k.ko` (EIP93v2, base 0xbfb7xxxx); live read: REVISION 0x0301A25D (EIP 93 v3.0p1), OPTION_1 0x000FE007, out of reset [V] | upstream `drivers/crypto/inside-secure/eip93` in 6.18, Kconfig gated to MT7621/Airoha until v7.1 (5c8009f3c18) | IPsec ESP (authenc), dm-crypt AES-CBC, AF_ALG; **not** WireGuard (ChaCha20/Poly1305), **not** uhttpd/mbedtls TLS (userspace, no AF_ALG path) | small (Kconfig + DT node + kmods) | low (not on the boot path) |
+| EIP-93 crypto (0x1fb70000, GIC shared 28) | **yes** | stock `crypto_k.ko` (EIP93v2, base 0xbfb7xxxx); live read: REVISION 0x0301A25D (EIP 93 v3.0p1), OPTION_1 0x000FE007, out of reset [V] | upstream `drivers/crypto/inside-secure/eip93` + econet patches 047, 321-326 (5 driver fixes for non-coherent DMA/CTR/direction); all 36 self-tests pass [V, §7]; DT node on, kmod `=m` | IPsec ESP 5-6x at 1420 B (sha1+aes 44.8 vs 7.5 MB/s), dm-crypt AES-CBC; **not** WireGuard, **not** userspace TLS | done | low (optional package, not on the boot path) |
 | TRNG / hw_random | **no** | no RNG in the SDK EN7528 tables; airoha-trng is EN7581 only; EIP-93 PRNG is a seeded DRBG, not entropy | — | none; jitterentropy + urngd already run | — | — |
 | GDMA (0x1fb30000, 8 memcpy channels) | yes | airoha_all `airoha-gdma.c` [W] | none for EcoNet | none for networking | — | — |
 | "unzip" decompression block | exists (reset bit EN7528_FE_UNZIP_RST) | SDK; its SRAM is lent to the FE as PSE buffer [W] | none anywhere | none (kernel/squashfs use CPU LZMA/XZ) | — | — |
@@ -146,27 +146,120 @@ Driver swaps on the box use `/tmp/ethswap.sh`: arm an auto-revert (stock module 
 
 ## 7. EIP-93 crypto engine
 
-Present and alive (see matrix). Linux 6.18 already has the driver; only the Kconfig dependency
-(`ECONET`, upstream in v7.1) and a DT node are missing:
+Status 2026-12-01: **fixed and enabled in the DT; the driver stays an optional package.** With
+econet patches 047 and 322-326, every algorithm the driver registers passes the kernel's full self-tests
+(`CONFIG_CRYPTO_SELFTESTS_FULL`), and the engine is 3.5-6x faster than the CPU at IPsec packet sizes.
+The `crypto@1fb70000` node in `en7528.dtsi` is now `okay`. `kmod-crypto-hw-eip93` stays `=m`, so no
+image loads the driver unless the package is installed. Installing it autoloads it (OpenWrt's
+`AutoLoad,09`).
 
-```
-crypto@1fb70000 {
-	compatible = "inside-secure,safexcel-eip93ies";
-	reg = <0x1fb70000 0x1000>;
-	interrupts = <GIC_SHARED 28 IRQ_TYPE_LEVEL_HIGH>;
-};
-```
+Hardware: EIP-93 rev 3.0p1, PE_OPTION_1 0x000FE007 (DES/3DES, ARC4, AES-128/192/256, MD5,
+SHA-1/224/256, the `ies` feature set), GIC shared 28, out of reset at boot. The probe prints
+`EIP93:3:0:1,PE(0xfe007:0x41710041)`. Kconfig: patch 321 (upstream in v7.1).
 
-OPTION_1 0x000FE007 should be checked against `EIP93_PE_OPTION_*` before choosing `eip93ies` vs `eip93i`.
-What it would serve: kernel IPsec ESP (authenc(hmac(sha1/sha256),cbc(aes))), dm-crypt/LUKS with
-aes-cbc, AF_ALG users (`openssl` with the afalg engine, `cryptsetup`). What it can't serve: WireGuard
-(ChaCha20-Poly1305 only), uhttpd/mbedtls/OpenSSL TLS without AF_ALG, AES-GCM (not an EIP-93 mode),
-SSH. On a box with no IPsec it is low value; plan: add the Kconfig patch + DT node + `kmod-crypto-hw-eip93`
-as an optional package, not autoloaded. Building the module out of tree against the current kernel works
-but needs `authenc`, `libdes`, md5/sha1/sha256 shash, which this kernel config doesn't build.
+What it serves: kernel IPsec ESP (`authenc(hmac(sha1/sha256),cbc(aes))`, `rfc3686(ctr(aes))`), and
+dm-crypt/LUKS with aes-cbc. ccm/gcm built on its `ctr(aes)` also work. AF_ALG users work too
+(`openssl` afalg, `cryptsetup`). What it can't serve: WireGuard (ChaCha20-Poly1305), uhttpd/mbedtls/OpenSSL
+TLS without AF_ALG, SSH, or AES-GCM as a single engine operation. The box runs no IPsec today, so the
+value is for owners who add strongSwan/xfrm.
 
-Status 2026-12-01: enabling EIP-93 (DT node, kmod, self-tests, speed test) moved to a separate work item.
-The EIP-93 node in `en7528.dtsi` comes from that work, not this one.
+### 7.1 How it was tested without a new image
+
+The running image has no `CONFIG_CRYPTO_SELFTESTS`, no OF overlays and no configfs. The kernel's own
+tests were run as modules from `tools/test/eip93/` (`build.sh`; they load only on a kernel from the
+same build tree):
+
+- `bind/eip93bind.ko` creates the platform device for the disabled DT node (`of_device_alloc` +
+  `device_add`). That is enough to probe the driver from /tmp.
+- `tm/eip93tm.ko` compiles the kernel's `crypto/testmgr.c` with `SELFTESTS_FULL` forced on. It runs
+  `alg_test()` on the driver names in `tests=`, and `fuzz_iterations=`/`seed=` work as in the kernel.
+  It prints `eip93tm: RESULT <alg> (<driver>) PASS|FAIL` and never stays loaded.
+- `ctr/eip93ctr.ko` compares ctr(aes-eip93) with ctr(aes-generic), data and output IV. It covers counter
+  wraps and odd lengths (`sweep_base=` for a 128-length sweep).
+- `dir/eip93dir.ko` runs decrypt then encrypt on one tfm.
+- `tc/tcrypt.patch` adds 1420 B and 4096 B sizes and an authenc speed mode (699, `alg=` with the
+  driver name).
+- Box side: `box/load.sh`, `box/tm.sh "$(cat all.txt)" fuzz_iterations=2000`, `box/speed.sh 600
+  "cbc(aes-eip93)" klen=16 num_mb=8`. Use `insmod`, because OpenWrt's modprobe drops the parameters.
+  Cut dmesg output at a unique kmsg marker, since a line count breaks once the ring buffer is full.
+
+A final check of the `selftest: passed` lines in /proc/crypto still needs a local image with
+`CONFIG_CRYPTO_SELFTESTS=y` and `_FULL=y` (not to be committed).
+
+### 7.2 What was wrong (all on the driver side; the engine is fine)
+
+The unmodified driver passed at 100 fuzz iterations. At 1000-2000 iterations, `ctr(aes-eip93)` and
+`rfc3686(ctr(aes-eip93))` failed, and so did ccm/rfc4309 built on them. A decrypt-then-encrypt probe
+found a third bug that testmgr never hits.
+
+1. **CTR tail (patch 322).** With a length that is not a block multiple, the engine sometimes gets the
+   last byte of a partial block wrong. Lengths of 0x40a mod 0x800 (1034, 3082, 7178 ...) fail roughly
+   half the time; byte len-2 is written with the value of byte len-1. It is not a race or a cache
+   effect: an uncached read at completion and again 200 µs later gives the same bytes, and the buffers
+   were page-aligned bounces. The fix gives the engine whole blocks for CTR: the request is bounced,
+   padded with zeros to the block size, and only `cryptlen` bytes are copied back. With it there were 0
+   mismatches in 1368 probe cases and 5×128-length sweeps, and 3×10000 fuzz iterations passed.
+2. **CTR output IV (patch 323).** The driver copied the engine's saved counter. That loses the carry
+   on an exact 32-bit wrap (ctr …ffffff00 + 4096 B), and for rfc3686 it wrote the nonce into
+   `req->iv`. The fix computes the output IV in software as iv + ceil(len/16) (a 128-bit add) and leaves
+   rfc3686 alone.
+3. **Shared SA record (patch 324).** `decrypt()` set DIRECTION_IN in the one SA record per tfm, so a
+   later `encrypt()` on the same tfm decrypted (cbc/ecb AES and 3DES; CTR is symmetric). The fix keeps
+   two records per tfm, written at setkey time.
+4. **Destination cache lines on a non-coherent SoC (patch 325).** The EN7528 has no IOCU, and the
+   1004Kc has `cpu_needs_post_dma_flush()` false, so nothing invalidates after DMA. ccm's decrypt puts
+   its 16-byte tag block (in the request context, sharing a line with scatterlists the driver walks
+   after mapping) first in the in-place CTR request. The line comes back stale and every rfc4309
+   decryption fails with -EBADMSG. The fix: on non-coherent devices, destination segments must start
+   and end on `dma_get_cache_alignment()` (128 B here) or they are bounced.
+5. **Atomic allocations (patch 326).** SA state and bounce buffers were allocated with GFP_KERNEL even
+   for IPsec requests from softirq. They now use GFP_ATOMIC unless `CRYPTO_TFM_REQ_MAY_SLEEP`.
+6. Patch 047 backports upstream 9503ab5a1d0e (v7.1), which renames `ebc(des-eip93)` to `ecb(des-eip93)`.
+
+Results with all patches (seed 1, `fuzz_iterations=2000`; ccm/gcm 3000, ctr 10000): **36/36 pass, no
+WARN/BUG.** That covers ecb/cbc aes, ctr(aes), rfc3686, ecb/cbc des and des3_ede, md5/sha1/sha224/sha256,
+hmac×4, all 16 authenc combinations, and ccm(aes), rfc4309, gcm(aes) and rfc4106 built on ctr(aes-eip93).
+No algorithm had to be disabled. The series applies to pristine 6.18.66 + hack 926 + 321 and gives
+exactly the tested source.
+
+Not fixed, pre-existing upstream:
+
+- When the descriptor ring (512) is full, `eip93_send_req()` calls `usleep_range()`, even for atomic
+  (IPsec) requests. That would need proper backlog support. Busy-waiting is not an option, because ring
+  slots are only freed by the done tasklet.
+- AEAD needs a constant assoclen per tfm (`setassoc`).
+- The standalone hashes (md5/sha*-eip93, hmac) are slower than the CPU at every size. One-shot sha1:
+  0.3 vs 4.1 MB/s at 16 B, 12.7 vs 19.2 MB/s at 8 KB. They register at priority 300, the same as the
+  `-lib` versions, which register first and therefore win the tie. In authenc, by contrast, hashing is
+  free because it runs in the same pass.
+- OpenWrt hack 926 (software fallback for AES requests ≤ 512 B) tests `AES_KEYSIZE_128 ? …` instead of
+  the key length, so the 512 B threshold applies to every key size. That is harmless.
+
+### 7.3 Speed (tcrypt, `sec=1`, AES-128, 8 requests in flight, MB/s, encrypt)
+
+| size | cbc(aes) CPU | cbc(aes-eip93) | cbc eip93 raw¹ | ctr eip93 raw¹ (CPU 9.5-13.9) | 3DES-CBC CPU | 3DES eip93 | authenc sha1+aes CPU | authenc eip93 | authenc sha256+aes CPU | authenc eip93 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 16 | 8.0 | 7.6 | 0.6 | 1.2 | 2.4 | 1.2 | 1.5 | 1.1 | 1.4 | 1.1 |
+| 64 | 11.3 | 11.0 | 2.8 | 4.7 | 2.6 | 4.6 | 3.5 | 4.5 | 3.3 | 2.8 |
+| 256 | 12.6 | 12.3 | 21.6 | 31.3 | 2.7 | 31.0 | 5.9 | 17.0 | 6.0 | 10.4 |
+| 1024 | 13.0 | 49.4 | 46.3 | 50.2 | 2.7 | 52.8 | 7.2 | 40.3 | 7.5 | 32.9 |
+| 1420-1424 | 13.1 | 46.5 | 40.1 | 46.7 | 2.7 | 42.9 | 7.5 | **44.8** | 7.6 | **39.6** |
+| 8192 | 13.1 | 64.9 | 63.7 | 65.1 | 2.75 | 69.7 | 7.7 | 58.8 | 7.9 | 58.1 |
+
+¹ A build with the hack-926 fallback threshold set to 0, so the engine handles every size.
+
+Crossover:
+- **With requests in flight** (IPsec, multi-buffer): AES at 64-256 B, 3DES and authenc(sha1) at 16-64 B,
+  authenc(sha256) at 64-256 B.
+- **One request at a time** (`num_mb=1`, synchronous callers like dm-crypt per sector): the raw engine
+  does 6.4 MB/s at 256 B, 11.7 at 512 B and 20.1 at 1 KB, against 12.5-13 MB/s for the CPU. So the
+  crossover is 512 B-1 KB, and hack 926's 512 B AES fallback is about right.
+- **At IPsec MTU size**, ESP with HMAC-SHA1 runs at 44.8 vs 7.5 MB/s (6.0x), and with HMAC-SHA256 at
+  39.6 vs 7.6 MB/s (5.2x). The CPU is free while the engine works.
+
+To use it on an image built with these patches: `apk add kmod-crypto-hw-eip93` (it pulls in authenc,
+des, md5/sha1/sha256). Check `grep -A3 eip93 /proc/crypto` (driver/priority 1500 for ciphers and
+authenc).
 
 ## 8. PPE (HW NAT) port: econet-eth patch 102
 

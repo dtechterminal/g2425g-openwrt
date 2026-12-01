@@ -1,0 +1,73 @@
+From c75bda01a097b3c9e7f1e023aeaceeef4c1ebeab Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:04:18 +0530
+Subject: [PATCH 18/25] build: add CONFIG_PKG_NO_MIPS16, a per-image list of
+ packages built without MIPS16
+
+MIPS16 halves the code size but costs a lot of speed in interpreters and
+codecs: on a 1004Kc (EN7528) the ucode VM runs 1.8x and the AMR-NB codec
+2.1x faster as plain MIPS32. Feed packages cannot be given
+PKG_BUILD_FLAGS:=no-mips16 without patching their Makefiles, so let an
+image config name them instead:
+
+  CONFIG_PKG_NO_MIPS16="asterisk ucode uhttpd"
+
+A listed source package (PKG_NAME) gets no-mips16 added to its build
+flags. Listing or unlisting it changes its prepare stamp, so the build
+directory is recreated: a reconfigure alone would keep the compiler flags
+CMake cached on its first run.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/package.mk  | 11 +++++++++++
+ toolchain/Config.in | 12 ++++++++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/include/package.mk b/include/package.mk
+index 4e70baf076..2823bad2c1 100644
+--- a/include/package.mk
++++ b/include/package.mk
+@@ -42,6 +42,17 @@ ifeq ($(call pkg_build_flag,iremap,1),1)
+   IREMAP_CFLAGS = $(call iremap,$(PKG_BUILD_DIR),$(notdir $(PKG_BUILD_DIR))) $(IREMAP_STAGING_DIR)
+   TARGET_CFLAGS += $(IREMAP_CFLAGS)
+ endif
++# CONFIG_PKG_NO_MIPS16 names source packages (PKG_NAME) that an image wants as
++# plain MIPS32 although USE_MIPS16 is on, typically the hot ones (interpreters,
++# codecs, web/RPC servers), without patching each feed Makefile. Listing a
++# package changes its prepare stamp, so adding or removing it re-prepares the
++# build directory from scratch: a reconfigure alone would keep the flags that
++# CMake cached on the first run.
++ifneq ($(filter $(PKG_NAME),$(call qstrip,$(CONFIG_PKG_NO_MIPS16))),)
++  PKG_BUILD_FLAGS += no-mips16
++  PKG_NO_MIPS16_LISTED := 1
++  PKG_PREPARED_DEPENDS += PKG_NO_MIPS16_LISTED
++endif
+ ifdef CONFIG_USE_MIPS16
+   ifeq ($(call pkg_build_flag,mips16,1),1)
+     TARGET_ASFLAGS_DEFAULT = $(filter-out -mips16 -minterlink-mips16,$(TARGET_CFLAGS))
+diff --git a/toolchain/Config.in b/toolchain/Config.in
+index 157d755f33..fb5fa34b92 100644
+--- a/toolchain/Config.in
++++ b/toolchain/Config.in
+@@ -37,6 +37,18 @@ menuconfig TARGET_OPTIONS
+ 
+ 		  Most people will answer N.
+ 
++	config PKG_NO_MIPS16
++		string "Packages to build without MIPS16"
++		depends on USE_MIPS16
++		default ""
++		help
++		  Space-separated list of source package names (PKG_NAME, e.g.
++		  "ucode uhttpd") to build as plain MIPS32 even though
++		  USE_MIPS16 is enabled. MIPS16 code is smaller but slower, so
++		  this is meant for the few packages that are CPU-hot on a
++		  given device. It has the same effect as adding no-mips16 to
++		  their PKG_BUILD_FLAGS.
++
+ 
+ 	choice BPF_TOOLCHAIN
+ 		prompt "BPF toolchain" if DEVEL
+-- 
+2.56.1
+

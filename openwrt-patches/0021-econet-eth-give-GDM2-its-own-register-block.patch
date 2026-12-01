@@ -1,0 +1,59 @@
+From 2d2fc485056c009f261dadb29072f293c7ffaff6 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:09:07 +0530
+Subject: [PATCH 21/25] econet-eth: give GDM2 its own register block
+
+GDM2 was set up with GDM1's registers (port0, FE+0x400), so its
+forwarding config, MAC address, RX length limits, special-tag and
+statistics accesses all went to GDM1. GDM2's block is at FE+0x1400:
+its forwarding config is at FE+0x1500 and its counters at FE+0x1600
+(EN7528 SDK GDMA2_BASE, GDMA2_COUNT_BASE), the same layout as GDM1 at
+FE+0x500/0x600, and the driver already maps it as port1. Use it.
+
+No board in OpenWrt enables the GDM2 port yet, so nothing changes at
+runtime until one does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../patches/106-gdm2-own-register-block.patch | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/106-gdm2-own-register-block.patch
+
+diff --git a/package/kernel/econet-eth/patches/106-gdm2-own-register-block.patch b/package/kernel/econet-eth/patches/106-gdm2-own-register-block.patch
+new file mode 100644
+index 0000000000..27f97ce7a4
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/106-gdm2-own-register-block.patch
+@@ -0,0 +1,29 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: give GDM2 its own register block
++
++GDM2 was set up with GDM1's registers (port0, FE+0x400), so its
++forwarding config, MAC address, RX length limits, special-tag and
++statistics accesses all went to GDM1. GDM2's block is at FE+0x1400:
++its forwarding config is at FE+0x1500 and its counters at FE+0x1600
++(EN7528 SDK GDMA2_BASE, GDMA2_COUNT_BASE), the same layout as GDM1 at
++FE+0x500/0x600, and the driver already maps it as port1. Use it.
++
++No board in OpenWrt enables the GDM2 port yet, so nothing changes at
++runtime until one does.
++
++---
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -269,8 +269,11 @@ static int en75_init_port(struct en75_eth_pvt *eth, struct device_node *np)
++ 					  ETX_FPORT_GDM1,
++ 					  false);
++ 	else if (id == 2)
+++		/* GDM2's block is at FE+0x1400 (fwd_cfg FE+0x1500, counters
+++		 * FE+0x1600: SDK GDMA2_BASE / GDMA2_COUNT_BASE), not GDM1's.
+++		 */
++ 		dev = en75_alloc_gdm_port(&eth->pub, np,
++-					  &eth->regs->port0.regs,
+++					  &eth->regs->port1.regs,
++ 					  eth->qdma[1],
++ 					  ETX_FPORT_GDM2,
++ 					  true);
+-- 
+2.56.1
+

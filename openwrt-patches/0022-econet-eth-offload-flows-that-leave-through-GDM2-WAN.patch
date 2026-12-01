@@ -1,0 +1,391 @@
+From 030a96daf48fd804a6b0ff7646eed414c56b590f Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:09:07 +0530
+Subject: [PATCH 22/25] econet-eth: offload flows that leave through GDM2
+ (WAN/PON)
+
+The PPE could only bind flows whose output device was GDM1, the conduit
+of the MT7530. GDM2 is the WAN/PON MAC; LAN to WAN traffic over it, for
+example GPON, stayed in software.
+
+Record which GDM netdev is which when the PPE is enabled on a port, map a
+flow's output device to its PSE port (GDM1 1, GDM2 2) and refuse
+anything else as before. A WAN VLAN or PPPoE session on top of GDM2 is
+pushed by the entry the same way as on the LAN side; GDM2 has no special
+tag. GDM2 already has ndo_setup_tc, so flowtables on it (or on VLAN and
+PPPoE devices over it, through the indirect block) reach the PPE. On the
+RX side, only frames that came in through GDM1 are parsed as carrying the
+MTK tag when the flow's ingress tuple is looked up.
+
+Not tested end to end: on the Nokia G-2425G GDM2 is not enabled and the
+PON has no fibre. The entry encoding was checked through debugfs: "echo 2
+> econet_ppe/test_bind" commits a static TEST-NET entry egressing GDM2
+with a VLAN and a PPPoE session, and econet_ppe/foe_slot reads it back
+from the live table: ib2 dest_port 2, one VLAN layer (VID 10), PPPoE
+session 0x1234, EtherType 0x8864, as written. A GPON upstream may need the WAN QDMA (PSE port 6)
+with a GEM/T-CONT channel instead of the GDM; that is for when a PON
+netdev exists. As before, nothing is offloaded unless the module is
+loaded with en75_ppe=1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../patches/107-ppe-offload-gdm2-egress.patch | 347 ++++++++++++++++++
+ 1 file changed, 347 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/107-ppe-offload-gdm2-egress.patch
+
+diff --git a/package/kernel/econet-eth/patches/107-ppe-offload-gdm2-egress.patch b/package/kernel/econet-eth/patches/107-ppe-offload-gdm2-egress.patch
+new file mode 100644
+index 0000000000..d4732e1ac0
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/107-ppe-offload-gdm2-egress.patch
+@@ -0,0 +1,347 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: offload flows that leave through GDM2 (WAN/PON)
++
++The PPE could only bind flows whose output device was GDM1, the conduit
++of the MT7530. GDM2 is the WAN/PON MAC; LAN to WAN traffic over it, for
++example GPON, stayed in software.
++
++Record which GDM netdev is which when the PPE is enabled on a port, map a
++flow's output device to its PSE port (GDM1 1, GDM2 2) and refuse
++anything else as before. A WAN VLAN or PPPoE session on top of GDM2 is
++pushed by the entry the same way as on the LAN side; GDM2 has no special
++tag. GDM2 already has ndo_setup_tc, so flowtables on it (or on VLAN and
++PPPoE devices over it, through the indirect block) reach the PPE. On the
++RX side, only frames that came in through GDM1 are parsed as carrying the
++MTK tag when the flow's ingress tuple is looked up.
++
++Not tested end to end: on the Nokia G-2425G GDM2 is not enabled and the
++PON has no fibre. The entry encoding was checked through debugfs: "echo 2
++> econet_ppe/test_bind" commits a static TEST-NET entry egressing GDM2
++with a VLAN and a PPPoE session, and econet_ppe/foe_slot reads it back
++from the live table. A GPON upstream may need the WAN QDMA (PSE port 6)
++with a GEM/T-CONT channel instead of the GDM; that is for when a PON
++netdev exists. As before, nothing is offloaded unless the module is
++loaded with en75_ppe=1.
++
++---
++--- a/econet_port.c
+++++ b/econet_port.c
++@@ -150,9 +150,12 @@ void en75_port_enable_ppe_fwd(struct net_device *dev, struct en75_ppe *ppe)
++ 	u32 old;
++ 
++ 	port->ppe = ppe;
++-	/* Bound FOE entries always egress via GDM1 (the first port); remember
++-	 * its netdev so the offload path can refuse flows leaving elsewhere. */
++-	if (!ppe->ndev)
+++	/* Bound FOE entries egress via GDM1 (LAN, behind the switch) or GDM2
+++	 * (WAN/PON): remember both netdevs so the offload path can map a
+++	 * flow's output device to its PSE port and refuse anything else. */
+++	if (port->fport == ETX_FPORT_GDM2)
+++		ppe->wan_ndev = dev;
+++	else
++ 		ppe->ndev = dev;
++ 
++ 	guard(spinlock)(&port->reg_lock);
++--- a/econet_ppe.h
+++++ b/econet_ppe.h
++@@ -183,6 +183,7 @@ enum en75_diag_id {
++ 	EN75_DIAG_REPL_REJ_BASIC,
++ 	EN75_DIAG_REPL_REJ_ACT,
++ 	EN75_DIAG_REPL_REJ_ODEV,
+++	EN75_DIAG_REPL_GDM2,
++ 	EN75_DIAG_REPL_REJ_MAC,
++ 	EN75_DIAG_REPL_REJ_PORTS,
++ 	EN75_DIAG_HW_AGED,
++@@ -193,8 +194,12 @@ enum en75_diag_id {
++ struct en75_flow_entry;
++ struct en75_ppe {
++ 	struct device		*dev;
++-	/* GDM1's netdev: the only egress the FOE can forward to. */
+++	/* GDM1's netdev (LAN, the MT7530 behind it) and GDM2's (WAN/PON), the
+++	 * two egress ports a bound FOE entry can forward to. Either may be
+++	 * NULL when the port is not described in the device tree.
+++	 */
++ 	struct net_device	*ndev;
+++	struct net_device	*wan_ndev;
++ 	void __iomem		*base;
++ 	/* frame-engine timestamp register window, for FOE aging stamps. */
++ 	void __iomem		*fe;
++@@ -237,6 +242,14 @@ struct en75_ppe {
++ struct en75_ppe *en75_ppe_init(struct device *dev, void __iomem *base,
++ 			       void __iomem *fe);
++ 
+++/**
+++ * en75_ppe_test_bind() - debugfs self-test: commit a STATIC entry for a
+++ * TEST-NET tuple that can never match real traffic, egressing @pse_port.
+++ * Returns the slot used. econet_ppe_offload.c, so it builds the entry the
+++ * way the flowtable path does.
+++ */
+++u32 en75_ppe_test_bind(struct en75_ppe *ppe, u8 pse_port);
+++
++ /** en75_ppe_start() - program the registers and enable the engine. */
++ void en75_ppe_start(struct en75_ppe *ppe);
++ 
++@@ -303,6 +316,14 @@ int en75_ppe_offload_cmd(struct en75_ppe *ppe, struct flow_cls_offload *cls);
++  */
++ struct sk_buff;
++ void en75_ppe_offload_rx_commit(struct en75_ppe *ppe, struct sk_buff *skb,
++-				u32 hw_slot);
+++				u32 hw_slot, bool from_gdm2);
+++
+++/**
+++ * en75_ppe_egress_pse_port() - PSE port a bound flow leaving through @dev
+++ * is forwarded to: EN75_PPE_PSE_GDM1_PORT or EN75_PPE_PSE_GDM2_PORT, or
+++ * -EOPNOTSUPP if @dev is not one of our GDM netdevs.
+++ */
+++int en75_ppe_egress_pse_port(struct en75_ppe *ppe,
+++			     const struct net_device *dev);
++ 
++ #endif /* ECONET_PPE_H */
++--- a/econet_ppe_debug.c
+++++ b/econet_ppe_debug.c
++@@ -77,6 +77,12 @@ static int en75_ppe_foe_show(struct seq_file *m, void *v)
++ 				   le32_to_cpu(e->orig.src_ip),
++ 				   le32_to_cpu(e->orig.dest_ip),
++ 				   le32_to_cpu(e->orig.ports));
+++			if (state == EN75_FOE_STATE_BIND)
+++				seq_printf(m, " dport=%lu ag=%lu",
+++					   FIELD_GET(EN75_FOE_IB2_DEST_PORT,
+++						     le32_to_cpu(e->ib2)),
+++					   FIELD_GET(EN75_FOE_IB2_PORT_AG,
+++						     le32_to_cpu(e->ib2)));
++ 		}
++ 		seq_putc(m, '\n');
++ 	}
++@@ -120,6 +126,12 @@ static void en75_ppe_foe_dump_slot(struct seq_file *m, struct en75_ppe *ppe, u32
++ 		seq_printf(m, " new  sip=%08x dip=%08x ports=%08x ib2=%08x\n",
++ 			   le32_to_cpu(e->new.src_ip), le32_to_cpu(e->new.dest_ip),
++ 			   le32_to_cpu(e->new.ports), le32_to_cpu(e->ib2));
+++	seq_printf(m, " ib2 dest_port=%lu acnt_group=%lu meter_group=%lu vlan_layer=%lu pppoe=%u\n",
+++		   FIELD_GET(EN75_FOE_IB2_DEST_PORT, le32_to_cpu(e->ib2)),
+++		   FIELD_GET(EN75_FOE_IB2_PORT_AG, le32_to_cpu(e->ib2)),
+++		   FIELD_GET(EN75_FOE_IB2_PORT_MG, le32_to_cpu(e->ib2)),
+++		   FIELD_GET(EN75_FOE_IB1_BIND_VLAN_LAYER, ib1),
+++		   !!(ib1 & EN75_FOE_IB1_BIND_PPPOE));
++ 
++ 	{
++ 		const u32 *raw = (const u32 *)&ppe->foe[i];
++@@ -184,23 +196,21 @@ static const struct file_operations en75_ppe_foe_slot_fops = {
++ };
++ 
++ /*
++- * Debug facility: bind one synthetic, STATIC IPv4 HNAPT entry whose egress
++- * PSE port is the CPU. The tuple uses RFC5737 TEST-NET addresses so it can
++- * never match real traffic; the entry exists only to prove the commit path
++- * (table write, hash, cache flush, persistence) end to end. A matching packet
++- * would surface as crsn HIT_BIND_FORCE_CPU(0x16) without leaving the CPU path,
++- * so there is no forwarding risk. `echo 1` binds, `echo 0` invalidates.
+++ * Debug facility: bind one synthetic, STATIC IPv4 HNAPT entry. The tuple uses
+++ * RFC5737 TEST-NET addresses so it can never match real traffic; the entry
+++ * exists only to prove the commit path (entry encoding, table write, hash,
+++ * cache flush, persistence) end to end. `echo 1` binds it with the CPU as the
+++ * egress PSE port (a matching packet would surface as crsn
+++ * HIT_BIND_FORCE_CPU(0x16) without leaving the CPU path), `echo 2` with GDM2
+++ * (WAN/PON) plus a VLAN and a PPPoE session, the encoding a GPON WAN flow
+++ * gets. `echo 0` invalidates it. Read the slot back through foe_slot.
++  */
++ static ssize_t en75_ppe_test_bind_write(struct file *file,
++ 					const char __user *ubuf,
++ 					size_t len, loff_t *off)
++ {
++-	static const u8 smac[ETH_ALEN] = { 0x02, 0, 0, 0, 0, 0x01 };
++-	static const u8 dmac[ETH_ALEN] = { 0x02, 0, 0, 0, 0, 0x02 };
++ 	struct en75_ppe *ppe = file->private_data;
++-	struct en75_foe_entry e;
++ 	char buf[4] = {};
++-	u32 hash;
++ 
++ 	if (copy_from_user(buf, ubuf, min(len, sizeof(buf) - 1)))
++ 		return -EFAULT;
++@@ -213,23 +223,12 @@ static ssize_t en75_ppe_test_bind_write(struct file *file,
++ 		return len;
++ 	}
++ 
++-	/* QDMA0_CPU (PSE port 0) keeps the bound packet on the CPU path. */
++-	en75_foe_entry_prepare(&e, EN75_PPE_PKT_TYPE_IPV4_HNAPT, IPPROTO_TCP,
++-			       0, smac, dmac);
++-	en75_foe_entry_set_ipv4_tuple(&e, false,
++-				      cpu_to_be32(0xc0000201), cpu_to_be16(1234),
++-				      cpu_to_be32(0xc0000202), cpu_to_be16(5678));
++-	en75_foe_entry_set_ipv4_tuple(&e, true,
++-				      cpu_to_be32(0xc6336401), cpu_to_be16(1234),
++-				      cpu_to_be32(0xc0000202), cpu_to_be16(5678));
++-	e.ib1 |= EN75_FOE_IB1_STATIC;
++-
++-	hash = en75_foe_entry_hash(&e);
++-	en75_ppe_foe_commit(ppe, hash, &e);
++-	ppe->test_hash = hash;
++-
++-	dev_info(ppe->dev, "test_bind: static HNAPT entry committed at hash %u\n",
++-		 hash);
+++	if (ppe->test_hash != ~0u)
+++		en75_ppe_foe_clear(ppe, ppe->test_hash);
+++
+++	/* PSE port 0 (QDMA0_CPU) keeps a bound packet on the CPU path. */
+++	ppe->test_hash = en75_ppe_test_bind(ppe, buf[0] == '2' ?
+++					    EN75_PPE_PSE_GDM2_PORT : 0);
++ 	return len;
++ }
++ 
++--- a/econet_ppe_offload.c
+++++ b/econet_ppe_offload.c
++@@ -554,6 +554,7 @@ en75_ppe_offload_replace(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ 	struct en75_flow_entry *entry;
++ 	struct en75_foe_entry foe;
++ 	int offload_type = 0;
+++	int pse_port;
++ 	int dsa_port;
++ 	u16 addr_type = 0;
++ 	u8 l4proto = 0;
++@@ -646,19 +647,22 @@ en75_ppe_offload_replace(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ 		}
++ 	}
++ 
++-	/* The FOE entry can only egress via GDM1, i.e. out of the wired
++-	 * MT7530 ports. A flow whose output device is anything else - a
++-	 * Wi-Fi netdev, or the ingress side of an unresolved forward path
++-	 * (XMIT_NEIGH redirects to the other direction's iif) - must stay
++-	 * on the software path: binding it would switch the packets out
++-	 * the wired ports and black-hole the flow.
+++	/* The FOE entry can only egress via GDM1 (out of the wired MT7530
+++	 * ports) or GDM2 (the WAN/PON port). A flow whose output device is
+++	 * anything else - a Wi-Fi netdev, or the ingress side of an
+++	 * unresolved forward path (XMIT_NEIGH redirects to the other
+++	 * direction's iif) - must stay on the software path: binding it
+++	 * would send the packets out the wrong port and black-hole the flow.
++ 	 */
++ 	dsa_port = en75_flow_get_dsa_port(&odev);
++ 
++-	if (!odev || odev != ppe->ndev) {
+++	pse_port = en75_ppe_egress_pse_port(ppe, odev);
+++	if (pse_port < 0) {
++ 		ppe->diag[EN75_DIAG_REPL_REJ_ODEV]++;
++ 		return -EOPNOTSUPP;
++ 	}
+++	if (pse_port == EN75_PPE_PSE_GDM2_PORT)
+++		ppe->diag[EN75_DIAG_REPL_GDM2]++;
++ 
++ 	if (!is_valid_ether_addr(data.eth.h_source) ||
++ 	    !is_valid_ether_addr(data.eth.h_dest)) {
++@@ -666,12 +670,12 @@ en75_ppe_offload_replace(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ 		return -EINVAL;
++ 	}
++ 
++-	/* Egress to the GDM port that feeds the external MT7530 over TRGMII.
++-	 * The L2 rewrite (incl. the VLAN push from the flow actions) tells the
++-	 * switch which physical port to use, so a single GDM serves LAN+WAN.
++-	 * The bound flow is now forwarded entirely in hardware (no CPU). */
++-	err = en75_foe_entry_prepare(&foe, offload_type, l4proto,
++-				     EN75_PPE_PSE_GDM1_PORT,
+++	/* GDM1 feeds the MT7530: the L2 rewrite (the MTK special tag for the
+++	 * DSA port, and any VLAN push from the flow actions) tells the switch
+++	 * which physical port to use. GDM2 is the WAN/PON MAC; a WAN VLAN or
+++	 * PPPoE session on top of it is pushed by the entry the same way.
+++	 * The bound flow is then forwarded entirely in hardware (no CPU). */
+++	err = en75_foe_entry_prepare(&foe, offload_type, l4proto, pse_port,
++ 				     data.eth.h_source, data.eth.h_dest);
++ 	if (err)
++ 		return err;
++@@ -1051,8 +1055,64 @@ static int en75_ppe_find_engine_slot(struct en75_ppe *ppe,
++ 	return -1;
++ }
++ 
+++int en75_ppe_egress_pse_port(struct en75_ppe *ppe,
+++			     const struct net_device *dev)
+++{
+++	if (!dev)
+++		return -EOPNOTSUPP;
+++	if (dev == ppe->ndev)
+++		return EN75_PPE_PSE_GDM1_PORT;
+++	/* GDM2 egress: built and checked against the table dump only, the
+++	 * PON datapath does not exist yet (see the notes). A GPON upstream
+++	 * may need the WAN QDMA (PSE port 6) and a GEM/T-CONT channel
+++	 * instead of the GDM directly; revisit once there is a WAN netdev.
+++	 */
+++	if (dev == ppe->wan_ndev)
+++		return EN75_PPE_PSE_GDM2_PORT;
+++	return -EOPNOTSUPP;
+++}
+++
+++u32 en75_ppe_test_bind(struct en75_ppe *ppe, u8 pse_port)
+++{
+++	static const u8 smac[ETH_ALEN] = { 0x02, 0, 0, 0, 0, 0x01 };
+++	static const u8 dmac[ETH_ALEN] = { 0x02, 0, 0, 0, 0, 0x02 };
+++	struct en75_flow_data data = {};
+++	struct en75_foe_entry e;
+++	u32 hash;
+++
+++	/* RFC 5737 TEST-NET addresses: never real traffic. */
+++	en75_foe_entry_prepare(&e, EN75_PPE_PKT_TYPE_IPV4_HNAPT, IPPROTO_TCP,
+++			       pse_port, smac, dmac);
+++	en75_foe_entry_set_ipv4_tuple(&e, false,
+++				      cpu_to_be32(0xc0000201), cpu_to_be16(1234),
+++				      cpu_to_be32(0xc0000202), cpu_to_be16(5678));
+++	en75_foe_entry_set_ipv4_tuple(&e, true,
+++				      cpu_to_be32(0xc6336401), cpu_to_be16(1234),
+++				      cpu_to_be32(0xc0000202), cpu_to_be16(5678));
+++
+++	if (pse_port == EN75_PPE_PSE_GDM2_PORT) {
+++		/* What a GPON internet service usually looks like: PPPoE on
+++		 * a WAN VLAN, here VID 10 and session 0x1234.
+++		 */
+++		data.vlan.num = 1;
+++		data.pppoe.num = 1;
+++		en75_foe_entry_set_vlan(&e, 10);
+++		en75_foe_entry_set_pppoe(&e, 0x1234);
+++	}
+++	en75_foe_entry_set_acnt(&e, EN75_PPE_ACNT_NONE);
+++	e.ib1 |= EN75_FOE_IB1_STATIC;
+++
+++	hash = en75_foe_entry_hash(&e);
+++	en75_ppe_foe_commit(ppe, hash, &e);
+++
+++	dev_info(ppe->dev,
+++		 "test_bind: static HNAPT entry to PSE port %u at slot %u (L2 %u bytes)\n",
+++		 pse_port, hash, en75_acnt_l2_len(&data, -1));
+++	return hash;
+++}
+++
++ void en75_ppe_offload_rx_commit(struct en75_ppe *ppe, struct sk_buff *skb,
++-				u32 hw_slot)
+++				u32 hw_slot, bool from_gdm2)
++ {
++ 	struct en75_flow_entry *entry;
++ 	struct en75_flow_tuple key;
++@@ -1065,8 +1125,9 @@ void en75_ppe_offload_rx_commit(struct en75_ppe *ppe, struct sk_buff *skb,
++ 
++ 	ppe->diag[EN75_DIAG_RXC_CALL]++;
++ 
++-	en75_flow_tuple_from_skb(&key, skb,
++-				 ppe->ndev && netdev_uses_dsa(ppe->ndev));
+++	/* Only frames from GDM1 carry the MTK special tag. */
+++	en75_flow_tuple_from_skb(&key, skb, !from_gdm2 && ppe->ndev &&
+++				 netdev_uses_dsa(ppe->ndev));
++ 	if (!key.l4proto) {
++ 		ppe->diag[EN75_DIAG_RXC_NOPARSE]++;
++ 		return;
++@@ -1285,6 +1346,7 @@ static const char * const en75_diag_names[EN75_DIAG_COUNT] = {
++ 	[EN75_DIAG_REPL_REJ_BASIC] = "repl_rej_basic",
++ 	[EN75_DIAG_REPL_REJ_ACT]  = "repl_rej_action",
++ 	[EN75_DIAG_REPL_REJ_ODEV] = "repl_rej_odev",
+++	[EN75_DIAG_REPL_GDM2] = "repl_gdm2",
++ 	[EN75_DIAG_REPL_REJ_MAC]  = "repl_rej_mac",
++ 	[EN75_DIAG_REPL_REJ_PORTS] = "repl_rej_ports",
++ 	[EN75_DIAG_HW_AGED] = "hw_aged",
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -327,7 +327,9 @@ static void en75_qdma_rx_process_one(struct en75_q_rx *q, u32 cpu_i,
++ 		/* A staged (PENDING) offload entry, if any, is published at
++ 		 * the slot the engine itself just reported for this miss.
++ 		 */
++-		en75_ppe_offload_rx_commit(ppe, skb, hash);
+++		en75_ppe_offload_rx_commit(ppe, skb, hash,
+++					   get_erx_sport(&desc.msg.erx) ==
+++					   ETX_FPORT_GDM2);
++ 		break;
++ 	default:
++ 		break;
+-- 
+2.56.1
+

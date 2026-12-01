@@ -1,0 +1,103 @@
+From 7f3d25c8381e095de4b32c41393f6db308ff3c2f Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:09:07 +0530
+Subject: [PATCH 23/25] netifd: find the interrupts of devices behind a MIPS
+ GIC
+
+Steering receive work away from the interrupt CPUs needs the interrupts
+of a device tree device, which packet-steering.uc finds by matching the
+GIC hwirq from /proc/interrupts against the node's interrupt specifier
+with ARM GIC numbering (SPI + 32, PPI + 16). The MIPS GIC differs in two
+ways: its chip is named "MIPS GIC" (or "MIPS GIC Local"), two words, so
+the hwirq is not the field after the first one, and it numbers shared
+interrupts after its 7 local ones (GIC_SHARED n is hwirq n + 7, GIC_LOCAL
+n is hwirq n). No interrupt was found, so the default mode picked the RPS
+CPU by load alone, which is CPU0, the CPU taking the interrupt.
+
+Parse both chip names and map the specifier by the kind of GIC the node
+points at ("mti,gic" or not).
+
+On an EcoNet EN7528 (Nokia G-2425G, MIPS 1004Kc, 2 cores x 2 VPEs,
+econet-eth with softirq NAPI on CPU0) the Ethernet RPS mask goes from 1
+to e. A CPU-path NAT of 4 UDP flows of 64-byte packets at 40k pps
+offered went from 13% to 100% delivered, with CPU0 no longer at 100%;
+box TCP receive of 4 flows at 94 Mbit/s went from CPU0 at 93% to no CPU
+above 60%, for about 6% more CPU in total.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../usr/libexec/network/packet-steering.uc    | 34 ++++++++++++-------
+ 1 file changed, 22 insertions(+), 12 deletions(-)
+
+diff --git a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
+index 853845ecaa..0007ed8d2d 100755
+--- a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
++++ b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
+@@ -245,26 +245,33 @@ function be32(data, off)
+ 	       (ord(data, off + 2) << 8) | ord(data, off + 3);
+ }
+ 
+-// Interrupt numbers by GIC hwirq, and the phandles of the GIC nodes
+-// taking three cell interrupt specifiers
++// Interrupt numbers by GIC hwirq, for the ARM GIC and the MIPS GIC, and
++// the phandles of the GIC nodes taking three cell interrupt specifiers
+ let dt = "/sys/firmware/devicetree/base";
+-let gic_irqs = {}, gic_phandles = [];
++let gic_irqs = { arm: {}, mips: {} }, gic_phandles = {};
+ 
+ for (let line in split(readfile("/proc/interrupts") ?? "", "\n")) {
+-	// irq: <count per CPU> <chip> <hwirq> ...
++	// irq: <count per CPU> <chip> <hwirq> ...; the MIPS GIC chip name
++	// has spaces ("MIPS GIC", "MIPS GIC Local")
+ 	let f = split(trim(line), /\s+/);
+-	if (match(f[length(cpus) + 1], /^GIC/))
+-		gic_irqs[f[length(cpus) + 2]] = rtrim(f[0], ":");
++	let n = length(cpus) + 1;
++	if (f[n] == "MIPS" && f[n + 1] == "GIC") {
++		n += f[n + 2] == "Local" ? 3 : 2;
++		gic_irqs.mips[f[n]] = rtrim(f[0], ":");
++	} else if (match(f[n], /^GIC/)) {
++		gic_irqs.arm[f[n + 1]] = rtrim(f[0], ":");
++	}
+ }
+ 
+ for (let path in glob(`${dt}/*/phandle`, `${dt}/*/*/phandle`)) {
+ 	let node = dirname(path);
+ 	let cells = readfile(`${node}/#interrupt-cells`);
++	let compat = readfile(`${node}/compatible`) ?? "";
+ 	if (readfile(`${node}/interrupt-controller`) == null ||
+-	    index(readfile(`${node}/compatible`) ?? "", "gic") < 0 ||
+-	    !cells || be32(cells, 0) != 3)
++	    index(compat, "gic") < 0 || !cells || be32(cells, 0) != 3)
+ 		continue;
+-	push(gic_phandles, be32(readfile(path), 0));
++	gic_phandles[`${be32(readfile(path), 0)}`] =
++		index(compat, "mti,gic") >= 0 ? "mips" : "arm";
+ }
+ 
+ // Interrupts of a PCI device, or of a device tree node wired to a GIC
+@@ -286,15 +293,18 @@ function dev_irqs(path)
+ 		if (ph)
+ 			parent = be32(ph, 0);
+ 	}
+-	if (index(gic_phandles, parent) < 0)
++	let kind = gic_phandles[`${parent}`];
++	if (!kind)
+ 		return [];
+ 
+ 	for (let off = 0; off < length(spec); off += 12) {
+-		// SPIs start at hwirq 32, PPIs at 16
++		// ARM: SPIs start at hwirq 32, PPIs at 16. MIPS: shared
++		// interrupts follow the 7 local ones (GIC_NUM_LOCAL_INTRS)
+ 		let type = be32(spec, off);
+ 		if (type > 1)
+ 			continue;
+-		let irq = gic_irqs[`${be32(spec, off + 4) + (type ? 16 : 32)}`];
++		let base = kind == "mips" ? (type ? 0 : 7) : (type ? 16 : 32);
++		let irq = gic_irqs[kind][`${be32(spec, off + 4) + base}`];
+ 		if (irq)
+ 			push(irqs, irq);
+ 	}
+-- 
+2.56.1
+

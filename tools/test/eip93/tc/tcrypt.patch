@@ -1,0 +1,37 @@
+--- a/crypto/tcrypt.c
++++ b/crypto/tcrypt.c
+@@ -84,7 +84,7 @@
+ static unsigned int klen;
+ static char *tvmem[TVMEMSIZE];
+ 
+-static const int block_sizes[] = { 16, 64, 128, 256, 1024, 1420, 4096, 0 };
++static const int block_sizes[] = { 16, 64, 256, 512, 1024, 1420, 4096, 8192, 0 };
+ static const int aead_sizes[] = { 16, 64, 256, 512, 1024, 1420, 4096, 8192, 0 };
+ 
+ #define XBUFSIZE 8
+@@ -2626,6 +2626,25 @@
+ 				   speed_template_16_24_32);
+ 		break;
+ 
++	case 699:
++		/* authenc(hmac(sha*),cbc(aes)) like IPsec ESP: 8 byte AAD, 12 byte ICV */
++		if (alg) {
++			static char akey[8 + 32 + 16];
++			static struct aead_speed_template atmpl = { .key = akey };
++			static u8 aklen[2];
++			unsigned int alen = klen ?: 20;
++
++			/* rtattr { len 8, type CRYPTO_AUTHENC_KEYA_PARAM(1) }, be32 enckeylen */
++			akey[0] = 8; akey[1] = 0; akey[2] = 1; akey[3] = 0;
++			akey[4] = 0; akey[5] = 0; akey[6] = 0; akey[7] = 16;
++			memset(akey + 8, 0x5a, alen + 16);
++			atmpl.klen = 8 + alen + 16;
++			aklen[0] = atmpl.klen;
++			test_mb_aead_speed(alg, ENCRYPT, sec, &atmpl, 1, 12, 8, aklen, num_mb);
++			test_mb_aead_speed(alg, DECRYPT, sec, &atmpl, 1, 12, 8, aklen, num_mb);
++		}
++		break;
++
+ 	case 600:
+ 		if (alg) {
+ 			u8 speed_template[2] = {klen, 0};

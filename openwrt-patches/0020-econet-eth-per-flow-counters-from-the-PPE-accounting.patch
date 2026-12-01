@@ -1,0 +1,633 @@
+From ce4b6d077ab3e5021254d16176ad52ccc89e4c92 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 20:09:07 +0530
+Subject: [PATCH 20/25] econet-eth: per-flow counters from the PPE accounting
+ groups
+
+FoE v1 entries have no byte or packet counters, so FLOW_CLS_STATS
+reported zero and a flow's conntrack counters stopped growing once it was
+bound in the PPE. Everything that reads conntrack accounting (nlbwmon,
+per-client graphs) then undercounted hardware-offloaded traffic, down to
+nothing for a long bulk transfer.
+
+The EN7528 frame engine has 64 accounting groups at FE+0x2400 (EN7528
+SDK PPE_ACNT_*: byte count low/high, packet count low/high, 16 bytes per
+group), and a bound entry adds every frame it forwards to the group in
+its ib2 PORT_AG field. Measured on the Nokia G-2425G: the registers clear
+when read, and the byte count is the egress frame without FCS (ib2 ALEN
+clear, post mode): 1446 bytes per 1428-byte IP packet leaving through a
+DSA port, the Ethernet header plus the MTK special tag.
+
+Give each bound flow a group of its own (1-63; group 0 is the shared
+"none"), read it on every FLOW_CLS_STATS and report the delta minus the
+L2 bytes per frame, so the flowtable (with its "counter" flag, which fw4
+always sets) adds the IP-level traffic to conntrack. With more bound
+flows than groups the rest wait in a queue; a flow whose group counted
+nothing since the previous query hands it to the oldest waiter and queues
+up again, so busy flows keep their group and idle ones rotate. Moving a
+group rewrites only the ib2 word of the live entry, after checking that
+the slot still holds the flow. Waiting flows count into group 0 and are
+not reported. en75_ppe_acnt=N limits the groups used (0 turns the
+counters off); debugfs econet_ppe/diag shows the groups in use, the
+waiters and the rotations, and econet_ppe/foe the group of each bound
+entry.
+
+Entries no longer use account group 0x1f by default.
+
+Tested on the G-2425G with a LAN hairpin NAT flow (1400-byte UDP, 4000
+pps, 20 s) bound in hardware: the conntrack entry stayed [HW_OFFLOAD] and
+its packet count reached 79999 of the 79999 packets sent, at 1428 bytes
+each. With en75_ppe_acnt=1 and a second flow started a second later, the
+second flow waited (its counters stayed at the 4 packets seen in
+software) until the first one stopped, then took the group and counted
+on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...-ppe-flow-counters-accounting-groups.patch | 574 ++++++++++++++++++
+ 1 file changed, 574 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch
+
+diff --git a/package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch b/package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch
+new file mode 100644
+index 0000000000..b6f5436a72
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch
+@@ -0,0 +1,574 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: per-flow counters from the PPE accounting groups
++
++FoE v1 entries have no byte or packet counters, so FLOW_CLS_STATS
++reported zero and a flow's conntrack counters stopped growing once it was
++bound in the PPE. Everything that reads conntrack accounting (nlbwmon,
++per-client graphs) then undercounted hardware-offloaded traffic, down to
++nothing for a long bulk transfer.
++
++The EN7528 frame engine has 64 accounting groups at FE+0x2400 (EN7528
++SDK PPE_ACNT_*: byte count low/high, packet count low/high, 16 bytes per
++group), and a bound entry adds every frame it forwards to the group in
++its ib2 PORT_AG field. Measured on the Nokia G-2425G: the registers clear
++when read, and the byte count is the egress frame without FCS (ib2 ALEN
++clear, post mode): 1446 bytes per 1428-byte IP packet leaving through a
++DSA port, the Ethernet header plus the MTK special tag.
++
++Give each bound flow a group of its own (1-63; group 0 is the shared
++"none"), read it on every FLOW_CLS_STATS and report the delta minus the
++L2 bytes per frame, so the flowtable (with its "counter" flag, which fw4
++always sets) adds the IP-level traffic to conntrack. With more bound
++flows than groups the rest wait in a queue; a flow whose group counted
++nothing since the previous query hands it to the oldest waiter and queues
++up again, so busy flows keep their group and idle ones rotate. Moving a
++group rewrites only the ib2 word of the live entry, after checking that
++the slot still holds the flow. Waiting flows count into group 0 and are
++not reported. en75_ppe_acnt=N limits the groups used (0 turns the
++counters off); debugfs econet_ppe/diag shows the groups in use, the
++waiters and the rotations, and econet_ppe/foe the group of each bound
++entry.
++
++Entries no longer use account group 0x1f by default.
++
++---
++--- a/econet_foe.c
+++++ b/econet_foe.c
++@@ -47,7 +47,7 @@ static struct en75_foe_mac_info *en75_foe_entry_l2(struct en75_foe_entry *entry)
++ 	return &entry->ipv4.l2;
++ }
++ 
++-static u32 *en75_foe_entry_ib2(struct en75_foe_entry *entry)
+++u32 *en75_foe_entry_ib2(struct en75_foe_entry *entry)
++ {
++ 	int type = en75_get_ib1_pkt_type(entry->ib1);
++ 
++@@ -86,9 +86,12 @@ int en75_foe_entry_prepare(struct en75_foe_entry *entry, int type, int l4proto,
++ 		     FIELD_PREP(EN75_FOE_IB1_UDP, l4proto == IPPROTO_UDP) |
++ 		     EN75_FOE_IB1_BIND_CACHE | EN75_FOE_IB1_BIND_TTL;
++ 
+++	/* Meter group 0x3f: no meter. Accounting group EN75_PPE_ACNT_NONE until
+++	 * the offload code gives the flow a group of its own.
+++	 */
++ 	val = FIELD_PREP(EN75_FOE_IB2_DEST_PORT, pse_port) |
++ 	      FIELD_PREP(EN75_FOE_IB2_PORT_MG, 0x3f) |
++-	      FIELD_PREP(EN75_FOE_IB2_PORT_AG, 0x1f);
+++	      FIELD_PREP(EN75_FOE_IB2_PORT_AG, EN75_PPE_ACNT_NONE);
++ 
++ 	if (is_multicast_ether_addr(dest_mac))
++ 		val |= EN75_FOE_IB2_MULTICAST;
++@@ -143,6 +146,23 @@ int en75_foe_entry_set_pse_port(struct en75_foe_entry *entry, u8 port)
++ 	return 0;
++ }
++ 
+++/**
+++ * en75_foe_entry_set_acnt() - select the accounting group of a bound flow.
+++ *
+++ * The engine adds the bytes and packets of every frame it forwards for this
+++ * entry to the group's counters (EN75_FE_PPE_ACNT()). The byte count is the
+++ * egress frame length (ib2 ALEN clear: post mode) without the FCS.
+++ */
+++int en75_foe_entry_set_acnt(struct en75_foe_entry *entry, u8 group)
+++{
+++	u32 *ib2 = en75_foe_entry_ib2(entry);
+++
+++	*ib2 &= ~EN75_FOE_IB2_PORT_AG;
+++	*ib2 |= FIELD_PREP(EN75_FOE_IB2_PORT_AG, group);
+++
+++	return 0;
+++}
+++
++ /**
++  * en75_foe_entry_set_ipv4_tuple() - set one side of an IPv4 flow's L3 tuple.
++  * @egress: false for the original (match) tuple, true for the NAT'd (rewrite)
++--- a/econet_foe.h
+++++ b/econet_foe.h
++@@ -66,6 +66,7 @@ enum {
++ #define EN75_FOE_IB2_WDMA_DEVIDX	BIT(16)
++ #define EN75_FOE_IB2_WDMA_WINFO		BIT(17)
++ #define EN75_FOE_IB2_PORT_MG		GENMASK(17, 12)
+++#define EN75_FOE_IB2_ALEN		BIT(11)
++ #define EN75_FOE_IB2_PORT_AG		GENMASK(23, 18)
++ #define EN75_FOE_IB2_DSCP		GENMASK(31, 24)
++ 
++@@ -188,6 +189,8 @@ static_assert(sizeof(struct en75_foe_entry) == 80,
++ int en75_foe_entry_prepare(struct en75_foe_entry *entry, int type, int l4proto,
++ 			   u8 pse_port, const u8 *src_mac, const u8 *dest_mac);
++ int en75_foe_entry_set_pse_port(struct en75_foe_entry *entry, u8 port);
+++int en75_foe_entry_set_acnt(struct en75_foe_entry *entry, u8 group);
+++u32 *en75_foe_entry_ib2(struct en75_foe_entry *entry);
++ int en75_foe_entry_set_ipv4_tuple(struct en75_foe_entry *entry, bool egress,
++ 				  __be32 src_addr, __be16 src_port,
++ 				  __be32 dest_addr, __be16 dest_port);
++--- a/econet_ppe.c
+++++ b/econet_ppe.c
++@@ -104,6 +104,35 @@ void __en75_ppe_foe_clear(struct en75_ppe *ppe, u32 hash)
++ 	en75_ppe_cache_clear(ppe);
++ }
++ 
+++void __en75_ppe_foe_write_word(struct en75_ppe *ppe, u32 hash,
+++			       unsigned int word, u32 val)
+++{
+++	u32 *dst = (u32 *)&ppe->foe[hash];
+++
+++	if (WARN_ON_ONCE(word >= sizeof(ppe->foe[0]) / sizeof(u32)))
+++		return;
+++
+++	dst[word] = cpu_to_le32(val);
+++	dma_wmb();
+++	en75_ppe_cache_clear(ppe);
+++}
+++
+++void en75_ppe_acnt_read(struct en75_ppe *ppe, unsigned int group,
+++			u64 *bytes, u64 *packets)
+++{
+++	void __iomem *r = ppe->fe + EN75_FE_PPE_ACNT(group);
+++	u32 bl, bh, pl, ph;
+++
+++	/* Each register clears on read: read every one exactly once. */
+++	bl = readl(r + EN75_FE_PPE_ACNT_BCNT_L);
+++	bh = readl(r + EN75_FE_PPE_ACNT_BCNT_H);
+++	pl = readl(r + EN75_FE_PPE_ACNT_PCNT_L);
+++	ph = readl(r + EN75_FE_PPE_ACNT_PCNT_H);
+++
+++	*bytes = (u64)bh << 32 | bl;
+++	*packets = (u64)ph << 32 | pl;
+++}
+++
++ void en75_ppe_foe_commit(struct en75_ppe *ppe, u32 hash,
++ 			 struct en75_foe_entry *entry)
++ {
++@@ -149,6 +178,7 @@ struct en75_ppe *en75_ppe_init(struct device *dev, void __iomem *base,
++ 
++ 	ppe->test_hash = ~0u;
++ 	spin_lock_init(&ppe->foe_lock);
+++	INIT_LIST_HEAD(&ppe->acnt_wait);
++ 	en75_ppe_debugfs_init(ppe);
++ 
++ 	if (en75_ppe_offload_init(ppe))
++@@ -167,6 +197,15 @@ void en75_ppe_start(struct en75_ppe *ppe)
++ 	/* Point the engine at the (zeroed) FOE table. */
++ 	ppe_w32(ppe, EN75_PPE_TB_BASE, ppe->foe_phys);
++ 
+++	/* Drop whatever the accounting groups counted before (an earlier
+++	 * driver instance): the registers clear on read.
+++	 */
+++	for (val = 0; val < EN75_PPE_ACNT_GROUPS; val++) {
+++		u64 b, p;
+++
+++		en75_ppe_acnt_read(ppe, val, &b, &p);
+++	}
+++
++ 	val = EN75_PPE_TB_CFG_AGE_NON_L4 |
++ 	      EN75_PPE_TB_CFG_AGE_UNBIND |
++ 	      EN75_PPE_TB_CFG_AGE_TCP |
++--- a/econet_ppe.h
+++++ b/econet_ppe.h
++@@ -139,6 +139,22 @@ struct dentry;
++ /* Frame-engine free-running timestamp (FE+0x10), drives FOE aging. */
++ #define EN75_FE_FOE_TS			0x10
++ 
+++/*
+++ * PPE accounting groups (EN7528 SDK frame_engine.h PPE_ACNT_*): 64 groups of
+++ * four 32-bit registers, byte count low/high and packet count low/high. A
+++ * bound FOE entry adds every frame it forwards to the group in its ib2
+++ * PORT_AG field. Each register clears when it is read (measured on EN7528:
+++ * a second read returns 0), so a read returns the traffic since the last one.
+++ */
+++#define EN75_FE_PPE_ACNT(g)		(0x2400 + (g) * 0x10)
+++#define EN75_FE_PPE_ACNT_BCNT_L		0x0
+++#define EN75_FE_PPE_ACNT_BCNT_H		0x4
+++#define EN75_FE_PPE_ACNT_PCNT_L		0x8
+++#define EN75_FE_PPE_ACNT_PCNT_H		0xc
+++#define EN75_PPE_ACNT_GROUPS		64
+++/* Group 0 collects the bound flows that have no group of their own. */
+++#define EN75_PPE_ACNT_NONE		0
+++
++ /* PSE port numbers used as the FOE egress (ib2 DEST_PORT). */
++ #define EN75_PPE_PSE_CPU_PORT		0
++ #define EN75_PPE_PSE_GDM1_PORT		1
++@@ -170,8 +186,11 @@ enum en75_diag_id {
++ 	EN75_DIAG_REPL_REJ_MAC,
++ 	EN75_DIAG_REPL_REJ_PORTS,
++ 	EN75_DIAG_HW_AGED,
+++	EN75_DIAG_ACNT_ROTATE,
++ 	EN75_DIAG_COUNT,
++ };
+++
+++struct en75_flow_entry;
++ struct en75_ppe {
++ 	struct device		*dev;
++ 	/* GDM1's netdev: the only egress the FOE can forward to. */
++@@ -197,6 +216,13 @@ struct en75_ppe {
++ 	/* debugfs "diag" counters (en75_diag_show). */
++ 	u32			diag[EN75_DIAG_COUNT];
++ 	u32			diag_crsn[32];
+++	/* Accounting groups, all under foe_lock: the flow holding each group
+++	 * (NULL: free; slot 0 is never handed out), and the bound flows that
+++	 * wait for one, oldest first.
+++	 */
+++	struct en75_flow_entry	*acnt_owner[EN75_PPE_ACNT_GROUPS];
+++	struct list_head	acnt_wait;
+++	unsigned int		acnt_groups;
++ };
++ 
++ /**
++@@ -243,6 +269,20 @@ void __en75_ppe_foe_commit(struct en75_ppe *ppe, u32 hash,
++ 			   struct en75_foe_entry *entry);
++ void __en75_ppe_foe_clear(struct en75_ppe *ppe, u32 hash);
++ 
+++/**
+++ * __en75_ppe_foe_write_word() - rewrite one 32-bit word of a live FOE entry.
+++ *
+++ * Caller holds ppe->foe_lock and has checked that the slot still holds the
+++ * flow it means to change. Used to move a bound flow to another accounting
+++ * group without unbinding it.
+++ */
+++void __en75_ppe_foe_write_word(struct en75_ppe *ppe, u32 hash,
+++			       unsigned int word, u32 val);
+++
+++/** en75_ppe_acnt_read() - read (and so clear) one accounting group. */
+++void en75_ppe_acnt_read(struct en75_ppe *ppe, unsigned int group,
+++			u64 *bytes, u64 *packets);
+++
++ /** en75_ppe_timestamp() - current frame-engine timestamp (BIND_TIMESTAMP bits). */
++ u16 en75_ppe_timestamp(struct en75_ppe *ppe);
++ 
++--- a/econet_ppe_offload.c
+++++ b/econet_ppe_offload.c
++@@ -21,10 +21,13 @@
++ #include <linux/err.h>
++ #include <linux/etherdevice.h>
++ #include <linux/if_ether.h>
+++#include <linux/if_pppox.h>
++ #include <linux/ip.h>
++ #include <linux/ipv6.h>
++ #include <net/dsa.h>
++ #include <linux/if_vlan.h>
+++#include <linux/list.h>
+++#include <linux/module.h>
++ #include <linux/mutex.h>
++ #include <linux/rhashtable.h>
++ #include <linux/seq_file.h>
++@@ -35,6 +38,14 @@
++ 
++ #include "econet_ppe.h"
++ 
+++/* Accounting groups handed to bound flows for per-flow byte/packet counters
+++ * (FoE v1 entries have none of their own). Group 0 is the shared "no group"
+++ * sink, so at most EN75_PPE_ACNT_GROUPS - 1. 0 turns per-flow counters off.
+++ */
+++static unsigned int en75_ppe_acnt = EN75_PPE_ACNT_GROUPS - 1;
+++module_param(en75_ppe_acnt, uint, 0444);
+++MODULE_PARM_DESC(en75_ppe_acnt, "PPE accounting groups used for per-flow counters (0-63, default 63)");
+++
++ struct en75_flow_data {
++ 	struct ethhdr eth;
++ 
++@@ -99,6 +110,16 @@ struct en75_flow_entry {
++ 	enum en75_flow_state state;
++ 	unsigned long last_scan;	/* jiffies of last engine-slot scan */
++ 	unsigned long lastused;		/* jiffies, for FLOW_CLS_STATS */
+++	/* Accounting, under foe_lock: the group (EN75_PPE_ACNT_NONE: none),
+++	 * the place in ppe->acnt_wait while waiting for one, traffic read
+++	 * from the group but not reported yet, and the per-frame L2 bytes the
+++	 * engine counts on top of the IP packet (conntrack counts L3).
+++	 */
+++	u8 acnt;
+++	struct list_head acnt_node;
+++	u64 acnt_bytes;
+++	u64 acnt_packets;
+++	u16 acnt_l2_len;
++ };
++ 
++ static const struct rhashtable_params en75_flow_ht_params = {
++@@ -369,6 +390,159 @@ static int en75_flow_get_dsa_port(struct net_device **dev)
++ #endif
++ }
++ 
+++static bool en75_ppe_slot_matches(struct en75_ppe *ppe, u32 i,
+++				  const struct en75_foe_entry *want,
+++				  u32 state);
+++
+++/*
+++ * Per-flow counters from the PPE accounting groups.
+++ *
+++ * A flow gets a group when it is bound. With more bound flows than groups,
+++ * the rest wait in ppe->acnt_wait (their traffic is counted in the shared
+++ * group 0 and not reported). On each FLOW_CLS_STATS a flow whose group
+++ * counted nothing since the previous query hands it to the oldest waiter, and
+++ * goes to the back of the queue itself. Busy flows keep their group; idle
+++ * ones rotate. Everything below runs under ppe->foe_lock.
+++ */
+++
+++/* Point the flow's prebuilt entry, and its live slot if it is bound there,
+++ * at @group.
+++ */
+++static void en75_acnt_set_group(struct en75_ppe *ppe,
+++				struct en75_flow_entry *entry, u8 group)
+++{
+++	u32 *ib2;
+++
+++	entry->acnt = group;
+++	en75_foe_entry_set_acnt(&entry->foe, group);
+++
+++	if (entry->state != EN75_FLOW_COMMITTED ||
+++	    !en75_ppe_slot_matches(ppe, entry->hash, &entry->foe,
+++				   EN75_FOE_STATE_BIND))
+++		return;
+++
+++	ib2 = en75_foe_entry_ib2(&entry->foe);
+++	__en75_ppe_foe_write_word(ppe, entry->hash,
+++				  ib2 - (u32 *)&entry->foe, *ib2);
+++}
+++
+++/* Move what @group counted since its last read into @entry's pending totals. */
+++static void en75_acnt_collect(struct en75_ppe *ppe,
+++			      struct en75_flow_entry *entry)
+++{
+++	u64 bytes, packets, l2;
+++
+++	en75_ppe_acnt_read(ppe, entry->acnt, &bytes, &packets);
+++
+++	/* The engine counts the egress frame; report the IP packet. */
+++	l2 = packets * entry->acnt_l2_len;
+++	entry->acnt_bytes += bytes > l2 ? bytes - l2 : 0;
+++	entry->acnt_packets += packets;
+++}
+++
+++/* Give the free @group to the oldest waiting flow, if any. */
+++static void en75_acnt_give(struct en75_ppe *ppe, u8 group)
+++{
+++	struct en75_flow_entry *next;
+++	u64 bytes, packets;
+++
+++	/* Whatever the group counted before belongs to no one now. */
+++	en75_ppe_acnt_read(ppe, group, &bytes, &packets);
+++
+++	next = list_first_entry_or_null(&ppe->acnt_wait,
+++					struct en75_flow_entry, acnt_node);
+++	ppe->acnt_owner[group] = next;
+++	if (!next)
+++		return;
+++
+++	list_del_init(&next->acnt_node);
+++	en75_acnt_set_group(ppe, next, group);
+++}
+++
+++/* A flow was bound: give it a free group or queue it for one. */
+++static void en75_acnt_bound(struct en75_ppe *ppe, struct en75_flow_entry *entry)
+++{
+++	unsigned int g;
+++
+++	if (entry->acnt != EN75_PPE_ACNT_NONE || !list_empty(&entry->acnt_node))
+++		return;
+++
+++	for (g = 1; g <= ppe->acnt_groups; g++) {
+++		if (!ppe->acnt_owner[g]) {
+++			u64 bytes, packets;
+++
+++			en75_ppe_acnt_read(ppe, g, &bytes, &packets);
+++			ppe->acnt_owner[g] = entry;
+++			en75_foe_entry_set_acnt(&entry->foe, g);
+++			entry->acnt = g;
+++			return;
+++		}
+++	}
+++
+++	if (ppe->acnt_groups)
+++		list_add_tail(&entry->acnt_node, &ppe->acnt_wait);
+++}
+++
+++/* The flow is going away: hand its group on and leave the queue. */
+++static void en75_acnt_release(struct en75_ppe *ppe,
+++			      struct en75_flow_entry *entry)
+++{
+++	u8 group = entry->acnt;
+++
+++	list_del_init(&entry->acnt_node);
+++	if (group == EN75_PPE_ACNT_NONE)
+++		return;
+++
+++	entry->acnt = EN75_PPE_ACNT_NONE;
+++	en75_acnt_give(ppe, group);
+++}
+++
+++/* FLOW_CLS_STATS: collect the flow's traffic, rotate its group if it was idle. */
+++static void en75_acnt_stats(struct en75_ppe *ppe, struct en75_flow_entry *entry,
+++			    u64 *bytes, u64 *packets)
+++{
+++	u8 group = entry->acnt;
+++
+++	if (group != EN75_PPE_ACNT_NONE) {
+++		u64 before = entry->acnt_packets;
+++
+++		en75_acnt_collect(ppe, entry);
+++
+++		if (entry->acnt_packets == before &&
+++		    !list_empty(&ppe->acnt_wait)) {
+++			/* Idle: unhook the slot first so nothing more lands
+++			 * in the group, then pass it on and queue up again.
+++			 */
+++			en75_acnt_set_group(ppe, entry, EN75_PPE_ACNT_NONE);
+++			en75_acnt_give(ppe, group);
+++			list_add_tail(&entry->acnt_node, &ppe->acnt_wait);
+++			ppe->diag[EN75_DIAG_ACNT_ROTATE]++;
+++		}
+++	}
+++
+++	*bytes = entry->acnt_bytes;
+++	*packets = entry->acnt_packets;
+++	entry->acnt_bytes = 0;
+++	entry->acnt_packets = 0;
+++}
+++
+++/* L2 bytes the engine counts per frame on top of the IP packet: Ethernet
+++ * header, pushed VLAN tags and PPPoE session header, and the 4-byte MTK
+++ * special tag towards the switch, which also carries the first VLAN.
+++ * Measured for an untagged DSA egress: 18 bytes per frame (no FCS).
+++ */
+++static u16 en75_acnt_l2_len(const struct en75_flow_data *data, int dsa_port)
+++{
+++	u16 len = ETH_HLEN + data->vlan.num * VLAN_HLEN;
+++
+++	if (data->pppoe.num)
+++		len += PPPOE_SES_HLEN;
+++	if (dsa_port >= 0)
+++		len += data->vlan.num ? 0 : 4;
+++
+++	return len;
+++}
+++
++ static int
++ en75_ppe_offload_replace(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ {
++@@ -594,6 +768,9 @@ en75_ppe_offload_replace(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ 	entry->cookie = f->cookie;
++ 	entry->tuple = keytuple;
++ 	entry->foe = foe;
+++	entry->acnt = EN75_PPE_ACNT_NONE;
+++	INIT_LIST_HEAD(&entry->acnt_node);
+++	entry->acnt_l2_len = en75_acnt_l2_len(&data, dsa_port);
++ 	entry->hash = ~0u;
++ 	entry->state = EN75_FLOW_PENDING;
++ 	entry->lastused = jiffies;
++@@ -654,6 +831,7 @@ en75_ppe_offload_destroy(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ 	if (entry->state == EN75_FLOW_COMMITTED)
++ 		__en75_ppe_foe_clear(ppe, entry->hash);
++ 	entry->state = EN75_FLOW_DEAD;
+++	en75_acnt_release(ppe, entry);
++ 	spin_unlock_irqrestore(&ppe->foe_lock, flags);
++ 
++ 	kfree_rcu(entry, rcu);
++@@ -666,10 +844,6 @@ en75_ppe_offload_destroy(struct en75_ppe *ppe, struct flow_cls_offload *f)
++  */
++ #define EN75_PPE_TS_HZ	1
++ 
++-static bool en75_ppe_slot_matches(struct en75_ppe *ppe, u32 i,
++-				  const struct en75_foe_entry *want,
++-				  u32 state);
++-
++ /* Caller holds foe_lock. When the flow is bound in hardware, the engine
++  * refreshes the slot's bind timestamp on every hit: turn that into jiffies.
++  * When the slot is no longer bound to this flow (the engine aged it out, or
++@@ -709,6 +883,7 @@ en75_ppe_offload_stats(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ {
++ 	struct en75_flow_entry *entry;
++ 	unsigned long flags, lastused;
+++	u64 bytes, packets;
++ 
++ 	entry = rhashtable_lookup(&ppe->flow_table, &f->cookie,
++ 				  en75_flow_ht_params);
++@@ -716,15 +891,21 @@ en75_ppe_offload_stats(struct en75_ppe *ppe, struct flow_cls_offload *f)
++ 		return -ENOENT;
++ 
++ 	spin_lock_irqsave(&ppe->foe_lock, flags);
+++	/* Collect first: a flow the engine aged out drops back to PENDING
+++	 * below, and what it forwarded until then is still in its group.
+++	 */
+++	en75_acnt_stats(ppe, entry, &bytes, &packets);
++ 	lastused = en75_flow_lastused_locked(ppe, entry);
++ 	spin_unlock_irqrestore(&ppe->foe_lock, flags);
++ 
++ 	/* A stats query is not traffic: report when the engine last forwarded
++ 	 * a packet of this flow, so idle flows expire from the flowtable (and
++-	 * from the PPE through FLOW_CLS_DESTROY). The FoE v1 table has no
++-	 * per-entry byte/packet counters, so those stay at zero.
+++	 * from the PPE through FLOW_CLS_DESTROY). The FoE v1 entry has no
+++	 * counters of its own; bytes and packets come from the flow's
+++	 * accounting group (zero while it waits for one), as deltas since the
+++	 * previous query, which nf_flow_table adds to the conntrack counters.
++ 	 */
++-	flow_stats_update(&f->stats, 0, 0, 0, lastused,
+++	flow_stats_update(&f->stats, bytes, packets, 0, lastused,
++ 			  FLOW_ACTION_HW_STATS_DELAYED);
++ 
++ 	return 0;
++@@ -923,6 +1104,8 @@ void en75_ppe_offload_rx_commit(struct en75_ppe *ppe, struct sk_buff *skb,
++ 				e.ib1 &= ~(EN75_FOE_IB1_STATE | EN75_FOE_IB1_BIND_TIMESTAMP);
++ 				e.ib1 |= FIELD_PREP(EN75_FOE_IB1_STATE, EN75_FOE_STATE_BIND);
++ 				e.ib1 |= en75_ppe_timestamp(ppe);
+++				en75_acnt_bound(ppe, entry);
+++				en75_foe_entry_set_acnt(&e, entry->acnt);
++ 				__en75_ppe_foe_commit(ppe, slot, &e);
++ 				entry->hash = slot;
++ 				entry->state = EN75_FLOW_COMMITTED;
++@@ -1105,15 +1288,28 @@ static const char * const en75_diag_names[EN75_DIAG_COUNT] = {
++ 	[EN75_DIAG_REPL_REJ_MAC]  = "repl_rej_mac",
++ 	[EN75_DIAG_REPL_REJ_PORTS] = "repl_rej_ports",
++ 	[EN75_DIAG_HW_AGED] = "hw_aged",
+++	[EN75_DIAG_ACNT_ROTATE] = "acnt_rotate",
++ };
++ 
++ static int en75_diag_show(struct seq_file *m, void *v)
++ {
++ 	struct en75_ppe *ppe = m->private;
+++	struct en75_flow_entry *entry;
+++	unsigned int used = 0, waiting = 0;
+++	unsigned long flags;
++ 	int i;
++ 
+++	spin_lock_irqsave(&ppe->foe_lock, flags);
+++	for (i = 1; i < EN75_PPE_ACNT_GROUPS; i++)
+++		used += !!ppe->acnt_owner[i];
+++	list_for_each_entry(entry, &ppe->acnt_wait, acnt_node)
+++		waiting++;
+++	spin_unlock_irqrestore(&ppe->foe_lock, flags);
+++
++ 	for (i = 0; i < EN75_DIAG_COUNT; i++)
++ 		seq_printf(m, "%-16s %u\n", en75_diag_names[i], ppe->diag[i]);
+++	seq_printf(m, "%-16s %u/%u\n", "acnt_groups", used, ppe->acnt_groups);
+++	seq_printf(m, "%-16s %u\n", "acnt_waiting", waiting);
++ 	for (i = 0; i < 32; i++)
++ 		if (ppe->diag_crsn[i])
++ 			seq_printf(m, "crsn_%02x          %u\n", i,
++@@ -1127,6 +1323,7 @@ int en75_ppe_offload_init(struct en75_ppe *ppe)
++ 	int err;
++ 
++ 	INIT_LIST_HEAD(&ppe->indr_block_list);
+++	ppe->acnt_groups = min(en75_ppe_acnt, EN75_PPE_ACNT_GROUPS - 1);
++ 
++ 	err = rhashtable_init(&ppe->flow_table, &en75_flow_ht_params);
++ 	if (err)
++@@ -1161,6 +1358,8 @@ static void en75_flow_free_cb(void *ptr, void *arg)
++ 
++ void en75_ppe_offload_deinit(struct en75_ppe *ppe)
++ {
+++	unsigned long flags;
+++
++ 	if (!ppe->flow_table_ready)
++ 		return;
++ 
++@@ -1173,5 +1372,12 @@ void en75_ppe_offload_deinit(struct en75_ppe *ppe)
++ 	 * the cookie table is being torn down and the entries freed.
++ 	 */
++ 	rhashtable_destroy(&ppe->tuple_table);
+++
+++	/* The entries are freed next: forget the group owners and waiters. */
+++	spin_lock_irqsave(&ppe->foe_lock, flags);
+++	memset(ppe->acnt_owner, 0, sizeof(ppe->acnt_owner));
+++	INIT_LIST_HEAD(&ppe->acnt_wait);
+++	spin_unlock_irqrestore(&ppe->foe_lock, flags);
+++
++ 	rhashtable_free_and_destroy(&ppe->flow_table, en75_flow_free_cb, NULL);
++ }
+-- 
+2.56.1
+
