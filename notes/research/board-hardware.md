@@ -176,3 +176,20 @@ The Nokia gpio_mgr.ko maps logical pins to SoC GPIOs per board. G2425GA shares i
 4. GPIO2 usage: dying-gasp power-off vs CSI reset; GPIO21/38 unknown.
 5. Whether WLAN LEDs are driven by the radios' own LED pins.
 6. BOSA control in mainline: no I2C driver for the EN7528 SIF. The xPON package must own it.
+
+## Stock LED control: where to look (2026-12-01, read-only, from the stock rootfs backup)
+
+- `/userfs/led.conf*` (EcoNet `led_def` table): every LED unused except 42-45. Nokia does not drive the
+  front-panel LEDs through it.
+- `/lib/driver/led_drv.ko` (Nokia): `led_sw2hw()` compares the board model string. G2425GA shares its
+  branch (0x1aa0) with G2425GB/G2426GA/G1425GA/G0425GA-C and calls `gpio_set_function_pin()` on pins
+  31, 33, 35 and 37 (function 1); these are probably the GPHY LAN LED functions.
+  `led_g2425ga` points at a 24-byte-per-entry event -> pattern table (just below it in `.init.data`),
+  not at pins. `led_define_hwlan_gpio` (`.data`+0x84) holds 10 entries `{idx, 0x0005FFPP, flag}`
+  (function FF on pin PP). Its first four entries match the G240WEA/G240EA branch, not this board.
+- Wi-Fi LEDs: the stock Wi-Fi libraries (`libwldrv_mtk11bgn/11ac.so`, `wlcli`) call `hgu_led_set` in
+  `libledapi.so`, which goes to `led_drv`. The profile has `TCSUPPORT_WLAN_GPIO=y` and
+  `TCSUPPORT_WLAN_LED_BY_SW` unset. The MT7603 stock driver also has chip-LED code
+  (`Set_MT7603LED_Proc`, `AndesLedOP`).
+- Not yet settled: whether the 2.4G/5G LEDs are SoC GPIO 1/22 (current DTS) or the chips' own LED pins
+  (mt76-phy0/1). The OpenWrt image sets up both, and a look at the front panel settles it.
