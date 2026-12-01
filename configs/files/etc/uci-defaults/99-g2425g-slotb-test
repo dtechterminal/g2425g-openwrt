@@ -1,16 +1,23 @@
 #!/bin/sh
 # G-2425G slot-B test image defaults (test image only, not for upstream).
 # The box sits on the owner's home LAN (192.168.1.0/24, router .1) in place
-# of the stock firmware, so: static .254, no DHCP/RA server, Wi-Fi off,
-# SSH by key only: early preinit dropbear on :22 (lib/preinit/15_early_ssh),
-# procd-managed dropbear on :2222.
+# of the stock firmware, so: static .254 with .1 as gateway and DNS (needed
+# to answer clients outside the /24, e.g. over the router's WireGuard), no
+# DHCP/RA server, Wi-Fi off, SSH by key only: early preinit dropbear on :22
+# (lib/preinit/15_early_ssh), procd-managed dropbear on :2222.
+#
+# Applied once: uci-defaults also run after every sysupgrade, after the kept
+# config is restored, and must not undo what the owner changed since.
+
+[ "$(uci -q get system.@system[0].g2425g_defaults)" = 1 ] && exit 0
 
 uci -q batch <<UCI
 set network.lan.proto='static'
 set network.lan.ipaddr='192.168.1.254'
 set network.lan.netmask='255.255.255.0'
-delete network.lan.gateway
+set network.lan.gateway='192.168.1.1'
 delete network.lan.dns
+add_list network.lan.dns='192.168.1.1'
 delete network.lan.ip6assign
 set dhcp.lan.ignore='1'
 set dhcp.lan.dhcpv6='disabled'
@@ -20,9 +27,11 @@ set dropbear.@dropbear[0].PasswordAuth='off'
 set dropbear.@dropbear[0].RootPasswordAuth='off'
 set dropbear.@dropbear[0].RootLogin='on'
 set dropbear.@dropbear[0].Port='2222'
+set system.@system[0].g2425g_defaults='1'
 commit network
 commit dhcp
 commit dropbear
+commit system
 UCI
 
 # odhcpd would answer DHCPv6/RA on the home LAN
@@ -35,8 +44,8 @@ for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-\(device\
 done
 uci -q commit wireless
 
-grep -q 'slot-B test boot' /etc/banner 2>/dev/null || \
-	echo ' G-2425G slot-B test boot — reboot returns to stock' >> /etc/banner
+grep -q 'G-2425G slot B' /etc/banner 2>/dev/null || \
+	echo ' G-2425G slot B (stock stays in slot A as the fallback)' >> /etc/banner
 cp /etc/banner /etc/motd 2>/dev/null
 
 exit 0
