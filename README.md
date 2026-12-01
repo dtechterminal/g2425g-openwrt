@@ -272,6 +272,14 @@ This gives you:
 - `…-squashfs-sysupgrade.bin`, for later updates;
 - `tools/flash/build/mipsel/{slotcompose,slotwrite,bootflag}`, static binaries that run on the stock firmware.
 
+For a profiling (debug) image, layer `configs/debug.diffconfig` on the test config in the `openwrt`
+step above. It adds `perf` (about 3 MB more in the image), kernel perf events with the 1004K hardware
+counters, and module symbols. It changes the kernel config, so it is not for releases:
+
+```sh
+cat ../configs/g2425g-test.diffconfig ../configs/debug.diffconfig $(ls ../configs/local.diffconfig 2>/dev/null) > .config && make defconfig
+```
+
 **Or build a whole release bundle** the way CI does: OpenWrt tree, pinned feeds,
 config, image, then `dist/` with `install.sh` and the files it pins.
 

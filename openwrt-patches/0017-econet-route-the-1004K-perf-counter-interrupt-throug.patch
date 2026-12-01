@@ -1,0 +1,81 @@
+From c83c67192e27be71d1e6650df1c8932b6690f2a3 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Tue, 1 Dec 2026 19:53:59 +0530
+Subject: [PATCH 17/17] econet: route the 1004K perf counter interrupt through
+ the GIC
+
+The EN7528 runs the MIPS GIC in EIC mode and has no
+get_c0_perfcount_int(), so with CONFIG_PERF_EVENTS perf_event_mipsxx
+would request MIPS_CPU_IRQ_BASE + IntCtl.IPPCI, a line that never fires
+in EIC mode: no sampling, and long counts wrap. Add the hook MT7621 and
+the generic platform use; without a GIC it returns the default line.
+
+Only matters for a kernel with PERF_EVENTS (configs/debug.diffconfig in
+the port repo); compile- and link-checked with PERF_EVENTS and
+HW_PERF_EVENTS on, not yet booted.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...rf-counter-interrupt-through-the-GIC.patch | 50 +++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
+
+diff --git a/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch b/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
+new file mode 100644
+index 0000000000..e5c58ed2d3
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
+@@ -0,0 +1,50 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] mips: econet: route the perf counter interrupt through the GIC
++
++The EN7528 (MIPS 1004Kc, GIC in EIC mode: cpuinfo shows "veic") has no
++get_c0_perfcount_int(), so perf_event_mipsxx falls back to
++MIPS_CPU_IRQ_BASE + IntCtl.IPPCI. In EIC mode the counter overflow
++interrupt is a GIC local interrupt and that CPU line never fires, so
++with CONFIG_PERF_EVENTS sampling gets no overflow interrupts.
++
++Provide the hook like MT7621 (arch/mips/ralink/irq-gic.c) and the
++generic platform do: map the GIC local PERFCTR interrupt when a GIC is
++present, else keep the IPPCI line the default code would have used.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++--- a/arch/mips/econet/init.c
+++++ b/arch/mips/econet/init.c
++@@ -11,6 +11,7 @@
++ 
++ #include <asm/addrspace.h>
++ #include <asm/io.h>
+++#include <asm/irq.h>
++ #include <asm/bootinfo.h>
++ #include <asm/time.h>
++ #include <asm/prom.h>
++@@ -82,6 +83,23 @@
++ 	irqchip_init();
++ }
++ 
+++/*
+++ * The EN7528 runs the GIC in EIC mode, where the CP0 performance counter
+++ * interrupt is a GIC local interrupt; IntCtl.IPPCI does not route it. Without
+++ * this hook perf_event_mipsxx requests MIPS_CPU_IRQ_BASE + IPPCI, which never
+++ * fires, so counter overflows are lost: no samples, and long counts wrap.
+++ * Same as arch/mips/ralink/irq-gic.c (MT7621) and arch/mips/generic/irq.c.
+++ * Without a GIC (EN751221) this returns what the default code would use.
+++ */
+++int get_c0_perfcount_int(void)
+++{
+++	if (mips_gic_present())
+++		return gic_get_c0_perfcount_int();
+++	if (cp0_perfcount_irq >= 0)
+++		return MIPS_CPU_IRQ_BASE + cp0_perfcount_irq;
+++	return -1;
+++}
+++
++ /* 5. Timers */
++ void __init plat_time_init(void)
++ {
+-- 
+2.56.1
+

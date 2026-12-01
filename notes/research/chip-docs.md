@@ -316,7 +316,7 @@ repeated as work items here; where an item depends on them it says so.
 | 6 | **QDMA interrupt coalescing via `ethtool -C`** (the QDMA RX/TX delay-interrupt registers). Hand this to the econet_eth session rather than doing it here. Mainline airoha_eth has no `.set_coalesce` to copy either [W]. | small-packet RX is IRQ/softirq-bound on CPU0 (39k pps of 64-byte RX = 100% CPU0); batching polls maybe gives 10-30% more pps [I] | 0.5 d | low (defaults stay 0) | 64-byte UDP RX pps at 0% loss, IRQ counts in `/proc/interrupts` |
 | 7 | **Wi-Fi flows in the PPE**: port `airoha_whnat.c` (airoha_all, GPL) onto econet_eth + a small mt76 RX/TX hook. This is the GPL counterpart of stock's `ra_sw_nat_hook_*` / `qdma_to_wifi_fast_tx` path. Do it only after #1 and #2, and only if #1's measurements show Wi-Fi NAT still CPU-bound. | Ethernet→Wi-Fi frames arrive already NATed and go driver-to-driver; Wi-Fi→WAN NAT runs in the PPE. Maybe 1.3-2x less CPU per Wi-Fi packet than the software flowtable [I] | 1-2 weeks | medium-high (two drivers, out-of-tree hooks) | Wi-Fi client iperf3 to WAN/LAN at the radios' real rates, with per-CPU load |
 | 8 | **QDMA hardware QoS** ported from mainline `airoha_eth`: ETS (SP/WRR per channel), HTB leaf rates on the channel trTCMs, matchall police on RX. Then a "HW SQM-lite" profile: voice/EF in a strict queue, bulk shaped just under the GPON rate, short queue thresholds. | shaping and priority at line rate that coexist with HW NAT; CPU cake caps the line at roughly what one VPE can do [I] | 3-5 d | medium (QDMA is the only network path; off by default) | `tc -s qdisc` counters; latency under load (flent `rrul`, or ping during an upload); CPU |
-| 9 | **Kernel profiling in a debug image**: `CONFIG_PERF_EVENTS=y` + `perf`. The 1004K has the counters and their interrupt. | indirect but large: real call graphs for every later change, instead of the hrtimer sampler `hw-accel.md` §4.4 had to write | 0.5 d | low (debug image only) | `perf top` during the §8.3 hairpin |
+| 9 | **Kernel profiling in a debug image**: `CONFIG_PERF_EVENTS=y` + `perf`. The 1004K has the counters and their interrupt. **Done (build-only), §9**: `configs/debug.diffconfig` + kernel patch 130. | indirect but large: real call graphs for every later change, instead of the hrtimer sampler `hw-accel.md` §4.4 had to write | 0.5 d | low (debug image only) | `perf top` during the §8.3 hairpin |
 | 10 | **Wi-Fi CPU steering**: pin the mt76 NAPI threads (`napi/phy0-*`, `napi/phy1-*`) to the other core (CPU2/3) in the board packet-steering hook, agreed with the econet_eth RPS work so they do not fight over CPU0. Stock did the same with `sw_rps_for_wifi.ko`. | Wi-Fi throughput while Ethernet RX already loads CPU0; mostly visible once #1 is on | 0.5 d | low | Wi-Fi iperf3 with a parallel wired load; per-CPU `/proc/stat` |
 
 Not ranked; revisit later:
@@ -348,3 +348,64 @@ orchestrate from the box; use several TCP streams spread over the VPEs; and buil
 4. Stock QoS on LAN: which QDMA channels and queues stock programmed (stock `/proc/tc3162/*` dumps would
    show it; read from a stock boot only).
 5. SRAM size available to the PPE on EN7528 (stock `SRAM_FOE_NUM` default not decoded).
+
+## 9. Profiling debug image (plan #9): what was done
+
+Status: **built and link-checked off the box; not booted.** It needs a debug image, which a later step
+builds. Nothing on the box was changed.
+
+**Config.** `configs/debug.diffconfig` layers onto `g2425g-test.diffconfig` (build line in the README):
+`KERNEL_PERF_EVENTS` (then `HW_PERF_EVENTS` defaults to y), `KERNEL_PROFILING` (sets `CONFIG_PROFILING`;
+more usefully, `rules.mk` then strips kmods with `KEEP_SYMBOLS=1`, so perf can name static functions in
+`econet_eth`, mt76 and `nf_*` instead of the nearest exported symbol), `KERNEL_KALLSYMS` (already on by
+default) and `PACKAGE_perf`. `make defconfig` also pulls in libdw, libelf, libtraceevent, objdump, libbfd,
+libopcodes, libctf, libbz2 and musl-fts. The apks total about 3.3 MB (perf itself 2.0 MB). The current
+sysupgrade image is 15.4 MB and the UBI slot is 27 MiB, so `=y` fits. The debug kernel config gets a
+different vermagic, so kmods from a normal build do not load on it, and the other way round.
+
+**Counters: kernel support.** `arch/mips/kernel/perf_event_mipsxx.c` (6.18.66) has `CPU_1004K` as
+`mips/1004K`, with the 24K/34K event and cache maps plus the 1004K raw-event ranges. `CONFIG_MIPS_PERF_SHARED_TC_COUNTERS=y`
+(from MT SMP) splits each core's counters between its two VPEs unless Config7.PCT says they are per-TC.
+The boot line to look for on the debug image is `Performance counters: mips/1004K PMU enabled, N 32-bit
+counters available to each CPU, irq M`.
+
+**Counters: overflow interrupt.** It is not wired without a patch. The box's cpuinfo shows `veic`, and the
+GIC driver therefore runs in EIC mode (`/proc/interrupts` has only `MIPS GIC` lines). The econet platform
+code has no `get_c0_perfcount_int()`, so `init_hw_perf_events()` would fall back to
+`MIPS_CPU_IRQ_BASE + IntCtl.IPPCI`. In EIC mode the overflow interrupt is a GIC *local* interrupt (PERFCTR),
+so that CPU line never fires. Counting would still work, but sampling would get no overflow interrupts
+and counts longer than one 2^31 wrap would be lost. A DT change cannot fix it: GIC local interrupts are
+not described in DT, and the MIPS PMU has no DT node. The fix is kernel patch
+`130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch` (openwrt commit "econet: route
+the 1004K perf counter interrupt through the GIC"). It is the same hook MT7621 (`arch/mips/ralink/irq-gic.c`)
+and the generic platform use: `gic_get_c0_perfcount_int()` when a GIC is present (it maps GIC local PERFCTR
+as a per-CPU interrupt on all VPEs), else the old IPPCI line. EN751221 has no GIC, so it is unchanged.
+
+**Call graphs.** MIPS has no `CONFIG_FRAME_POINTER` (not an `ARCH_WANT_FRAME_POINTERS` arch). Kernel
+call graphs (`perf record -g`) use `perf_callchain_kernel()`, which unwinds by prologue analysis
+through kallsyms. That is why KALLSYMS stays on. There are no user-space call graphs: perf is built
+`NO_LIBUNWIND=1`, perf's libdw DWARF unwinder does not support MIPS, and the userland is sstripped and
+MIPS16. User samples resolve to `.dynsym` names at best. The hrtimer `cpu-clock` software event works
+even if the PMU interrupt does not, so it is a fallback for sampling.
+
+**Verification done:**
+- The patch applies to the prepared 6.18.66 tree (`patch --dry-run`). Patched `init.c` compiles with the
+  kernel's own flags (`-Werror`).
+- Full `vmlinux` build of a copy of the prepared kernel tree, with the build's `.config` plus
+  `PERF_EVENTS=y`, `PROFILING=y`, then `olddefconfig` (which added `HW_PERF_EVENTS=y`): it built and linked.
+  `init_hw_perf_events` calls the econet `get_c0_perfcount_int` (`jal` in the disassembly), and that
+  tail-calls `gic_get_c0_perfcount_int`.
+- The `perf` package and its dependencies built (perf 6.18.66-r8). The shared `.config` was changed only
+  for that build, under the build lock, and restored byte for byte.
+- On the box, the running (non-debug) kernel, perf run from `/tmp` with its libraries, then removed:
+  `perf version 6.18.66` runs. `perf stat -e cycles,instructions` gives "No supported events found ...
+  sys_perf_event_open() ... Function not implemented". `perf record` gets ENOSYS. `task-clock` is not even
+  listed. There is no `/proc/sys/kernel/perf_event_paranoid` or `/sys/bus/event_source`. This is the
+  expected answer from a kernel without PERF_EVENTS.
+
+**Not tested (needs the debug image):** that the PMU probes as `mips/1004K` with an irq; that overflow
+interrupts arrive on all four VPEs (`mips_perf_pmu` counts in `/proc/interrupts` during `perf record`);
+sampling accuracy with the shared-TC counter split; kernel call-graph quality; `perf top` during the
+§8.3 hairpin of `hw-accel.md` (the plan's measurement). First commands on the debug image:
+`dmesg | grep -i 'performance counters'`, `perf stat -a -e cycles,instructions sleep 5`,
+`grep perf /proc/interrupts`, `perf record -a -g -- sleep 10`, `perf report --stdio | head -50`.

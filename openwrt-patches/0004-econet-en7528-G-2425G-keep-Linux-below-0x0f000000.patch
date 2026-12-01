@@ -1,7 +1,7 @@
 From 175ab8ca9a420e7c96edfc74d60c3db3c826dc4d Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 04:14:24 +0530
-Subject: [PATCH 04/16] econet: en7528: G-2425G: keep Linux below 0x0f000000
+Subject: [PATCH 04/17] econet: en7528: G-2425G: keep Linux below 0x0f000000
 
 Stock only uses RAM below 0x0f000000: the top 16 MiB holds QDMA1's
 hardware forwarding buffers (stock hwf_data_addr = 0x0f000000).

@@ -78,7 +78,7 @@ flags only (`rx_csum_mode=1`, default), so today the stack checksums in software
 After the fix the RX cost only fell ~5-10% (traps cost less than they look). A one-shot microbenchmark
 module measured: `dma_sync_single_for_device(4 KB)` 1.6 µs, `for_cpu` 55 ns, MMIO readl 230 ns,
 uncached descriptor read 105 ns, skb alloc+free 1.2 µs, memcpy 1500 B 1.2 µs. The driver's own per-packet
-overhead is a few µs. A hrtimer PC-sampling profiler (no perf/ftrace/kprobes in this kernel) under 64-byte
+overhead is a few µs. A hrtimer PC-sampling profiler (no perf/ftrace/kprobes in this kernel; `configs/debug.diffconfig` now builds a perf image, see `chip-docs.md` §9) under 64-byte
 UDP RX gives a flat profile: GRO (incl. fraglist re-segmentation), `dsa_switch_rcv`/`mtk_tag_rcv`, bridge
 (`br_handle_frame*`, `fdb_find_rcu`), nft/conntrack, siphash, UDP; no single hotspot, 11% idle.
 That is the normal Linux stack on a single-issue MT core: ~25-60k pps per VPE, the same order as MT7621

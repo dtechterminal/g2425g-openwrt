@@ -1,0 +1,17 @@
+# Profiling debug image (chip-docs.md plan #9). Layer it on the test config:
+#   cat ../configs/g2425g-test.diffconfig ../configs/debug.diffconfig \
+#       $(ls ../configs/local.diffconfig 2>/dev/null) > .config && make defconfig
+# Not for releases: it changes the kernel config, so kmods built for a normal
+# image do not load on a debug image and the other way round.
+#
+# perf_event_open() and the 1004K hardware counters (HW_PERF_EVENTS defaults
+# to y once PERF_EVENTS is on). Needs kernel patch 130 so counter overflow
+# interrupts reach the CPU (the GIC runs in EIC mode).
+CONFIG_KERNEL_PERF_EVENTS=y
+# CONFIG_PROFILING, and rules.mk then strips kmods with KEEP_SYMBOLS=1, so
+# perf can name static functions in econet_eth, mt76 and nf_* modules.
+CONFIG_KERNEL_PROFILING=y
+# Kernel call graphs (perf record -g): MIPS has no CONFIG_FRAME_POINTER; its
+# unwinder finds each caller from the function prologue through kallsyms.
+CONFIG_KERNEL_KALLSYMS=y
+CONFIG_PACKAGE_perf=y
