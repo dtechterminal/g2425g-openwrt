@@ -1,9 +1,10 @@
 # Acceleration batch: combined dev image (2026-12-01)
 
-Status: **built, not flashed.** One image carries every item of the `chip-docs.md` §6 plan that was
-worked on in this batch, plus the econet_eth (patches 104-109, steering) and EIP-93 work done alongside.
-Each item was tested on its own (hand-loaded modules, files in `/tmp`, QEMU, or the PC); the items have
-**never run together**, and the parts that are built into the kernel or the rootfs have never booted.
+Status: **flashed 2026-12-02 01:02 IST** (dev image r38665+32, sha256 `8e0eafc3…3840`, the +31 build plus
+the netifd SMT-sibling RPS change; `/etc/openwrt_release` still reads +31 because base-files was not rebuilt).
+The owner approved it. Settings were kept; a `sysupgrade -b` copy is in `backups/pre-r32-*` (gitignored).
+One image carries every item of the `chip-docs.md` §6 plan that was worked on in this batch, plus the
+econet_eth (patches 104-110, steering) and EIP-93 work done alongside. Post-flash results are in §3.1.
 
 ## 1. The image
 
@@ -98,6 +99,18 @@ keeping settings). Then, in this order, stopping at the first failure:
    - EIP-93: only if the apk is installed (`hw-accel.md` §7).
 7. **Soak.** 24 h of normal use: `uptime`, `dmesg` and `/proc/meminfo` MemAvailable compared with the
    old image (8 extra TX queues, MIPS32 text).
+
+### 3.1 Results after the r32 flash (2026-12-02)
+
+| Step | Result |
+|---|---|
+| 1. Boot health | Down 15 s after `sysupgrade`, SSH back after 79 s, `bootcount: upgrade healthy, slot B committed again` 2 min after. `dmesg` has no WARNING/BUG/Oops/lockup/stall. |
+| 2. Phone | `g2425g-fxs` stage voice passed (DXS FW running, 1 FXS); `g2425g-voice` started Asterisk. The owner's handset test is still to do. |
+| 3. LuCI/RPC | Login page served (0.14 s). No rpcd/uhttpd errors in `logread`. `cortex.latency` answers. |
+| 4. Network | lan1 up, internet (1.1.1.1 at 3.6 ms) and DNS work. eth0: `mq` + `fq_codel`; `ethtool -c` 100 µs / 64; `hw-tc-offload` off; `en75_ppe` N. RPS `c` (CPUs 2-3) and the `napi/phy*` threads on `c`. |
+| 5. Kernel speed test | `modprobe` makes `/dev/cortex-speedtest`. `run --engine kernel` against the fake server, through an SSH reverse tunnel (the PC firewall only lets SSH in from the LAN, so the box can't reach the server's port directly): `engines: {down: kernel, up: kernel}`, done, no error. Throughput there is tunnel-limited (61/65 Mbit/s) and not a benchmark. `rmmod` while idle: rc 0. |
+| 6. Gated feature tests | Not run yet. |
+| 7. Soak | Running. Free memory 1 min after boot: MemAvailable 101,000 kB; overlay 7.6 MB free. |
 
 ## 4. Rolling back
 
