@@ -140,8 +140,10 @@ The voice chip's firmware isn't shipped. Copy it from your own box first:
 - Inter font (OFL), Lucide icons (ISC).
 
 The Cortex UI is inspired by the layout and interaction style of UniFi Network. It
-contains no Ubiquiti code, assets, icons or trademarks, and this project is not affiliated
-with Ubiquiti or Nokia.
+contains no Ubiquiti code. Device pictures are product photos that your browser loads
+from Ubiquiti's public device catalog (static.ui.com), as UniFi does, and can be turned
+off in Settings; none are bundled in the firmware. This project is not affiliated with
+Ubiquiti or Nokia.
 
 ## Notice
 
