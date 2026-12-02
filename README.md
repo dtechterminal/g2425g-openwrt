@@ -10,6 +10,54 @@ OpenWrt fails to boot.
 > **Experimental.** It works as a LAN router or access point. **GPON (fibre) doesn't work yet**,
 > so it can't replace the ONT on a fibre line.
 
+## Screenshots
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png"><img src="docs/screenshots/dashboard-light.png" alt="Dashboard" width="720"></picture>
+
+*Dashboard: throughput, internet latency and speed test.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/client-drawer-dark.png"><img src="docs/screenshots/client-drawer-light.png" alt="Clients with an open client drawer" width="720"></picture>
+
+*Clients, with the client drawer.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/icon-picker-dark.png"><img src="docs/screenshots/icon-picker-light.png" alt="Device icon chooser" width="720"></picture>
+
+*Device icon chooser.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/topology-dark.png"><img src="docs/screenshots/topology-light.png" alt="Topology" width="720"></picture>
+
+*Topology.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ports-dark.png"><img src="docs/screenshots/ports-light.png" alt="Ports" width="720"></picture>
+
+*Ports.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/insights-dark.png"><img src="docs/screenshots/insights-light.png" alt="Insights" width="720"></picture>
+
+*Insights: traffic by application.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wifi-dark.png"><img src="docs/screenshots/wifi-light.png" alt="WiFi settings" width="720"></picture>
+
+*WiFi settings and channel plan.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/zones-dark.png"><img src="docs/screenshots/zones-light.png" alt="Firewall zones and policies" width="720"></picture>
+
+*Firewall zones and policies.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-dark.png"><img src="docs/screenshots/phone-light.png" alt="Phone port settings" width="720"></picture>
+
+*Phone port (FXS) and SIP account.*
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/update-popup-dark.png"><img src="docs/screenshots/update-popup-light.png" alt="Update Available popup" width="720"></picture>
+
+*Firmware update with its changelog.*
+
+<p><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-phone-dark.png"><img src="docs/screenshots/dashboard-phone-light.png" alt="Dashboard on a phone" width="240"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/client-drawer-phone-dark.png"><img src="docs/screenshots/client-drawer-phone-light.png" alt="Client drawer on a phone" width="240"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/update-popup-phone-dark.png"><img src="docs/screenshots/update-popup-phone-light.png" alt="Update popup on a phone" width="240"></picture></p>
+
+*On a phone.*
+
+Demo data. [How these are made](tools/ui/screenshots.py).
+
 ## What works
 
 | | |
