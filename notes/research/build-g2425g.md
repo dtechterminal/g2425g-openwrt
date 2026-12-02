@@ -7,13 +7,13 @@ Legend: **[V]** verified offline (code read, byte check or build output). **[I]*
 
 | item | value |
 |---|---|
-| Image | `/home/ankur/g2425g-openwrt-port/images/g2425g-slotb-test.trx` (copy of `openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-initramfs-kernel.bin`) |
+| Image | `./images/g2425g-slotb-test.trx` (copy of `openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-initramfs-kernel.bin`) |
 | sha256 | `57d3aad44fb482351774dc342520fdf8301d5c42eab6a7d678cfe1ef80ef0fc6` (also in `images/g2425g-slotb-test.trx.sha256`) |
 | File size | 7,327,392 B (0x6fcea0). Slot B (image1) is 0x2200000 = 34 MiB. |
 | kernel_len | 0x6fcd88 (7,327,112 B, the LZMA stream) |
 | Decompressed payload | 7,366,801 B = 122,880 B jump stub + 7,231,680 B vmlinuz.bin-initramfs + 12,241 B DTB. The limit of 7480k (7,659,520 B) leaves 292,719 B headroom. **[V]** |
-| Build log | `/home/ankur/g2425g-openwrt-port/build-g2425g.log` (final, rc=0). `build-g2425g-attempt1.log` is the first run, which failed the size check (see §5). |
-| Config | `/home/ankur/g2425g-openwrt-port/configs/g2425g-test.diffconfig` |
+| Build log | `./build-g2425g.log` (final, rc=0). `build-g2425g-attempt1.log` is the first run, which failed the size check (see §5). |
+| Config | `./configs/g2425g-test.diffconfig` |
 
 ## 2. Files changed
 
@@ -129,7 +129,7 @@ Size notes:
 
 ## 6. Rebuild
 ```
-cd /home/ankur/g2425g-openwrt-port/openwrt
+cd ./openwrt
 git checkout nokia-g2425g
 ln -sfn ../configs/files files            # test overlay (static .254, no DHCP, key-only SSH, Wi-Fi off)
 cp ../configs/g2425g-test.diffconfig .config && make defconfig

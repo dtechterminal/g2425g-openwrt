@@ -250,7 +250,7 @@ Airoha-only work in linux-next (next-20261127), not relevant to EcoNet:
 
 ## Method / reproducibility
 - OpenWrt: `git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/openwrt.git`, then deepened `--shallow-since=2025-01-01`. HEAD is `cbfbf7c3ccf713453f148cf1090d937d73a8d46a`.
-  Path: `/tmp/claude-1000/-home-ankur-g2425g-openwrt-port/158c0daf-2220-44a1-af43-427318b5f5ea/scratchpad/kup-openwrt`.
+  Path: `$SCRATCH/kup-openwrt`.
 - Mainline: `…/scratchpad/kup-linux/ml2.git`, from torvalds/linux `--shallow-since=2025-06-01` with tags v6.16…v7.4-rc5. Tree checkout of v7.4-rc5 is in `…/scratchpad/kup-linux/tip`.
   linux-next `master` (next-20261127) was fetched into `…/kup-linux/mainline.git` as `next/master`.
 - lore linux-mips archive: `…/scratchpad/kup-lore/linux-mips.git` (since 2025-09-01, last message 2026-11-30).

@@ -41,7 +41,7 @@ define Package/g2425g-ims
   CATEGORY:=Network
   SUBMENU:=Telephony
   TITLE:=Native IMS/VoLTE (Jio provisioner + profile) for the G-2425G
-  URL:=https://github.com/dtechterminal/g2425g-openwrt-port
+  URL:=https://github.com/dtechterminal/g2425g-openwrt
   DEPENDS:=@TARGET_econet +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-math +ucode-mod-digest +curl +libopencore-amrnb
 endef
 

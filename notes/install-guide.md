@@ -97,12 +97,12 @@ works:
 
 ## 4. Manual install
 
-The same steps by hand, with the files from a [release](https://github.com/dtechterminal/g2425g-openwrt-port/releases). Do §1 and §2
+The same steps by hand, with the files from a [release](https://github.com/dtechterminal/g2425g-openwrt/releases). Do §1 and §2
 first. On the stock shell (replace `<tag>`):
 
 ```sh
 cd /tmp
-U=https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/<tag>
+U=https://github.com/dtechterminal/g2425g-openwrt/releases/download/<tag>
 F=openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
 for f in slotcompose slotwrite bootflag $F SHA256SUMS; do curl -kfsSLO "$U/$f"; done
 # verify: compare SHA256SUMS with the release page (or download it on a PC over TLS)
@@ -177,8 +177,8 @@ To decode the printed block, paste it into `uudecode` on stock or macOS, or into
 Tested on Arch-based Linux. You need the usual [OpenWrt build prerequisites](https://openwrt.org/docs/guide-developer/toolchain/install-buildsystem).
 
 ```sh
-git clone https://github.com/dtechterminal/g2425g-openwrt-port.git
-cd g2425g-openwrt-port
+git clone https://github.com/dtechterminal/g2425g-openwrt.git
+cd g2425g-openwrt
 
 # Optional: your SSH public key makes a "dev" image (see the flavours below).
 # Without it you get the same image as a release. This file is gitignored.

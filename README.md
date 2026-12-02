@@ -1,7 +1,7 @@
 # OpenWrt for the Nokia G-2425G
 
-[![Latest release](https://img.shields.io/github/v/release/dtechterminal/g2425g-openwrt-port?include_prereleases&sort=semver)](https://github.com/dtechterminal/g2425g-openwrt-port/releases/latest)
-[![release build](https://github.com/dtechterminal/g2425g-openwrt-port/actions/workflows/release.yml/badge.svg)](https://github.com/dtechterminal/g2425g-openwrt-port/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/dtechterminal/g2425g-openwrt?include_prereleases&sort=semver)](https://github.com/dtechterminal/g2425g-openwrt/releases/latest)
+[![release build](https://github.com/dtechterminal/g2425g-openwrt/actions/workflows/release.yml/badge.svg)](https://github.com/dtechterminal/g2425g-openwrt/actions/workflows/release.yml)
 
 OpenWrt (Linux 6.18) for the Nokia G-2425G-A, with Cortex, a UniFi-style web UI. It installs into
 the box's second firmware slot. Stock stays in slot A, and the box goes back to it by itself if
@@ -102,13 +102,13 @@ You need a root shell on the stock firmware, but no UART
 Release **v2026.12.1**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/v2026.12.1/install.sh && echo "37d37c45eaa0dedaf08221f30ba4c56ec5975e468df611d241749ceb14e95ea2  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.1/install.sh && echo "37d37c45eaa0dedaf08221f30ba4c56ec5975e468df611d241749ceb14e95ea2  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
 ```
 
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
 
 ```
-curl -fsSL https://github.com/dtechterminal/g2425g-openwrt-port/releases/download/v2026.12.1/install-from-pc.sh | sh
+curl -fsSL https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.1/install-from-pc.sh | sh
 ```
 <!-- one-liner:end -->
 

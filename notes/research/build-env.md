@@ -30,7 +30,7 @@ Status: **done**. Tree cloned, feeds installed, config seeded, and `tools/instal
   MTK BMT, USB PHY, UART). So "latest kernel patches" here means 6.18.64 plus these backports. Newer kernels aren't wired up for econet.
 - Recent econet history: `4f4a218dcb`, `92b290614c`, `a1b5d54cf9` (6.18.56 bump), `72b6967e22`, `411a8112dd`, ...
 
-## Commands run (in /home/ankur/g2425g-openwrt-port/openwrt)
+## Commands run (in ./openwrt)
 ```
 git clone https://github.com/openwrt/openwrt openwrt
 ./scripts/feeds update -a     > ../openwrt-feeds-update.log 2>&1   # rc=0
@@ -40,13 +40,13 @@ make defconfig                > ../openwrt-defconfig.log 2>&1       # rc=0
 ./scripts/diffconfig.sh 2>/dev/null | grep -E '^(CONFIG_|# CONFIG_)' > ../configs/en7528-initramfs.seed
 make prereq                                                          # OK
 nohup setsid make -j12 tools/install toolchain/install V=s \
-    > /home/ankur/g2425g-openwrt-port/openwrt-build-toolchain.log 2>&1 < /dev/null &
+    > ./openwrt-build-toolchain.log 2>&1 < /dev/null &
 ```
 - I used `-j12` rather than `-j14` because only about 4 GB of RAM was free at launch. 12 GB of swap is available.
 - Restore the config: `cp ../configs/en7528-initramfs.seed .config && make defconfig`.
 
 ## Config (verified from .config)
-Seed (`/home/ankur/g2425g-openwrt-port/configs/en7528-initramfs.seed`):
+Seed (`./configs/en7528-initramfs.seed`):
 ```
 CONFIG_TARGET_econet=y
 CONFIG_TARGET_econet_en7528=y
@@ -73,7 +73,7 @@ against the bootram loader (see the econet image Makefile: `KERNEL_LOADADDR 0x80
 - Toolchain: binutils 2.46.1, fortify-headers, gcc-15.3.0-initial, gdb, kernel headers (6.18.64), musl and gcc-15.3.0-final were all
   installed (`staging_dir/toolchain-mipsel_24kc_gcc-15.3.0_musl/stamp/`). make exited about 01:08 IST with no non-ignored `***` errors.
   `mipsel-openwrt-linux-musl-gcc --version` gives `OpenWrt GCC 15.3.0 toolchain-e27d4eccb3`. The full log is
-  `/home/ankur/g2425g-openwrt-port/openwrt-build-toolchain.log` (~100k lines). Tree size after the build: 7.3 GB.
+  `./openwrt-build-toolchain.log` (~100k lines). Tree size after the build: 7.3 GB.
 - Only cosmetic notes: "Makeinfo is missing", so no info docs are built. Harmless.
 - To re-check a future background build:
   ```

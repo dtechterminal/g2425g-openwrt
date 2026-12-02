@@ -26,7 +26,7 @@
 #                overlay (authorized_keys -> early SSH); release ships none.
 #   RELEASE      release name (default: the tag, else dev-<commit>)
 #   REPO         owner/name on GitHub (default: GITHUB_REPOSITORY or
-#                dtechterminal/g2425g-openwrt-port), for the download URLs
+#                dtechterminal/g2425g-openwrt), for the download URLs
 #   DIST         output directory (default ./dist)
 #   JOBS         make -j (default: nproc)
 #   CCACHE       1: build with ccache (CONFIG_CCACHE, dir openwrt/.ccache);
@@ -49,7 +49,7 @@ KERNEL_MAX=$((0x5f0000))		# what the stock bootram copies
 
 OPENWRT_DIR=$(realpath -m "${OPENWRT_DIR:-$TOP/openwrt}")
 FLAVOUR=${FLAVOUR:-release}
-REPO=${REPO:-${GITHUB_REPOSITORY:-dtechterminal/g2425g-openwrt-port}}
+REPO=${REPO:-${GITHUB_REPOSITORY:-dtechterminal/g2425g-openwrt}}
 DIST=$(realpath -m "${DIST:-$TOP/dist}")
 JOBS=${JOBS:-$(nproc)}
 MAKE_WRAP=${MAKE_WRAP:-}

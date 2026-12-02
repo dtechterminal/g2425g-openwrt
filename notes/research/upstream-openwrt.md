@@ -1,7 +1,7 @@
 # Upstream OpenWrt `econet` target: state as of 2026-12-01, and what it means for the G-2425G
 
 Author: research subagent (upstream-openwrt task). Date: 2026-12-01.
-Clone used: `/tmp/claude-1000/-home-ankur-g2425g-openwrt-port/158c0daf-2220-44a1-af43-427318b5f5ea/scratchpad/up-openwrt`
+Clone used: `$SCRATCH/up-openwrt`
 (blobless clone of github.com/openwrt/openwrt, `main` at **cbfbf7c3cc** "qualcommax: drop 0902 clock label patch", 2026-11-30).
 
 Legend: **[V]** = verified by reading code, git history or device/backup data. **[I]** = inferred, not tested.

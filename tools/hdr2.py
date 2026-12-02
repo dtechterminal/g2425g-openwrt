@@ -35,7 +35,7 @@ def roundtrip(path):
     header_field_match = bytes(nh[:0x10])==orig[:0x10] and nh[0x50:0x58]==orig[0x50:0x58] and nh[0x7C:0x80]==orig[0x7C:0x80] and nh[0x9C:0xA0]==orig[0x9C:0xA0]
     return h, crc_ok, (rebuilt==orig), len(orig), pad, header_field_match
 if __name__=="__main__":
-    BK="/home/ankur/g2425g-openwrt-port/backups/mtd-2026-12-01"
+    BK="./backups/mtd-2026-12-01"
     for f in ["mtd2_linux.bin","mtd4_image1.bin","mtd5_image_oflt.bin"]:
         h,crc_ok,rt_ok,fsz,pad,hfm=roundtrip(f"{BK}/{f}")
         print(f"\n== {f}")

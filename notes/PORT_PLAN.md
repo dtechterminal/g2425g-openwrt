@@ -100,7 +100,7 @@ moves to 7.x when OpenWrt `main` gains a generic 7.x kernel. That timing is **[I
 ### 2.1 Base [V unless marked]
 | Item | Pin | Note |
 |---|---|---|
-| OpenWrt | `main` @ `cbfbf7c3ccf713453f148cf1090d937d73a8d46a` (2026-11-30), cloned at `/home/ankur/g2425g-openwrt-port/openwrt` | Rebase weekly. EN7528 exists only on `main`; `openwrt-25.12` has en751221 only. |
+| OpenWrt | `main` @ `cbfbf7c3ccf713453f148cf1090d937d73a8d46a` (2026-11-30), cloned at `./openwrt` | Rebase weekly. EN7528 exists only on `main`; `openwrt-25.12` has en751221 only. |
 | Kernel | 6.18.64 (`target/linux/generic/kernel-6.18`), `target/linux/econet/patches-6.18` (61 patches) | Follow PR #26893 (6.18.65) and later bumps. kernel.org LTS is 6.18.66. |
 | Feeds | packages `cb5ea4b9aa92`, luci `50e4585f1064`, routing `ea8633da9c46`, telephony `06feffc2c154`, video `cad79c97f6aa` | Proposal: drop the `video` feed. |
 | Toolchain | GCC 15.3.0, binutils 2.46.1, musl, `mipsel_24kc` | Built and installed 2026-12-01. |
@@ -162,7 +162,7 @@ upstream econet plus a board DTS **[V community PROGRESS]**. Any BMT-enabled boo
   that checks the backup's SHA-256, writes it with `mtd write`, reads back and hashes.
 - mt76 changes: none planned.
 
-### 2.4 Patch-queue layout (`/home/ankur/g2425g-openwrt-port/patches/`, to be created in M0)
+### 2.4 Patch-queue layout (`./patches/`, to be created in M0)
 ```
 patches/
   BASE                         # openwrt commit + feed commits this queue applies to; updated on every rebase
