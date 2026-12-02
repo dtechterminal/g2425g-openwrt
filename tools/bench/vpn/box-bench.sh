@@ -153,6 +153,12 @@ hexkey() { tr -dc 0-9a-f < /dev/urandom | head -c $(($1 * 2)); }	# busybox has n
 
 mk_ns() { for ns; do ip netns add $ns && ip -n $ns link set lo up || die "netns $ns"; done; }
 
+enable_wg_thread() {
+	[ "${WG_THREADED:-0}" = 1 ] || return 0
+	ip netns exec "$1" sh -c 'echo 1 > "/sys/class/net/$1/threaded"' sh "$2" ||
+		die "enable threaded NAPI on $2"
+}
+
 # WireGuard without veth: the wg links are created in the init netns, so
 # their UDP sockets stay there and talk over 127.0.0.1, then each link moves
 # to its own netns (the setup of the kernel's wireguard selftest).
@@ -168,6 +174,8 @@ setup_wg_only() {
 	ip link set vbwgA netns vbA; ip link set vbwgB netns vbB
 	ip -n vbA addr add $NET_IN.1/24 dev vbwgA; ip -n vbA link set vbwgA up
 	ip -n vbB addr add $NET_IN.2/24 dev vbwgB; ip -n vbB link set vbwgB up
+	enable_wg_thread vbA vbwgA
+	enable_wg_thread vbB vbwgB
 	ip netns exec vbA ping -c 2 -W 2 $NET_IN.2 >/dev/null || die "no ping through wg"
 }
 
@@ -299,6 +307,7 @@ mode_peer() { # wg <pc-ip> <pc-pub> | ipsec-sha1|ipsec-sha256 <pc-ip> <box-ip> <
 			ip netns exec vbP iperf3 -s -D -B "$NET_PC.3" -I "$T/iperf-peer2.pid" ||
 				die "second WireGuard peer"
 		fi
+		enable_wg_thread vbP vbwgP
 		echo "BOXPUB $(cat $T/p.pub)"
 		;;
 	ipsec-sha1|ipsec-sha256)

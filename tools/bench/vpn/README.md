@@ -33,7 +33,8 @@ Both peers connect to one WireGuard interface on the router. Two iperf3
 clients start together, with one stream per peer in each direction. The
 table reports aggregate receiver goodput and CPU over one shared interval.
 The log includes each peer's receiver goodput. A four-stream `wg` run still
-uses one peer.
+uses one peer. Add `-N` to run the temporary box WireGuard interfaces
+with threaded NAPI. This setting disappears when the namespaces are removed.
 
 ## Output
 

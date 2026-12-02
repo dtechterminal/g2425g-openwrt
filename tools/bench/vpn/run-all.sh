@@ -1,8 +1,9 @@
 #!/bin/bash
 # VPN benchmark orchestrator (runs on the PC, no root). See README.md.
 #
-#   run-all.sh [-T] [-l label] [-o outdir] [-b "box tunnels"] [-p "pc tunnels"] [-c "crypto cpu sets"]
+#   run-all.sh [-NT] [-l label] [-o outdir] [-b "box tunnels"] [-p "pc tunnels"] [-c "crypto cpu sets"]
 #
+#   -N  enable threaded NAPI on the temporary box WireGuard interfaces
 #   -T  TCP only (omit UDP rate search)
 #   -p  also accepts wg2 for TCP through two concurrent WireGuard peers
 #   -b  box-only tunnels      default "plain wg ipsec-sha1 ipsec-sha256"
@@ -27,9 +28,9 @@ DUR=${DUR:-10} OMIT=2 UDP_LEN=1360
 NET_PC=10.98.0 PORT_P=51880
 LABEL=run BOXT="plain wg ipsec-sha1 ipsec-sha256" PCT="wg ipsec-sha1 ipsec-sha256" CPUSETS="0 0,1 0,2 0-3"
 OUT=$W/results
-TCP_ONLY=0
-while getopts Tl:o:b:p:c: o; do
-	case $o in T) TCP_ONLY=1 ;; l) LABEL=$OPTARG ;; o) OUT=$OPTARG ;; b) BOXT=$OPTARG ;; p) PCT=$OPTARG ;; c) CPUSETS=$OPTARG ;;
+TCP_ONLY=0 WG_THREADED=0
+while getopts NTl:o:b:p:c: o; do
+	case $o in N) WG_THREADED=1 ;; T) TCP_ONLY=1 ;; l) LABEL=$OPTARG ;; o) OUT=$OPTARG ;; b) BOXT=$OPTARG ;; p) PCT=$OPTARG ;; c) CPUSETS=$OPTARG ;;
 	*) sed -n '2,20p' "$0"; exit 1 ;; esac
 done
 mkdir -p "$OUT"
@@ -66,7 +67,7 @@ collect() { grep '^RESULT|' | tee -a $RES.results >&2; }
 # -- box-only ------------------------------------------------------------
 for t in $BOXT; do
 	log "== box-only $t"
-	box "TCP_ONLY=$TCP_ONLY DUR=$DUR sh /tmp/vpnbench/box-bench.sh only $t" 2> >(tee -a $RES.log >&2) | tee -a $RES.log | collect
+	box "WG_THREADED=$WG_THREADED TCP_ONLY=$TCP_ONLY DUR=$DUR sh /tmp/vpnbench/box-bench.sh only $t" 2> >(tee -a $RES.log >&2) | tee -a $RES.log | collect
 done
 if [ -n "$CPUSETS" ]; then
 	log "== cryptobench"
@@ -152,7 +153,7 @@ pc_two_peers() {
 		wg genkey > "$T/pc$n.key" || return 1
 		publics+=("$(wg pubkey < "$T/pc$n.key")")
 	done
-	coproc CO { $BOX_SSH "sh /tmp/vpnbench/box-bench.sh peer wg2 $PCIP ${publics[*]}" 2>&1; }
+	coproc CO { $BOX_SSH "WG_THREADED=$WG_THREADED sh /tmp/vpnbench/box-bench.sh peer wg2 $PCIP ${publics[*]}" 2>&1; }
 	COPID=$CO_PID
 	while read -r -t 30 line <&${CO[0]}; do
 		case $line in BOXPUB*) boxpub=${line#BOXPUB } ;; READY) break ;; *) log "box: $line" ;; esac
@@ -211,7 +212,7 @@ pc_case() { # tunnel
 		;;
 	wg)
 		wg genkey > $T/pc.key; local pub=$(wg pubkey < $T/pc.key)
-		coproc CO { $BOX_SSH "sh /tmp/vpnbench/box-bench.sh peer wg $PCIP $pub" 2>&1; }
+		coproc CO { $BOX_SSH "WG_THREADED=$WG_THREADED sh /tmp/vpnbench/box-bench.sh peer wg $PCIP $pub" 2>&1; }
 		COPID=$CO_PID
 		local l boxpub=
 		while read -r -t 30 l <&${CO[0]}; do
