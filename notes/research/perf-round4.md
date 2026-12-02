@@ -13,7 +13,7 @@ and network defaults.
 | WireGuard peer RX crypto | On. WireGuard sets threaded NAPI before registering every interface. The NAPI core creates the poll thread when the peer is added. | Write `0` to `/sys/module/wireguard/parameters/peer_rx_crypt` for the current boot. To disable threading too, write `0` to `/sys/class/net/<wg-device>/threaded` on each interface. Remove `peer_rx_crypt=1` from the board's `/etc/modules.d/wireguard` line for subsequent boots. |
 | WireGuard peer TX crypto | Off. The stock parallel TX workers remain in use. | Peer TX gave 75.6 rather than 108.7 Mbit/s in the prior parallel-RX box-only P1 comparison. Keep `/sys/module/wireguard/parameters/peer_tx_crypt` at `0`. [Prior comparison](wg-offload.md) |
 | QDMA traffic-control offload | Inapplicable to shipped SQM. Cake egress is a software root qdisc and ingress is cake on an IFB. The EcoNet driver handles ETS and HTB setup. | The existing hardware comparison at a 20 Mbit/s cap gave 7.8% average CPU and 2.3/2.5 ms median/p90 RTT for HW HTB with fq_codel, versus 7.4% and 0.5/0.8 ms with cake. No equal-latency CPU saving. For an existing manually configured hardware profile, remove its root qdisc before `ethtool -K eth0 hw-tc-offload off`. [QoS measurements](hw-accel.md#153-results-v-lan1-at-100-mbits-box-terminated-iperf3-box-tx--r) |
-| PPE hardware NAT | Off in the normal image. On in the separate test image while `/etc/econet-ppe` contains `on`. | Test image only. Write `off` to `/etc/econet-ppe`, then reboot to use the ordinary Ethernet path. Cortex can select Software immediately for the firewall. The prior live module swaps lost LAN access. Earlier wired UDP hardware measurements were 85,000 pps delivered at about 1% CPU versus 62,000 pps at 38% aggregate CPU on the CPU path. [PPE measurements and failure history](hw-accel.md#8-ppe-hw-nat-port-econet-eth-patch-102) |
+| PPE hardware NAT | Off in the normal image. On in the separate test image while `/etc/econet-ppe` contains `on`; that image recovers by itself from a hang or lost LAN (see below). | Test image only. Write `off` to `/etc/econet-ppe`, then reboot to use the ordinary Ethernet path. Cortex can select Software immediately for the firewall. The prior live module swaps lost LAN access. Earlier wired UDP hardware measurements were 85,000 pps delivered at about 1% CPU versus 62,000 pps at 38% aggregate CPU on the CPU path. [PPE measurements and failure history](hw-accel.md#8-ppe-hw-nat-port-econet-eth-patch-102) |
 | IGMP/MLD snooping | On for an unset LAN bridge, with the built-in querier and IGMPv3/MLDv2 queries unless those fields are already configured. Explicitly configured snooping is preserved on upgrade. | Set Multicast Snooping to Off in Cortex Settings › Networks › LAN › Advanced. Cortex writes an explicit zero. Round 3's patched kernel passed the guarded wired gate below. Both radios were disabled, so the Wi-Fi IPv6 ND and mDNS gate remains untested. |
 | EIP-93 crypto | Included with its CBC dependency and autoloaded at priority 09. The EN7528 kernel runs basic crypto self-tests at registration. IPsec authenc keeps the hardware default while standalone AES-CBC selects software due to the measured short-request cost. | When the driver is idle, `rmmod crypto_hw_eip93` returns selection to available software providers. Remove the package's EIP-93 entry in `/etc/modules.d` to skip its autoload on a subsequent boot. Earlier full self-tests passed for all 36 tested registrations. At 1,424 B, IPsec authenc SHA1/AES-CBC encryption was 44.8 MB/s with the engine, 7.5 MB/s in software. [EIP-93 results](hw-accel.md#7-eip-93-crypto-engine) |
 | Software flow offload, QDMA RX moderation, packet steering | Keep the existing defaults. The firewall's first-upgrade default selects software offload for an unset choice. QDMA moderation is 180/64 and RPS is on the second core. | Choose Off in Cortex for flow offload, use `ethtool -C eth0 rx-usecs 100 rx-frames 64` for the legacy moderation during the current boot, or disable packet steering in the network globals and reload packet steering. The board hook sets 180/64 for all steering modes. [Round 3 flow and moderation results](perf-round3.md#5-staged-defaults) |
@@ -142,25 +142,46 @@ both fw4 flow-offload flags when the PPE module parameter reads `Y`. fw4
 probes the device list and falls back to a software flowtable if hardware
 registration is unavailable.
 
-The procd service starts after netifd when PPE was requested or is active.
-This also covers a failed module insertion. It gives br-lan roughly three
-minutes to ping the LAN route's gateway, the usual .1 fallback, or learn
-a reachable IPv4 neighbour. After a timeout it writes `off` atomically,
-checks the persistent UBIFS overlay copy, writes
-`/etc/econet-ppe-recovery.log`, and syncs. It checks for an idle phone
-before calling `reboot -f`. A RAM-only overlay prevents the fallback
-reboot, since it would lose the off switch. A reachable gateway can
-satisfy the watchdog even if higher-layer traffic fails. The health
-checks below cover those paths. Neither the service nor the checker
+The procd service starts after netifd when PPE was requested or is active,
+including after a failed module insertion, and runs for the whole boot
+(procd respawns it). Each check needs a TCP connection to the LAN gateway
+on port 53, 80 or 443; a ping reply is not enough, because an earlier PPE
+wedge still answered ICMP but passed no TCP or UDP. With no good check
+180 s after the service starts, or none for 60 s after the last good one
+(both measured in uptime seconds), it writes `off` atomically, checks the
+persistent UBIFS copy, sets `flow_offloading_hw=0`, appends the reason to
+`/etc/econet-ppe-recovery.log` and syncs. It waits at most 10 min for a
+phone call to end, then calls `reboot -f`, with sysrq `b` as the fallback.
+It reboots even when the off switch cannot be saved.
+
+The preinit hook also keeps a latch. `/etc/econet-ppe.running` is created
+before every boot that loads the PPE and removed only by the service's
+stop on a clean shutdown (`K10`). If a boot finds the latch set with PPE
+on, the previous PPE boot ended in a hang, panic, hardware watchdog reset
+(airoha-wdt, 30 s; `softlockup_panic=1`, `panic=3`), forced reboot or power
+cut, so it turns the PPE off before loading econet-eth. A latch left with
+PPE off is cleared, so switching back on works. Without a persistent
+overlay the PPE is not loaded. Neither the service nor the checker
 modifies boot flags directly.
 
-The offline fixture passed ICMP success, reachable-neighbour success,
-persistent timeout, RAM-overlay timeout, and active-call deferral. It
-also confirmed the preinit module argument for on, off and invalid
-settings and that the service starts when PPE was requested but the
-module is absent. Run it on a build host with
-`python3 tools/test/perf-round4/ppe-watchdog-offline.py`.
-The watchdog's real LAN-loss and reboot path has not been exercised.
+`python3 tools/test/perf-round4/ppe-watchdog-offline.py` runs 13 offline
+cases: a healthy run, never up, up then lost, intermittent loss, RAM
+overlay, a call that ends, a call that never ends, and the preinit
+decision for on, unclean, RAM overlay, off, off with a stale latch and an
+invalid value.
+
+**On the box (2026-12-02, image `dev-ppe-recover`):**
+- First boot: PPE loaded (`en75_ppe=Y`), slot B committed, DNS and the
+  LuCI login worked, and `ppe-firstboot.py` saw 2,337 hairpin UDP replies
+  with an `[HW_OFFLOAD]` conntrack entry.
+- Unclean reboot (`reboot -f`, standing in for a hang or power cut): the
+  next boot logged "previous PPE boot did not shut down cleanly" and came
+  up with PPE off. A clean reboot afterwards kept PPE on.
+- TCP from the box to the gateway dropped by a temporary nft rule, ping
+  left open (the earlier wedge): the watchdog turned PPE and the hardware
+  flowtable off and rebooted 69 s after the block. The box came back
+  healthy with PPE off and the latch clear, and turning PPE back on worked.
+  A 10 min guard would have removed the rule and rebooted otherwise.
 
 After the normal image passes, the coordinator may flash the PPE image
 with owner approval. From the wired LAN client run
