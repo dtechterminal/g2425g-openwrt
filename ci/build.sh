@@ -283,11 +283,17 @@ changelog() {
 	range=${prev:+$prev..}HEAD
 	echo "## What's new in $RELEASE"
 	echo
+	# Hand-written, plain-language notes win: notes/releases/<tag>.md
+	if [ -f "$TOP/notes/releases/$RELEASE.md" ]; then
+		sed -e '/^# /d' "$TOP/notes/releases/$RELEASE.md"
+		echo
+		return
+	fi
 	[ -n "$prev" ] || echo "First release."
 	git -C "$TOP" log --no-merges --format=%H "$range" | while read -r c; do
 		subj=$(git -C "$TOP" log -1 --format=%s "$c")
 		case "$subj" in
-		docs:*|doc:*|notes:*|notes/*|ci:*|README*|Merge\ *) continue ;;
+		docs:*|doc:*|notes:*|notes/*|ci:*|README*|Merge\ *|tools:*|research:*|vpn-bench:*|bench:*) continue ;;
 		esac
 		files=$(git -C "$TOP" diff-tree --no-commit-id --name-only -r "$c" |
 			grep -Ev '^(notes/|handoff/|docs/|ci/|\.github/)|\.md$' || true)
