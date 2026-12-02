@@ -1,43 +1,75 @@
 #!/bin/sh
-# One check per boot in the PPE test image. Only reboot after persisting off.
+# PPE trial watchdog. Runs for the whole boot while the PPE was requested or
+# is loaded. A ping reply is not enough: an earlier PPE wedge still answered
+# ICMP but passed no TCP or UDP. Each check needs a TCP connection to the LAN
+# gateway. No good check within GRACE checks of boot, or LIMIT failed checks
+# in a row later, turns the PPE off and reboots. The reboot always happens,
+# even when the off switch could not be saved: the preinit latch then turns
+# the PPE off on the next boot.
 
-lan_reachable() {
-	ping -I br-lan -c 1 -W 1 "$1" >/dev/null 2>&1 ||
-		ip -4 neigh show dev br-lan nud reachable 2>/dev/null | grep -q ' REACHABLE$'
+STATE=${PPE_STATE:-/etc/econet-ppe}
+LOG=${PPE_LOG:-/etc/econet-ppe-recovery.log}
+INTERVAL=${PPE_INTERVAL:-5}
+GRACE=${PPE_GRACE:-36}         # 3 min at 5 s for the first good check
+LIMIT=${PPE_LIMIT:-12}         # 1 min of consecutive failures afterwards
+CALL_WAIT=${PPE_CALL_WAIT:-120} # wait at most 10 min for a phone call to end
+
+gateway() {
+	ip -4 route show default dev br-lan 2>/dev/null |
+		awk 'NR==1 && $2=="via" {print $3}'
+}
+
+lan_ok() {
+	local gw=${1:-192.168.1.1} port
+	for port in 53 80 443; do
+		timeout 3 nc "$gw" "$port" </dev/null >/dev/null 2>&1 && return 0
+	done
+	return 1
 }
 
 phone_idle() {
 	! pidof asterisk >/dev/null ||
-		asterisk -rx 'core show channels' | grep -qx '0 active calls'
+		timeout 5 asterisk -rx 'core show channels' 2>/dev/null | grep -qx '0 active calls'
 }
 
 switch_ppe_off() {
-	local pending=/etc/econet-ppe.new
-
-	# mount_root can temporarily run with a RAM overlay during upgrades.
 	grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts || return 1
-	printf '%s\n' off > "$pending" && mv -f "$pending" /etc/econet-ppe || return 1
-	[ "$(cat /overlay/upper/etc/econet-ppe)" = off ] || return 1
-	printf '%s\n' 'PPE did not get a reachable LAN neighbour at boot. PPE disabled for the next boot.' \
-		> /etc/econet-ppe-recovery.log || return 1
+	printf '%s\n' off > "$STATE.new" && mv -f "$STATE.new" "$STATE" || return 1
+	[ "$(cat "$STATE")" = off ] || return 1
+	uci -q set 'firewall.@defaults[0].flow_offloading_hw=0' && uci -q commit firewall
+	printf 'watchdog: PPE disabled: %s\n' "$1" >> "$LOG"
 	sync
 }
 
-remaining=30
-while [ "$remaining" -gt 0 ]; do
-	gateway=$(ip -4 route show default dev br-lan 2>/dev/null | awk 'NR==1 && $2=="via" {print $3}')
-	lan_reachable "${gateway:-192.168.1.1}" && exit 0
-	remaining=$((remaining - 1))
-	sleep 5
-done
+recover() {
+	local n=0
 
-if ! switch_ppe_off; then
-	logger -t g2425g-ppe 'LAN recovery could not persist the PPE off switch'
-	exit 1
-fi
+	logger -t g2425g-ppe "$1; turning the PPE off and rebooting"
+	switch_ppe_off "$1" ||
+		logger -t g2425g-ppe 'could not save the off switch; rebooting anyway (preinit latch)'
+	while ! phone_idle && [ "$n" -lt "$CALL_WAIT" ]; do
+		n=$((n + 1))
+		sleep "$INTERVAL"
+	done
+	reboot -f
+	sleep 30
+	echo b > /proc/sysrq-trigger
+}
 
-logger -t g2425g-ppe 'LAN probe timed out. PPE disabled for the next boot.'
-until phone_idle; do
-	sleep 5
+fails=0
+seen_ok=0
+while :; do
+	if lan_ok "$(gateway)"; then
+		[ "$seen_ok" = 1 ] || logger -t g2425g-ppe 'LAN gateway answers TCP with the PPE trial running'
+		fails=0
+		seen_ok=1
+	else
+		fails=$((fails + 1))
+	fi
+	if [ "$seen_ok" = 0 ] && [ "$fails" -ge "$GRACE" ]; then
+		recover 'no TCP to the LAN gateway within the boot grace period'
+	elif [ "$seen_ok" = 1 ] && [ "$fails" -ge "$LIMIT" ]; then
+		recover 'TCP to the LAN gateway lost'
+	fi
+	sleep "$INTERVAL"
 done
-reboot -f

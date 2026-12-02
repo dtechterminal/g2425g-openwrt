@@ -1,8 +1,32 @@
 # The main preinit hook runs after 80_mount_root has restored saved config.
+#
+# PPE trial safety latch. /etc/econet-ppe.running is created before every
+# boot that loads the PPE and removed only by a clean shutdown (the
+# watchdog service's stop). If it is still there, the previous PPE boot
+# ended in a hang, panic, hardware watchdog reset, forced recovery reboot
+# or power cut, so this boot turns the PPE off and uses plain Ethernet.
+# Without a persistent overlay the off switch could not be saved, so the
+# PPE is not loaded at all.
+ppe_disable() {
+	printf '%s\n' off > /etc/econet-ppe.new && mv -f /etc/econet-ppe.new /etc/econet-ppe
+	printf 'boot: PPE disabled: %s\n' "$1" >> /etc/econet-ppe-recovery.log
+	rm -f /etc/econet-ppe.running
+	sync
+}
+
 ppe_load_ethernet() {
 	local enabled=0
 
-	[ "$(cat /etc/econet-ppe 2>/dev/null)" = on ] && enabled=1
+	if [ "$(cat /etc/econet-ppe 2>/dev/null)" = on ]; then
+		if ! grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts; then
+			echo "g2425g-ppe: no persistent overlay, PPE not loaded" > /dev/kmsg
+		elif [ -e /etc/econet-ppe.running ]; then
+			ppe_disable 'the previous PPE boot did not shut down cleanly'
+			echo "g2425g-ppe: previous PPE boot did not shut down cleanly, PPE off" > /dev/kmsg
+		else
+			: > /etc/econet-ppe.running && sync && enabled=1
+		fi
+	fi
 	insmod econet-eth en75_ppe="$enabled"
 }
 

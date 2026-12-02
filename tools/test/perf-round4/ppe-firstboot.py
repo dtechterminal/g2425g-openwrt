@@ -33,7 +33,7 @@ def check(box, ssh, http_url):
     subprocess.run(["ping", "-n", "-c", "3", "-W", "2", box],
                    check=True, timeout=10)
     router('test -f /tmp/g2425g-boot-healthy && '
-           'grep -qx RELEASE=dev-perf-round4-ppe /etc/g2425g-release && '
+           'grep -qx RELEASE=dev-ppe-recover /etc/g2425g-release && '
            'test "$(cat /sys/module/econet_eth/parameters/en75_ppe)" = Y')
     print("LAN, SSH, boot health and PPE module checks passed", flush=True)
 

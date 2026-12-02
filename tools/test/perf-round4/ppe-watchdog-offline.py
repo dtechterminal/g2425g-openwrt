@@ -1,4 +1,4 @@
-"""Exercise the PPE boot decision and watchdog with fake LAN and reboot commands."""
+"""Exercise the PPE trial's preinit latch and watchdog with fake LAN, phone and reboot commands."""
 
 from pathlib import Path
 import os
@@ -6,81 +6,123 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[3] / "configs/variants/ppe"
-source = (root / "usr/sbin/g2425g-ppe-watchdog").read_text()
-boot = root / "lib/preinit/81_g2425g_ppe"
+watchdog_src = (root / "usr/sbin/g2425g-ppe-watchdog").read_text()
+preinit_src = (root / "lib/preinit/81_g2425g_ppe").read_text()
+
+OK, FAIL = ["ok"], ["fail"] * 3  # lan_ok stops at the first port that connects
+
+
+def stubs(temp):
+    scripts = {
+        # nc pops one outcome per call; when the script runs out the case ends.
+        "nc": '''o=$(head -n 1 "$SEQ"); sed -i 1d "$SEQ"
+[ -n "$o" ] || { echo END >> "$MARK"; kill -TERM $PPID; exit 1; }
+test "$o" = ok''',
+        "timeout": 'shift; exec "$@"',
+        "sleep": 'echo SLEEP >> "$MARK"',
+        "ip": 'echo "default via 192.168.1.1 dev br-lan"',
+        "pidof": 'test -n "$CALLS"',
+        "asterisk": '''n=$(cat "$MARK.calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$MARK.calls"
+if [ "$n" -lt "$CALLS" ]; then echo "1 active calls"; else echo "0 active calls"; fi''',
+        "sync": 'echo SYNC >> "$MARK"',
+        "uci": 'echo "UCI $*" >> "$MARK"',
+        "logger": 'echo "LOGGER $*" >> "$MARK"',
+        "reboot": 'echo "REBOOT $*" >> "$MARK"; kill -TERM $PPID',
+        "insmod": 'echo "INSMOD $*" >> "$MARK"',
+    }
+    (temp / "bin").mkdir()
+    for cmd, body in scripts.items():
+        exe = temp / "bin" / cmd
+        exe.write_text("#!/bin/sh\n" + body + "\n")
+        exe.chmod(0o755)
+
+
+def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4):
+    log, state, rlog = temp / "markers", temp / "econet-ppe", temp / "recovery.log"
+    for f in (log, rlog, Path(f"{log}.calls")):
+        f.unlink(missing_ok=True)
+    log.write_text("")
+    state.write_text("on\n")
+    (temp / "seq").write_text("".join(o + "\n" for o in seq))
+    (temp / "mounts").write_text(
+        "/dev/ubi0_1 /overlay ubifs rw,noatime 0 0\n" if persistent else "tmpfs /overlay tmpfs rw 0 0\n")
+    src = watchdog_src.replace("/proc/mounts", str(temp / "mounts"))
+    src = src.replace("/proc/sysrq-trigger", str(temp / "sysrq"))
+    (temp / "wd").write_text(src)
+    env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MARK=str(log),
+               SEQ=str(temp / "seq"), CALLS=calls, PPE_STATE=str(state), PPE_LOG=str(rlog),
+               PPE_GRACE="3", PPE_LIMIT="2", PPE_CALL_WAIT=str(call_wait))
+    subprocess.run(["sh", str(temp / "wd")], env=env, timeout=10)
+    assert not (temp / "sysrq").exists(), "sysrq fallback ran although reboot -f was called"
+    return log.read_text().splitlines(), state.read_text().strip(), \
+        rlog.read_text() if rlog.exists() else ""
+
+
+def watchdog_cases(temp):
+    cases = [
+        # name, nc outcomes, persistent, calls, call_wait, expect reboot, expect state, reason
+        ("healthy", OK * 8, True, "", 4, False, "on", None),
+        ("never-up", FAIL * 3, True, "", 4, True, "off", "boot grace"),
+        ("up-then-icmp-only", OK * 2 + FAIL * 2, True, "", 4, True, "off", "lost"),
+        ("intermittent", (OK + FAIL) * 5 + OK, True, "", 4, False, "on", None),
+        ("ram-overlay", FAIL * 3, False, "", 4, True, "on", None),
+        ("call-ends", OK + FAIL * 2, True, "2", 4, True, "off", "lost"),
+        ("call-stuck", OK + FAIL * 2, True, "999", 4, True, "off", "lost"),
+    ]
+    for name, seq, persistent, calls, call_wait, reboot, want_state, reason in cases:
+        events, state, rlog = run_watchdog(temp, seq, persistent, calls or "0", call_wait) \
+            if calls else run_watchdog(temp, seq, persistent, "", call_wait)
+        rebooted = "REBOOT -f" in events
+        assert rebooted == reboot, (name, events)
+        assert ("END" in events) == (not reboot), (name, events)
+        assert state == want_state, (name, state)
+        if reason:
+            assert reason in rlog, (name, rlog)
+            assert "UCI -q set firewall.@defaults[0].flow_offloading_hw=0" in events, (name, events)
+            assert events.index("SYNC") < events.index("REBOOT -f"), (name, events)
+        if name == "call-ends":
+            tail = events[events.index("SYNC") + 1:]
+            assert tail == ["SLEEP", "SLEEP", "REBOOT -f"], (name, tail)
+        if name == "call-stuck":
+            tail = events[events.index("SYNC") + 1:]
+            assert tail == ["SLEEP"] * 4 + ["REBOOT -f"], (name, tail)
+        print("watchdog", name, "pass")
+
+
+def preinit_cases(temp):
+    etc = temp / "etc"
+    for name, mode, persistent, latch, want_arg, want_state, want_latch, want_log in [
+        ("on", "on", True, False, "1", "on", True, False),
+        ("on-after-unclean", "on", True, True, "0", "off", False, True),
+        ("on-ram-overlay", "on", False, False, "0", "on", False, False),
+        ("off", "off", True, False, "0", "off", False, False),
+        ("off-with-latch", "off", True, True, "0", "off", True, False),
+        ("invalid", "maybe", True, False, "0", "maybe", False, False),
+    ]:
+        etc.mkdir(exist_ok=True)
+        for f in etc.iterdir():
+            f.unlink()
+        (etc / "econet-ppe").write_text(mode + "\n")
+        if latch:
+            (etc / "econet-ppe.running").write_text("")
+        (temp / "mounts").write_text(
+            "/dev/ubi0_1 /overlay ubifs rw,noatime 0 0\n" if persistent else "tmpfs /overlay tmpfs rw 0 0\n")
+        log = temp / "markers"
+        log.write_text("")
+        src = preinit_src.replace("/etc/", f"{etc}/").replace("/proc/mounts", str(temp / "mounts"))
+        src = src.replace("/dev/kmsg", str(temp / "kmsg"))
+        script = f'boot_hook_add() {{ "$2"; }}\n{src}\n'
+        env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MARK=str(log))
+        subprocess.run(["sh", "-c", script], env=env, check=True, timeout=5)
+        assert log.read_text().splitlines()[-1] == f"INSMOD econet-eth en75_ppe={want_arg}", name
+        assert (etc / "econet-ppe").read_text().strip() == want_state, name
+        assert (etc / "econet-ppe.running").exists() == want_latch, name
+        assert (etc / "econet-ppe-recovery.log").exists() == want_log, name
+        print("preinit", name, "pass")
+
 
 with tempfile.TemporaryDirectory() as directory:
     temp = Path(directory)
-    (temp / "etc").mkdir()
-    (temp / "bin").mkdir()
-    (temp / "upper").mkdir()
-    (temp / "upper/etc").symlink_to(temp / "etc")
-    test_source = source.replace("/overlay/upper/etc", str(temp / "upper/etc"))
-    test_source = test_source.replace(" /etc/econet-ppe", f" {temp}/etc/econet-ppe")
-    test_source = test_source.replace("=/etc/econet-ppe", f"={temp}/etc/econet-ppe")
-    test_source = test_source.replace("/proc/mounts", str(temp / "mounts"))
-    watchdog = temp / "watchdog"
-    watchdog.write_text(test_source)
-    stubs = {
-        "ping": 'test "$MODE" = ping',
-        "sleep": 'echo SLEEP >> "$LOG"',
-        "ip": '''case "$*" in *route*) echo "default via 192.168.1.1 dev br-lan";; *neigh*) [ "$MODE" != neighbour ] || echo "192.168.1.1 dev br-lan REACHABLE";; esac''',
-        "pidof": 'test "$MODE" = call',
-        "asterisk": '''if [ ! -e "$LOG.call" ]; then touch "$LOG.call"; echo "1 active calls"; else echo "0 active calls"; fi''',
-        "sync": 'echo SYNC >> "$LOG"',
-        "reboot": 'test "$(cat "$MODE_FILE")" = off && printf "REBOOT %s\\n" "$*" >> "$LOG"',
-        "logger": 'echo LOGGER >> "$LOG"',
-    }
-    for cmd, script in stubs.items():
-        exe = temp / "bin" / cmd
-        exe.write_text("#!/bin/sh\n" + script + "\n")
-        exe.chmod(0o755)
-    for mode, persistent, should_reboot in [
-        ("ping", True, False), ("neighbour", True, False),
-        ("unreachable", True, True), ("unreachable", False, False),
-        ("call", True, True),
-    ]:
-        log = temp / "markers"
-        log.write_text("")
-        (temp / "mounts").write_text("ubi0:rootfs_data /overlay ubifs rw,noatime 0 0\n" if persistent else "")
-        modefile = temp / "etc/econet-ppe"
-        modefile.write_text("on\n")
-        env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MODE=mode,
-                   LOG=str(log), MODE_FILE=str(modefile))
-        command = subprocess.run(["sh", str(watchdog)], env=env, timeout=5)
-        assert (command.returncode == 1) == (not persistent), mode
-        events = log.read_text().splitlines()
-        assert ("REBOOT -f" in events) == should_reboot, (mode, events)
-        assert modefile.read_text() == ("off\n" if should_reboot else "on\n"), mode
-        if should_reboot:
-            assert events.index("SYNC") < events.index("REBOOT -f"), mode
-            assert (temp / "etc/econet-ppe-recovery.log").is_file(), mode
-            if mode == "call":
-                assert events[events.index("SYNC") + 1:] == ["LOGGER", "SLEEP", "REBOOT -f"], events
-        print(mode, "persistent=" + str(persistent), "pass")
-    for mode in ("on", "off", "invalid"):
-        modefile.write_text(mode + "\n")
-        function = boot.read_text().replace("/etc/econet-ppe", str(modefile))
-        result = subprocess.check_output(["sh", "-c", "boot_hook_add() { :; }; insmod() { echo \"$*\"; };\n" + function + "\nppe_load_ethernet"], text=True)
-        assert result.strip() == f"econet-eth en75_ppe={int(mode == 'on')}", result
-        print(f"boot switch {mode}: pass")
-
-    service = (root / "etc/init.d/g2425g-ppe-watchdog").read_text()
-    service = service.replace("/etc/econet-ppe", str(modefile))
-    parameter = temp / "en75_ppe"
-    service = service.replace("/sys/module/econet_eth/parameters/en75_ppe", str(parameter))
-    procd = """
-procd_open_instance() { echo started; }
-procd_set_param() { :; }
-procd_close_instance() { :; }
-"""
-    for mode, value, expected_output in (("on", "", "started"), ("off", "N", ""), ("off", "Y", "started")):
-        modefile.write_text(mode + "\n")
-        if value:
-            parameter.write_text(value + "\n")
-        else:
-            parameter.unlink(missing_ok=True)
-        command = ["sh", "-c", procd + service + "\nstart_service"]
-        output = subprocess.check_output(command, text=True).strip()
-        assert output == expected_output, (mode, value, output)
-        print(f"service with switch {mode}, module {value or 'absent'}: pass")
+    stubs(temp)
+    watchdog_cases(temp)
+    preinit_cases(temp)
