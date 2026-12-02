@@ -36,6 +36,37 @@ cleanup, and the guard had exited before its directory was removed. The
 default changes existing configurations whose LAN bridge snooping setting is
 unset. [Wired method and Wi-Fi test](hw-accel.md#122-live-test-temporary-2026-12-01-runtime-sysfs-only-uci-untouched-auto-revert-armed-at-600-s)
 
+### WireGuard and TLS baselines at 180/64
+
+The three TCP runs used `tools/bench/vpn/run-all.sh -T -b wg -p 'wg wg2' -c ''`
+with the running image defaults. The iperf3 binary and library were staged
+in RAM. The RX and TX peer crypto parameters both read `N`. CPU cost
+is the sum across four VPEs normalized to 100 Mbit/s. The figures are
+means ± sample standard deviation.
+
+| TCP run | Round 3 Mbit/s | Round 3 CPU% per 100 Mbit/s |
+|---|---:|---:|
+| Box-only, 1 stream | 104.2 ± 3.5 | 320 ± 9 |
+| Box-only, 4 streams | 96.2 ± 3.9 | 352 ± 9 |
+| PC → box, 1 stream | 90.1 ± 0.2 | 310 ± 4 |
+| PC → box, 4 streams | 90.0 ± 0.1 | 331 ± 12 |
+| Box → PC, 1 stream | 89.5 ± 0.4 | 227 ± 6 |
+| Box → PC, 4 streams | 88.7 ± 1.6 | 249 ± 15 |
+| PC → box, 2 peers | 90.0 ± 0.2 | 370 ± 4 |
+| Box → PC, 2 peers | 90.1 ± 0.1 | 249 ± 6 |
+
+Twelve fresh connections per suite fetched the LuCI login. All returned
+the expected HTTP 403 with an 8,096-byte login page.
+
+| TLS suite | Round 3 handshake, ms | Round 3 total, ms |
+|---|---:|---:|
+| TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256 | 47.17 ± 0.69 | 133.74 ± 0.77 |
+| TLS 1.3 TLS_AES_128_GCM_SHA256 | 51.06 ± 1.12 | 138.09 ± 1.71 |
+
+The image selects the userspace mbedTLS ustream provider. Its TLS ciphers
+and WireGuard's ChaCha20-Poly1305 do not select EIP-93. The kernel config
+also excludes dm-crypt and the AF_ALG interfaces.
+
 ## PPE trial and automatic recovery
 
 The trial image shadows both automatic econet-eth entries and loads the
@@ -79,17 +110,41 @@ parameter and the recovery log records the decision. This test needs the
 wired client's firewall to allow the incoming UDP on its ephemeral
 listener port.
 
+In isolated Linux namespaces the same NAT tuple and default forward rule
+returned 8/8 UDP replies through a software flowtable. The hardware flag
+and conntrack `[HW_OFFLOAD]` still require the actual router.
+
 ## Further performance work
 
 | Item | Evidence and disposition |
 |---|---|
 | UCI compiler flags | Enable `-O2` with the existing MIPS32 choice. Round 3's six alternating pairs measured 653.77 ± 2.54 to 647.88 ± 3.83 CPU ms per 100 scratch `uci show` calls, paired difference −5.88 ± 4.61 ms and +2,080 Squashfs bytes. Remove `uci` from `CONFIG_PKG_O2` to revert on rebuild. The ubus, RRD and Asterisk comparisons did not establish an improvement. [Prior measurements](perf-round3.md#1-per-package--o2) |
 | Devices view nlbw work | Keep interface counters for device throughput and skip the per-client bandwidth query in both the initial snapshot and refresh. Five browser pairs had 20 → 19 cold RPC calls with 28 HTTP requests in both arms. The 32-second steady sample had 61 → 60 RPC calls and 980 → 960 server CPU ms. The four pairs after the initial warm-up had server CPU savings of 30–40 ms per load. Readiness shifted by −7 to +44 ms in those four pairs. Revert the Devices commit to restore the bandwidth request. |
-| RX copybreak and recycling | Existing econet_eth uses DMA-mapped page-pool fragments, `napi_build_skb` and `skb_mark_for_recycle`. Copybreak would add a payload copy to that path. It needs a small-packet comparison with allocation, recycling and IRQ counters, followed by an image-only trial if it improves. |
+| RX copybreak and recycling | Existing econet_eth uses DMA-mapped 2,048-byte page-pool fragments, `napi_build_skb` and `skb_mark_for_recycle`. The pool's device sync range is a full page. On MIPS the CPU sync helper does a post-DMA cache flush only when the CPU requires one, so shortening that helper's length alone does not establish a saving. Compare retaining and rearming short-packet buffers against the current path using small-packet CPU, sync and recycling counts in an image trial. |
 | TSO and SG | Current TX maps a linear skb and has measured checksum offload. EN7528 plain TCP TSO needs the descriptor and MSS setup plus scatter-gather lifetime handling and DSA tests. TSO cannot segment WireGuard ciphertext into authenticated datagrams. The 100 Mbit/s box-terminated control already reached 94 Mbit/s. [Hardware and control](chip-docs.md#54-ethernet-fe-ppe-qdma-beyond-hw-accelmd) |
 | IRQ affinity and RPS | Keep softirq Ethernet NAPI and RPS mask `c`. Prior steering measurements found a lockup with the threaded Ethernet NAPI path and the current policy keeps RX stack work off the IRQ core's two VPEs. The reboot-safe IGMP change and the PPE test use that existing policy. [Steering and lockup](hw-accel.md#5-offload-toggles-and-steering) |
 | Conntrack and flowtable | A read-only baseline sample had 38 entries, 29,696 buckets and a 29,696-entry cap. Autosizing has room for this workload. Flowtable changes need forwarded traffic under sustained concurrency to justify higher occupancy or shorter timeouts. |
 | Other defaults | PPE counters and lookup-only RX hash already default on when the PPE provides metadata. The kernel speed-test engine uses the automatic path with userspace fallback. The optional performance-counter debug image, trace knobs and unsafe checksum trust mode stay out of the production path. No new persistent sysctl setting is justified. |
+
+### Cortex pages that were unavailable in round 3
+
+Four read-only Chromium pairs used the same live round 3 backend and alternated
+the older assets and the shipped round 3 assets. The figures are means. Server
+CPU includes uhttpd, rpcd and ubusd through the 2.3-second post-readiness
+window. The separate Devices bandwidth experiment above changes the round 4
+image.
+
+| Page | Readiness, ms | HTTP requests | RPC calls | Response bytes | Server CPU, ms |
+|---|---:|---:|---:|---:|---:|
+| Clients | 1,356 → 1,449 | 38 → 37.5 | 20 → 20 | 622,643 → 623,166 | 1,073 → 1,075 |
+| Devices | 1,406 → 1,415 | 28 → 28 | 20 → 20 | 612,480 → 612,998 | 1,078 → 1,073 |
+| Settings overview | 1,411 → 1,330 | 32 → 31.8 | 28 → 15 | 643,110 → 618,770 | 1,125 → 1,040 |
+
+One Clients and one Settings readiness sample differed from their
+respective pair by more than 350 ms. The Settings RPC count was identical
+within each arm and confirms the narrower Settings request path in the
+shipped code. Clients and Devices used the same number of cold calls with
+the two asset versions.
 
 ## Build and verification
 
@@ -112,3 +167,7 @@ confirmed the WireGuard parameter, EIP-93 module and autoload entry,
 IGMP and software-flow defaults, and the measured Cortex code. Only the
 PPE image contains the deferred driver load, UCI hardware selection,
 and enabled recovery service.
+
+The MIPS UCI binary from the normal image passed scratch fixtures for
+unset, explicit Off and explicit On snooping. The PPE UCI script set
+both flow flags only for a loaded PPE. The Cortex VLAN fixtures passed.
