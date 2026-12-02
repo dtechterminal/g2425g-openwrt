@@ -1,16 +1,7 @@
 #!/bin/sh
 # G-2425G: fw4 software flow offloading on by default.
 #
-# STAGED, NOT IN THE IMAGE. This file is outside configs/files on purpose.
-# Move it to configs/files/etc/uci-defaults/ only after the go/no-go in
-# notes/research/hw-accel.md §14.4 passes on the box:
-#   1. tools/test/flow-offload/ucitest.sh passes (scratch uci dirs);
-#   2. tools/test/flow-offload/fw4-check.sh passes: the ruleset fw4 would
-#      generate with flow_offloading=1 (every zone device, the Wi-Fi
-#      ".sta*" prefix hooks on Linux >= 6.17) is accepted by `nft -c`.
-#      If nft refused it at boot, fw4 would load nothing: no input
-#      filtering and no masquerade.
-#   3. the owner agrees to the upgrade behaviour below.
+# Qualification and first-boot checks are in notes/research/hw-accel.md §14.4.
 #
 # When it runs: uci-defaults run on the first boot of an image, and again on
 # the first boot after every sysupgrade, including one that keeps settings.

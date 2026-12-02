@@ -22,7 +22,14 @@ t() {	# NAME FIREWALL-OPTS SYSTEM-OPTS EXPECT-FO EXPECT-HW EXPECT-MARKER
 	fo=$($T/bin/uci -q get firewall.@defaults[0].flow_offloading)
 	hw=$($T/bin/uci -q get firewall.@defaults[0].flow_offloading_hw)
 	mk=$($T/bin/uci -q get system.@system[0].g2425g_flow_offload)
-	pend=$(ls $T/d | wc -l)
+	# uci commit can leave a zero-length delta file behind. Check changes,
+	# and read the committed files with an empty savedir as a second check.
+	pend=$($T/bin/uci -q changes | wc -l)
+	mkdir -p "$T/empty"
+	cfo=$(/sbin/uci -c "$T/c" -t "$T/empty" -q get 'firewall.@defaults[0].flow_offloading')
+	chw=$(/sbin/uci -c "$T/c" -t "$T/empty" -q get 'firewall.@defaults[0].flow_offloading_hw')
+	cmk=$(/sbin/uci -c "$T/c" -t "$T/empty" -q get 'system.@system[0].g2425g_flow_offload')
+	[ "$fo:$hw:$mk" = "$cfo:$chw:$cmk" ] || pend=commit-mismatch
 	if [ "$rc" = 0 ] && [ "$fo" = "$4" ] && [ "$hw" = "$5" ] && [ "$mk" = "$6" ] && [ "$pend" = 0 ]; then r=PASS; else r=FAIL; fail=1; fi
 	echo "$r $1: rc=$rc fo='$fo' hw='$hw' marker='$mk' uncommitted=$pend (want fo='$4' hw='$5' marker='$6')"
 }
