@@ -15,7 +15,7 @@ and network defaults.
 | QDMA traffic-control offload | Inapplicable to shipped SQM. Cake egress is a software root qdisc and ingress is cake on an IFB. The EcoNet driver handles ETS and HTB setup. | The existing hardware comparison at a 20 Mbit/s cap gave 7.8% average CPU and 2.3/2.5 ms median/p90 RTT for HW HTB with fq_codel, versus 7.4% and 0.5/0.8 ms with cake. No equal-latency CPU saving. For an existing manually configured hardware profile, remove its root qdisc before `ethtool -K eth0 hw-tc-offload off`. [QoS measurements](hw-accel.md#153-results-v-lan1-at-100-mbits-box-terminated-iperf3-box-tx--r) |
 | PPE hardware NAT | Off in the normal image. On in the separate test image while `/etc/econet-ppe` contains `on`. | Test image only. Write `off` to `/etc/econet-ppe`, then reboot to use the ordinary Ethernet path. Cortex can select Software immediately for the firewall. The prior live module swaps lost LAN access. Earlier wired UDP hardware measurements were 85,000 pps delivered at about 1% CPU versus 62,000 pps at 38% aggregate CPU on the CPU path. [PPE measurements and failure history](hw-accel.md#8-ppe-hw-nat-port-econet-eth-patch-102) |
 | IGMP/MLD snooping | On for an unset LAN bridge, with the built-in querier and IGMPv3/MLDv2 queries unless those fields are already configured. Explicitly configured snooping is preserved on upgrade. | Set Multicast Snooping to Off in Cortex Settings › Networks › LAN › Advanced. Cortex writes an explicit zero. Round 3's patched kernel passed the guarded wired gate below. Both radios were disabled, so the Wi-Fi IPv6 ND and mDNS gate remains untested. |
-| EIP-93 crypto | Included as a kernel module and autoloaded at priority 09. The EN7528 kernel runs the basic crypto self-tests at algorithm registration. | When the driver is idle, `rmmod crypto_hw_eip93` returns selection to available software providers. Remove the package's EIP-93 entry in `/etc/modules.d` to skip its autoload on a subsequent boot. Earlier full self-tests passed for all 36 tested registrations. At 1,424 B, IPsec authenc SHA1/AES-CBC encryption was 44.8 MB/s with the engine, 7.5 MB/s in software. [EIP-93 results](hw-accel.md#7-eip-93-crypto-engine) |
+| EIP-93 crypto | Included with its CBC dependency and autoloaded at priority 09. The EN7528 kernel runs basic crypto self-tests at registration. IPsec authenc keeps the hardware default while standalone AES-CBC selects software due to the measured short-request cost. | When the driver is idle, `rmmod crypto_hw_eip93` returns selection to available software providers. Remove the package's EIP-93 entry in `/etc/modules.d` to skip its autoload on a subsequent boot. Earlier full self-tests passed for all 36 tested registrations. At 1,424 B, IPsec authenc SHA1/AES-CBC encryption was 44.8 MB/s with the engine, 7.5 MB/s in software. [EIP-93 results](hw-accel.md#7-eip-93-crypto-engine) |
 | Software flow offload, QDMA RX moderation, packet steering | Keep the existing defaults. The firewall's first-upgrade default selects software offload for an unset choice. QDMA moderation is 180/64 and RPS is on the second core. | Choose Off in Cortex for flow offload, use `ethtool -C eth0 rx-usecs 100 rx-frames 64` for the legacy moderation during the current boot, or disable packet steering in the network globals and reload packet steering. The board hook sets 180/64 for all steering modes. [Round 3 flow and moderation results](perf-round3.md#5-staged-defaults) |
 
 ### Guarded wired snooping test
@@ -36,36 +36,99 @@ cleanup, and the guard had exited before its directory was removed. The
 default changes existing configurations whose LAN bridge snooping setting is
 unset. [Wired method and Wi-Fi test](hw-accel.md#122-live-test-temporary-2026-12-01-runtime-sysfs-only-uci-untouched-auto-revert-armed-at-600-s)
 
-### WireGuard and TLS baselines at 180/64
+### Live qualification at 180/64
 
-The three TCP runs used `tools/bench/vpn/run-all.sh -T -b wg -p 'wg wg2' -c ''`
-with the running image defaults. The iperf3 binary and library were staged
-in RAM. The RX and TX peer crypto parameters both read `N`. CPU cost
-is the sum across four VPEs normalized to 100 Mbit/s. The figures are
+The coordinator flashed the initial normal image, r38665+37. The post-boot checks
+found no kernel warning, PPE off, the phone service up and 0 active calls,
+and 101,352 KiB available memory. The bridge reported snooping and querier
+on with IGMPv3 and MLDv2. fw4 had a software flowtable on lan1–lan4.
+Conntrack had 54 entries against 29,696 buckets and the same entry limit.
+Two freshly created WireGuard interfaces each reported `threaded=1`
+and had a peer NAPI thread. The image module read `Y` for peer RX crypto
+and `N` for peer TX crypto.
+
+Each image ran three TCP matrices with
+`tools/bench/vpn/run-all.sh -T -b wg -p 'wg wg2' -c ''` and its own
+defaults. The iperf3 binary and library were staged in RAM. CPU cost is
+the sum across four VPEs normalized to 100 Mbit/s. The figures are
 means ± sample standard deviation.
 
-| TCP run | Round 3 Mbit/s | Round 3 CPU% per 100 Mbit/s |
+| TCP run | Goodput, round 3 → 4, Mbit/s | CPU% per 100 Mbit/s, round 3 → 4 |
 |---|---:|---:|
-| Box-only, 1 stream | 104.2 ± 3.5 | 320 ± 9 |
-| Box-only, 4 streams | 96.2 ± 3.9 | 352 ± 9 |
-| PC → box, 1 stream | 90.1 ± 0.2 | 310 ± 4 |
-| PC → box, 4 streams | 90.0 ± 0.1 | 331 ± 12 |
-| Box → PC, 1 stream | 89.5 ± 0.4 | 227 ± 6 |
-| Box → PC, 4 streams | 88.7 ± 1.6 | 249 ± 15 |
-| PC → box, 2 peers | 90.0 ± 0.2 | 370 ± 4 |
-| Box → PC, 2 peers | 90.1 ± 0.1 | 249 ± 6 |
+| Box-only, 1 stream | 104.2 ± 3.5 → 123.0 ± 3.0 | 320 ± 9 → 235 ± 6 |
+| Box-only, 4 streams | 96.2 ± 3.9 → 120.3 ± 0.3 | 352 ± 9 → 251 ± 6 |
+| PC → box, 1 stream | 90.1 ± 0.2 → 89.2 ± 1.3 | 310 ± 4 → 225 ± 38 |
+| PC → box, 4 streams | 90.0 ± 0.1 → 90.0 ± 0.3 | 331 ± 12 → 242 ± 33 |
+| Box → PC, 1 stream | 89.5 ± 0.4 → 90.0 ± 0.1 | 227 ± 6 → 198 ± 3 |
+| Box → PC, 4 streams | 88.7 ± 1.6 → 90.1 ± 0.1 | 249 ± 15 → 224 ± 7 |
+| PC → box, 2 peers | 90.0 ± 0.2 → 90.1 ± 0.0 | 370 ± 4 → 320 ± 37 |
+| Box → PC, 2 peers | 90.1 ± 0.1 → 90.1 ± 0.0 | 249 ± 6 → 232 ± 10 |
+
+Peer RX stays on. Box-only P1 goodput rose 18% and P4 rose 25%.
+The single-stream Ethernet RX arm used 27% less CPU per delivered byte,
+with one placement yielding 87.7 Mbit/s while the other two gave
+89.9 and 90.1 Mbit/s. All two-peer RX runs sustained 90.1 Mbit/s.
 
 Twelve fresh connections per suite fetched the LuCI login. All returned
 the expected HTTP 403 with an 8,096-byte login page.
 
-| TLS suite | Round 3 handshake, ms | Round 3 total, ms |
+| TLS suite | Handshake, round 3 → 4, ms | Total, round 3 → 4, ms |
 |---|---:|---:|
-| TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256 | 47.17 ± 0.69 | 133.74 ± 0.77 |
-| TLS 1.3 TLS_AES_128_GCM_SHA256 | 51.06 ± 1.12 | 138.09 ± 1.71 |
+| TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256 | 47.17 ± 0.69 → 46.92 ± 0.57 | 133.74 ± 0.77 → 134.63 ± 5.41 |
+| TLS 1.3 TLS_AES_128_GCM_SHA256 | 51.06 ± 1.12 → 50.25 ± 0.89 | 138.09 ± 1.71 → 137.13 ± 2.14 |
 
-The image selects the userspace mbedTLS ustream provider. Its TLS ciphers
-and WireGuard's ChaCha20-Poly1305 do not select EIP-93. The kernel config
-also excludes dm-crypt and the AF_ALG interfaces.
+LuCI uses the userspace mbedTLS ustream provider. The observed TLS timing
+changes are each below 1 ms. WireGuard's ChaCha20-Poly1305 uses the kernel
+crypto library. The kernel config excludes kTLS, dm-crypt, fscrypt, UBIFS
+authentication, MACsec, XFRM userspace support and AF_ALG. The Wi-Fi
+software CCMP/GCMP path asks for synchronous transforms. On the flashed
+image the radio interfaces were down.
+
+The userspace OpenSSL EVP harness fetched the same AES-GCM and
+ChaCha20-Poly1305 ciphers on the live image. CPU time per record stayed
+within the run-to-run spread of the earlier optimized OpenSSL build.
+
+| EVP record | Previous optimized build, µs | Round 4 boot with EIP-93, µs |
+|---|---:|---:|
+| AES-128-GCM, 1 KiB | 156.39 ± 4.00 | 158.05 ± 2.24 |
+| AES-128-GCM, 16 KiB | 2,235.11 ± 54.89 | 2,216.94 ± 27.27 |
+| ChaCha20-Poly1305, 1 KiB | 62.67 ± 1.68 | 62.83 ± 2.91 |
+| ChaCha20-Poly1305, 16 KiB | 711.12 ± 18.32 | 710.64 ± 18.84 |
+
+The boot reported 32/32 EIP-93 registrations as `selftest: passed`.
+The idle reference counts for hardware CBC, SHA-256 and HMAC-SHA256 were
+each one, the registration reference. An explicit kernel CBC allocation
+probe then exposed a missing dependency. Both the generic and EIP-93 CBC
+transform allocations returned `-ENOENT` with the initial image. EIP-93
+needs the generic CBC template when it opens its short-request fallback.
+Patch 0038 makes the CBC module a package dependency so it enters both
+images and its autoload file sorts before EIP-93.
+
+The packaged CBC module was added temporarily in RAM to the live round 4
+boot. Both transforms allocated and completed two one-second sweeps per
+direction with one request in flight. Values are means in MB/s.
+
+| Block size, bytes | Encrypt software | Encrypt EIP-93 provider | Decrypt software | Decrypt EIP-93 provider |
+|---:|---:|---:|---:|---:|
+| 16 | 8.35 | 7.79 | 7.50 | 7.02 |
+| 64 | 11.44 | 11.25 | 11.10 | 10.85 |
+| 256 | 12.78 | 12.60 | 12.54 | 12.43 |
+| 512 | 12.95 | 12.94 | 12.83 | 12.96 |
+| 1,024 | 13.15 | 18.70 | 13.07 | 17.80 |
+| 1,424 | 13.07 | 17.32 | 13.02 | 16.89 |
+| 4,096 | 13.25 | 39.12 | 13.19 | 40.07 |
+| 8,192 | 13.16 | 50.76 | 13.25 | 51.22 |
+
+The EIP-93 cipher sends AES-128 requests through 512 B to its software
+fallback. Its extra dispatch cost was about 7% at 16 B, while the
+hardware improved throughput at the larger sizes. Patch 0039 marks
+only standalone EIP-93 AES-CBC as internal on EN7528. Generic
+`cbc(aes)` allocations can then instantiate the software template from
+the first call. The hardware implementation remains available to
+internal tests and authenc keeps priority 1500. The temporary CBC and
+tcrypt modules, VPN namespaces and scratch files were gone at the final
+check. The out-of-tree tcrypt probe left the kernel's diagnostic taint
+bit set until reboot.
 
 ## PPE trial and automatic recovery
 
@@ -79,7 +142,8 @@ both fw4 flow-offload flags when the PPE module parameter reads `Y`. fw4
 probes the device list and falls back to a software flowtable if hardware
 registration is unavailable.
 
-The procd service starts after netifd. It gives br-lan roughly three
+The procd service starts after netifd when PPE was requested or is active.
+This also covers a failed module insertion. It gives br-lan roughly three
 minutes to ping the LAN route's gateway, the usual .1 fallback, or learn
 a reachable IPv4 neighbour. After a timeout it writes `off` atomically,
 checks the persistent UBIFS overlay copy, writes
@@ -93,7 +157,8 @@ modifies boot flags directly.
 The offline fixture passed ICMP success, reachable-neighbour success,
 persistent timeout, RAM-overlay timeout, and active-call deferral. It
 also confirmed the preinit module argument for on, off and invalid
-settings. Run it on a build host with
+settings and that the service starts when PPE was requested but the
+module is absent. Run it on a build host with
 `python3 tools/test/perf-round4/ppe-watchdog-offline.py`.
 The watchdog's real LAN-loss and reboot path has not been exercised.
 
@@ -121,7 +186,7 @@ and conntrack `[HW_OFFLOAD]` still require the actual router.
 | UCI compiler flags | Enable `-O2` with the existing MIPS32 choice. Round 3's six alternating pairs measured 653.77 ± 2.54 to 647.88 ± 3.83 CPU ms per 100 scratch `uci show` calls, paired difference −5.88 ± 4.61 ms and +2,080 Squashfs bytes. Remove `uci` from `CONFIG_PKG_O2` to revert on rebuild. The ubus, RRD and Asterisk comparisons did not establish an improvement. [Prior measurements](perf-round3.md#1-per-package--o2) |
 | Devices view nlbw work | Keep interface counters for device throughput and skip the per-client bandwidth query in both the initial snapshot and refresh. Five browser pairs had 20 → 19 cold RPC calls with 28 HTTP requests in both arms. The 32-second steady sample had 61 → 60 RPC calls and 980 → 960 server CPU ms. The four pairs after the initial warm-up had server CPU savings of 30–40 ms per load. Readiness shifted by −7 to +44 ms in those four pairs. Revert the Devices commit to restore the bandwidth request. |
 | RX copybreak and recycling | Existing econet_eth uses DMA-mapped 2,048-byte page-pool fragments, `napi_build_skb` and `skb_mark_for_recycle`. The pool's device sync range is a full page. On MIPS the CPU sync helper does a post-DMA cache flush only when the CPU requires one, so shortening that helper's length alone does not establish a saving. Compare retaining and rearming short-packet buffers against the current path using small-packet CPU, sync and recycling counts in an image trial. |
-| TSO and SG | Current TX maps a linear skb and has measured checksum offload. EN7528 plain TCP TSO needs the descriptor and MSS setup plus scatter-gather lifetime handling and DSA tests. TSO cannot segment WireGuard ciphertext into authenticated datagrams. The 100 Mbit/s box-terminated control already reached 94 Mbit/s. [Hardware and control](chip-docs.md#54-ethernet-fe-ppe-qdma-beyond-hw-accelmd) |
+| TSO and SG | Current TX maps one linear skb. The vendor EN7528 path puts MSS in the TCP checksum field, sets QDMA word 1 bit 28, chains payload descriptors and reserves room for the next scatter-gather packet. A port needs to preserve the current BQL and queue wake behavior and verify DSA tagging, IPv4 and IPv6 TCP in an image. The 100 Mbit/s box-terminated control already reached 94 Mbit/s, so measure CPU per byte as well as goodput. [Vendor QDMA path](https://github.com/Sirherobrine23/airoha_kernel/blob/83fc64e197ba81758c38054245335d4d81ea7816/drivers/net/ethernet/airoha/airoha_eth.c#L4164-L4177) |
 | IRQ affinity and RPS | Keep softirq Ethernet NAPI and RPS mask `c`. Prior steering measurements found a lockup with the threaded Ethernet NAPI path and the current policy keeps RX stack work off the IRQ core's two VPEs. The reboot-safe IGMP change and the PPE test use that existing policy. [Steering and lockup](hw-accel.md#5-offload-toggles-and-steering) |
 | Conntrack and flowtable | A read-only baseline sample had 38 entries, 29,696 buckets and a 29,696-entry cap. Autosizing has room for this workload. Flowtable changes need forwarded traffic under sustained concurrency to justify higher occupancy or shorter timeouts. |
 | Other defaults | PPE counters and lookup-only RX hash already default on when the PPE provides metadata. The kernel speed-test engine uses the automatic path with userspace fallback. The optional performance-counter debug image, trace knobs and unsafe checksum trust mode stay out of the production path. No new persistent sysctl setting is justified. |
@@ -158,16 +223,26 @@ run the separate PPE check with the trial image.
 
 | Image | Sysupgrade bytes | Squashfs bytes | Sysupgrade SHA-256 |
 |---|---:|---:|---|
-| [Normal round 4](../../images/perf-round4/) | 16,107,787 | 12,320,768 | `7abdcb7e9841c5fe03b6c24d1bb2910f5c6571fbf292b49fbb06fc86d9aef2aa` |
-| [PPE trial](../../images/perf-round4-ppe/) | 16,107,787 | 12,321,792 | `3b265aa210eec475ba6a2ccb32f49f1b69e1658e812d80ddb4260abace3744db` |
+| [Normal round 4](../../images/perf-round4/) | 16,107,787 | 12,321,792 | `e6c7d55fd30c27f2a2939f270980e5d22009f2d2cf5219d0396c12f2f1591e6b` |
+| [PPE trial](../../images/perf-round4-ppe/) | 16,107,787 | 12,322,816 | `07c1c110cf49c239066425acc34383ae830da51714fe12137d992142e60ba6d8` |
 
-The two images use the same 3,775,510-byte kernel from OpenWrt
-`e0434ecef9`. Both archive checksums passed and rootfs extraction
-confirmed the WireGuard parameter, EIP-93 module and autoload entry,
-IGMP and software-flow defaults, and the measured Cortex code. Only the
-PPE image contains the deferred driver load, UCI hardware selection,
-and enabled recovery service.
+The two images use the same 3,775,275-byte kernel from the build at
+OpenWrt `05417728e9`. Both archive checksums passed. Rootfs extraction
+confirmed the WireGuard parameter, the EIP-93 module, the CBC module and
+their autoload entries, the IGMP and software-flow defaults, and the
+measured Cortex code. Only the PPE image contains the deferred driver
+load, UCI hardware selection, and enabled recovery service. The install
+manifest has exactly one addition from the earlier round 4 build,
+`kmod-crypto-cbc`. Comparing the 32 algorithm templates in the packaged
+EIP-93 driver found only the intended internal flag change. All authenc
+template bytes matched.
 
 The MIPS UCI binary from the normal image passed scratch fixtures for
 unset, explicit Off and explicit On snooping. The PPE UCI script set
 both flow flags only for a loaded PPE. The Cortex VLAN fixtures passed.
+
+The normal image with the two CBC fixes still needs an authorized boot
+check. On that boot, verify that CBC is loaded from the image, the
+EIP-93 standalone CBC entry is internal, and an ordinary `cbc(aes)`
+allocation selects the software provider. The coordinator's separate,
+owner-approved PPE flash remains the hardware NAT gate.
