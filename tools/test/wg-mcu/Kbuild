@@ -1,0 +1,2 @@
+obj-m := wg_mcu_check.o
+wg_mcu_check-y := kernel_check.o
