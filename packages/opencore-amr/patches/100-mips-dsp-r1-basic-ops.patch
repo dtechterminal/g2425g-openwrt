@@ -1,0 +1,135 @@
+Use MIPS DSP ASE revision 1 for AMR-NB fixed-point operations.
+
+Preserve the codec overflow flag without relying on the sticky DSPControl state.
+
+--- a/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/include/basic_op_c_equivalent.h
++++ b/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/include/basic_op_c_equivalent.h
+@@ -109,6 +109,9 @@
+      Returns:
+         L_sum = 32-bit sum of L_var1 and L_var2 (Word32)
+     */
++#if defined(__mips_dsp) && __mips_dsp_rev == 1
++#include "basic_op_mips_dsp.h"
++#else
+     static inline Word32 L_add(register Word32 L_var1, register Word32 L_var2, Flag *pOverflow)
+     {
+         Word32 L_sum;
+@@ -126,6 +129,7 @@
+ 
+         return (L_sum);
+     }
++#endif
+ 
+     /*
+     ------------------------------------------------------------------------------
+@@ -148,6 +152,7 @@
+      Returns:
+         L_diff = 32-bit difference of L_var1 and L_var2 (Word32)
+     */
++#if !defined(__mips_dsp) || __mips_dsp_rev != 1
+     static inline Word32 L_sub(register Word32 L_var1, register Word32 L_var2,
+                                register Flag *pOverflow)
+     {
+@@ -166,6 +171,7 @@
+ 
+         return (L_diff);
+     }
++#endif
+ 
+ 
+     /*
+@@ -238,6 +244,7 @@
+      Returns:
+         L_product = 32-bit product of L_var1 and L_var2 (Word32)
+     */
++#if !defined(__mips_dsp) || __mips_dsp_rev != 1
+     static inline Word32 L_mult(Word16 var1, Word16 var2, Flag *pOverflow)
+     {
+         register Word32 L_product;
+@@ -256,6 +263,7 @@
+ 
+         return (L_product);
+     }
++#endif
+ 
+ 
+     /*
+--- /dev/null
++++ b/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/include/basic_op_mips_dsp.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#ifndef BASIC_OP_MIPS_DSP_H
++#define BASIC_OP_MIPS_DSP_H
++
++/* DSP ASE revision 1. Recover each operation's overflow independently of
++ * the sticky DSPControl bits and preserve the codec's C overflow flag.
++ */
++static inline Word32 L_add(Word32 x, Word32 y, Flag *overflow)
++{
++    Word32 result = __builtin_mips_addq_s_w(x, y);
++    if ((UWord32)result != (UWord32)x + (UWord32)y)
++        *overflow = 1;
++    return result;
++}
++
++static inline Word32 L_sub(Word32 x, Word32 y, Flag *overflow)
++{
++    Word32 result = __builtin_mips_subq_s_w(x, y);
++    if ((UWord32)result != (UWord32)x - (UWord32)y)
++        *overflow = 1;
++    return result;
++}
++
++static inline Word32 L_mult(Word16 x, Word16 y, Flag *overflow)
++{
++    typedef short pair __attribute__((vector_size(4)));
++    Word32 product = __builtin_mips_muleq_s_w_phr((pair)(Word32)x, (pair)(Word32)y);
++    if (product == MAX_32)
++        *overflow = 1;
++    return product;
++}
++#endif
+--- a/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/include/basic_op.h
++++ b/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/include/basic_op.h
+@@ -306,6 +306,9 @@
+ 
+         if (var2 > 0)
+         {
++#if defined(__mips_dsp) && __mips_dsp_rev == 1
++            return __builtin_mips_shll_s_w(L_var1, var2);
++#endif
+             L_var_out = L_var1 << var2;
+             if (L_var_out >> var2 != L_var1)
+             {
+@@ -368,6 +371,9 @@
+         {
+             var2 = -var2;
+ 
++#if defined(__mips_dsp) && __mips_dsp_rev == 1
++            return __builtin_mips_shll_s_w(L_var1, var2);
++#endif
+             L_var_out = L_var1 << (var2) ;
+             if ((L_var_out >> (var2)) != L_var1)
+             {
+--- a/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/src/mult_r.cpp
++++ b/opencore/codecs_v2/audio/gsm_amr/amr_nb/common/src/mult_r.cpp
+@@ -154,6 +154,13 @@
+ 
+ OSCL_EXPORT_REF Word16 mult_r(Word16 var1, Word16 var2, Flag *pOverflow)
+ {
++#if defined(__mips_dsp) && __mips_dsp_rev == 1
++    typedef short pair __attribute__((vector_size(4)));
++    pair a = { var1, var1 }, b = { var2, var2 };
++    if (var1 == MIN_16 && var2 == MIN_16)
++        *pOverflow = 1;
++    return __builtin_mips_mulq_rs_ph(a, b)[0];
++#else
+ 
+     register Word32 L_product_arr;
+ 
+@@ -180,4 +187,5 @@
+     }
+ 
+     return ((Word16) L_product_arr);
++#endif
+ }

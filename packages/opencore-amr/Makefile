@@ -21,7 +21,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=opencore-amr
 PKG_VERSION:=0.1.6
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=@SF/opencore-amr
@@ -38,6 +38,10 @@ PKG_FIXUP:=autoreconf
 PKG_BUILD_FLAGS:=no-mips16
 
 include $(INCLUDE_DIR)/package.mk
+
+ifeq ($(CONFIG_TARGET_econet_en7528),y)
+  TARGET_CFLAGS += -mdsp
+endif
 
 define Package/libopencore-amrnb
   SECTION:=libs
