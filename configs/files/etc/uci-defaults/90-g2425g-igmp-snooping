@@ -1,16 +1,8 @@
 #!/bin/sh
 # IGMP/MLD snooping on the LAN bridge, with the router as the querier.
 #
-# STAGED, NOT IN THE IMAGE. This file is outside configs/files on purpose.
-# Snooping is only safe on this switch with openwrt patch 730
-# (target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-
-# MDB-entries.patch), and that patch has not run on hardware yet. Without it,
-# every group a LAN host joins is dropped by the switch before the CPU, so
-# Wi-Fi members and the router itself lose that group (ff02::fb mDNS, SSDP,
-# LLMNR, IPv6 solicited-node groups). See notes/research/hw-accel.md §12.
-# Move it to configs/files/etc/uci-defaults/ only after the go/no-go test in
-# hw-accel.md §12.3 passes on an image that contains patch 730, and never
-# ship it in an image without that patch.
+# The EN7528 kernel carries patch 730 to keep the CPU in offloaded MDB
+# entries. See notes/research/perf-round4.md for the wired gate results.
 #
 # When it runs: uci-defaults run on the first boot of an image, and again on
 # the first boot after every sysupgrade, including one that keeps settings.

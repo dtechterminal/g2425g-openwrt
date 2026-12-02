@@ -1,0 +1,9 @@
+# The main preinit hook runs after 80_mount_root has restored saved config.
+ppe_load_ethernet() {
+	local enabled=0
+
+	[ "$(cat /etc/econet-ppe 2>/dev/null)" = on ] && enabled=1
+	insmod econet-eth en75_ppe="$enabled"
+}
+
+boot_hook_add preinit_main ppe_load_ethernet

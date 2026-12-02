@@ -1,0 +1,8 @@
+# The PPE trial waits for the writable overlay before loading econet-eth.
+# Failsafe runs before mount_root and always uses the plain Ethernet path.
+ppe_failsafe_lan() {
+	insmod econet-eth en75_ppe=0 || return
+	preinit_ip
+}
+
+boot_hook_add failsafe ppe_failsafe_lan

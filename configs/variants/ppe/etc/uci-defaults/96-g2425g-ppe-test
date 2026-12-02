@@ -1,0 +1,10 @@
+#!/bin/sh
+# Dedicated PPE test image. Enable fw4's hardware flowtable on the first boot.
+[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] || exit 0
+section='firewall.@defaults[0]'
+uci -q get "$section" >/dev/null || exit 1
+uci -q batch <<EOF
+set $section.flow_offloading=1
+set $section.flow_offloading_hw=1
+commit firewall
+EOF

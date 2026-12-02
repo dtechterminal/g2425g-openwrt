@@ -1,0 +1,43 @@
+#!/bin/sh
+# One check per boot in the PPE test image. Only reboot after persisting off.
+
+lan_reachable() {
+	ping -I br-lan -c 1 -W 1 "$1" >/dev/null 2>&1 ||
+		ip -4 neigh show dev br-lan nud reachable | grep -q ' REACHABLE$'
+}
+
+phone_idle() {
+	! pidof asterisk >/dev/null ||
+		asterisk -rx 'core show channels' | grep -qx '0 active calls'
+}
+
+switch_ppe_off() {
+	local pending=/etc/econet-ppe.new
+
+	# mount_root can temporarily run with a RAM overlay during upgrades.
+	grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts || return 1
+	printf '%s\n' off > "$pending" && mv -f "$pending" /etc/econet-ppe || return 1
+	[ "$(cat /overlay/upper/etc/econet-ppe)" = off ] || return 1
+	printf '%s\n' 'PPE did not get a reachable LAN neighbour at boot. PPE disabled for the next boot.' \
+		> /etc/econet-ppe-recovery.log || return 1
+	sync
+}
+
+remaining=30
+while [ "$remaining" -gt 0 ]; do
+	gateway=$(ip -4 route show default dev br-lan | awk 'NR==1 && $2=="via" {print $3}')
+	lan_reachable "${gateway:-192.168.1.1}" && exit 0
+	remaining=$((remaining - 1))
+	sleep 5
+done
+
+if ! switch_ppe_off; then
+	logger -t g2425g-ppe 'LAN recovery could not persist the PPE off switch'
+	exit 1
+fi
+
+logger -t g2425g-ppe 'LAN probe timed out. PPE disabled for the next boot.'
+until phone_idle; do
+	sleep 5
+done
+reboot -f
