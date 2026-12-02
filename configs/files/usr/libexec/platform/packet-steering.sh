@@ -19,6 +19,12 @@
 
 /usr/libexec/network/packet-steering.uc "$@"
 
+# The EN7528 LAN RX measurements favor 180 us at the existing frame cap.
+# Moderation is a QDMA setting and also applies with packet steering off.
+if [ -e /sys/module/econet_eth/parameters/rx_coal_usecs ]; then
+	ethtool -C eth0 rx-usecs 180 rx-frames 64 >/dev/null 2>&1 || true
+fi
+
 [ "$1" = 0 ] && exit 0
 [ -e /sys/bus/cpu/devices/cpu3 ] || exit 0
 

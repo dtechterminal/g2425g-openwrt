@@ -193,7 +193,7 @@ CONFIG_PACKAGE_wireguard-tools=y
 # See notes/research/chip-docs.md §10.
 CONFIG_PKG_NO_MIPS16="asterisk ucode uhttpd rpcd ubus libubox json-c zlib libmd uci rrdtool1 pjproject"
 # Per-package speed optimization results are in notes/research/perf-round3.md.
-CONFIG_PKG_O2="ucode uhttpd libubox opencore-amr zlib pjproject"
+CONFIG_PKG_O2="ucode uhttpd libubox opencore-amr zlib pjproject openssl"
 CONFIG_PREINITOPT=y
 CONFIG_SQLITE3_COLUMN_METADATA=y
 CONFIG_SQLITE3_DYNAMIC_EXTENSIONS=y
