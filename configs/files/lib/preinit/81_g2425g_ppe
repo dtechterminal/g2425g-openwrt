@@ -1,0 +1,55 @@
+# G-2425G: load econet-eth, with the PPE (hardware NAT) on unless
+# /etc/econet-ppe says otherwise. Runs after 80_mount_root has restored saved
+# config; g2425g_eth_load is in 05_wait_lan.
+#
+# Off switch: echo off > /etc/econet-ppe, then reboot.
+#
+# Safety latch. /etc/econet-ppe.running is created before every boot that
+# loads the PPE and removed only by a clean shutdown (the g2425g-ppe-watchdog
+# service's stop). If it is still there, the previous PPE boot ended in a
+# hang, panic, hardware watchdog reset, forced recovery reboot or power cut,
+# so this boot turns the PPE off and uses plain Ethernet. Without a
+# persistent overlay the off switch could not be saved, so the PPE is not
+# loaded at all.
+ppe_disable() {
+	printf '%s\n' off > /etc/econet-ppe.new && mv -f /etc/econet-ppe.new /etc/econet-ppe
+	printf 'boot: PPE disabled: %s\n' "$1" >> /etc/econet-ppe-recovery.log
+	rm -f /etc/econet-ppe.running
+	sync
+}
+
+ppe_load_ethernet() {
+	local enabled=0
+
+	if [ "$(cat /etc/econet-ppe 2>/dev/null)" = on ]; then
+		if ! grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts; then
+			echo "g2425g-ppe: no persistent overlay, PPE not loaded" > /dev/kmsg
+		elif [ -e /etc/econet-ppe.running ]; then
+			ppe_disable 'the previous PPE boot did not shut down cleanly'
+			echo "g2425g-ppe: previous PPE boot did not shut down cleanly, PPE off" > /dev/kmsg
+		else
+			: > /etc/econet-ppe.running && sync && enabled=1
+		fi
+	elif [ -e /etc/econet-ppe.running ]; then
+		# a recovery left the latch behind; clear it so switching back on works
+		rm -f /etc/econet-ppe.running
+		sync
+	fi
+
+	# A PPE insmod that never returns would hold up the boot while procd
+	# keeps feeding the hardware watchdog. Reboot instead; the latch then
+	# turns the PPE off on the next boot.
+	if [ "$enabled" = 1 ]; then
+		(
+			sleep 300
+			[ -e /tmp/g2425g-eth.loaded ] || reboot -f
+		) &
+	fi
+
+	if ! g2425g_eth_load "$enabled"; then
+		echo "g2425g-ppe: econet-eth was already loaded (late overlay), PPE off for this boot" > /dev/kmsg
+		[ "$enabled" = 1 ] && rm -f /etc/econet-ppe.running && sync
+	fi
+}
+
+boot_hook_add preinit_main ppe_load_ethernet

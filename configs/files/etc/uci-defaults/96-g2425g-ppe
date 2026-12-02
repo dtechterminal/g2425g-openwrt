@@ -1,0 +1,26 @@
+#!/bin/sh
+# G-2425G: PPE hardware NAT on by default (econet-eth loads with en75_ppe=1,
+# see /lib/preinit/81_g2425g_ppe), so point fw4's flowtable at the hardware.
+#
+# Runs once: the marker (system.@system[0].g2425g_ppe_default, kept over
+# sysupgrades) keeps a later Cortex "Software" or "Off" choice. An explicit
+# flow_offloading '0' is left alone. If the PPE is not loaded on this boot
+# (switched off, or recovered), nothing is changed and no marker is set.
+#
+# Off: Settings > Internet > flow offloading "Software" (fw4 only), or
+# `echo off > /etc/econet-ppe; reboot` to load the driver without the PPE.
+[ "$(uci -q get system.@system[0].g2425g_ppe_default)" = 1 ] && exit 0
+[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] || exit 0
+section='firewall.@defaults[0]'
+uci -q get "$section" >/dev/null || exit 0
+
+if [ "$(uci -q get "$section.flow_offloading")" != 0 ]; then
+	uci -q batch <<EOB
+set $section.flow_offloading=1
+set $section.flow_offloading_hw=1
+commit firewall
+EOB
+fi
+uci set system.@system[0].g2425g_ppe_default='1'
+uci commit system
+exit 0

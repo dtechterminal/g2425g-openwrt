@@ -1,8 +1,10 @@
 #!/bin/sh
-# PPE trial watchdog. Runs for the whole boot while the PPE was requested or
-# is loaded. A ping reply is not enough: an earlier PPE wedge still answered
-# ICMP but passed no TCP or UDP. Each check needs a TCP connection to the LAN
-# gateway. No good check within GRACE seconds of the start, or no good check
+# PPE (hardware NAT) watchdog. Runs for the whole boot while the PPE was
+# requested or is loaded. A ping reply is not enough: an earlier PPE wedge
+# still answered ICMP but passed no TCP or UDP. Each check needs a TCP
+# connection (port 53, 80 or 443) to the default gateway (the one on br-lan
+# first) or an upstream DNS server, or 192.168.1.1 when there is neither. No
+# good check within GRACE seconds of the start, or no good check
 # for LIMIT seconds later, turns the PPE off and reboots. Limits are measured
 # in seconds of uptime, because a failed check itself takes ~9 s. The reboot
 # always happens, even when the off switch could not be saved: the preinit
@@ -19,15 +21,23 @@ now() {
 	cut -d. -f1 "${PPE_UPTIME:-/proc/uptime}"
 }
 
-gateway() {
-	ip -4 route show default dev br-lan 2>/dev/null |
-		awk 'NR==1 && $2=="via" {print $3}'
+targets() {
+	{
+		ip -4 route show default dev br-lan 2>/dev/null
+		ip -4 route show default 2>/dev/null
+	} | awk '$1=="default" && $2=="via" {print $3}'
+	sed -n 's/^nameserver \([0-9.]*\)$/\1/p' \
+		"${PPE_RESOLV:-/tmp/resolv.conf.d/resolv.conf.auto}" 2>/dev/null
 }
 
 lan_ok() {
-	local gw=${1:-192.168.1.1} port
-	for port in 53 80 443; do
-		timeout 3 nc "$gw" "$port" </dev/null >/dev/null 2>&1 && return 0
+	local t port list
+
+	list=$(targets | grep -v '^127\.' | awk '!seen[$0]++' | head -n 3)
+	for t in ${list:-192.168.1.1}; do
+		for port in 53 80 443; do
+			timeout 3 nc "$t" "$port" </dev/null >/dev/null 2>&1 && return 0
+		done
 	done
 	return 1
 }
@@ -56,6 +66,10 @@ recover() {
 		n=$((n + 1))
 		sleep "$INTERVAL"
 	done
+	# The voice service treats an unclean reboot within 60 s of loading the
+	# FXS stack as an FXS crash and keeps the line down. The line is up, so
+	# this reboot is not one; clear its marker as its clean stop would.
+	[ -e "${PPE_FXS_DEV:-/dev/en75xx-fxs0}" ] && rm -f "${PPE_FXS_ATTEMPT:-/etc/g2425g-voice/fxs-load-attempt}" && sync
 	reboot -f
 	sleep 30
 	echo b > /proc/sysrq-trigger
@@ -64,15 +78,15 @@ recover() {
 start=$(now)
 last_ok=
 while :; do
-	if lan_ok "$(gateway)"; then
-		[ -n "$last_ok" ] || logger -t g2425g-ppe 'LAN gateway answers TCP with the PPE trial running'
+	if lan_ok; then
+		[ -n "$last_ok" ] || logger -t g2425g-ppe 'gateway answers TCP with the PPE running'
 		last_ok=$(now)
 	fi
 	t=$(now)
 	if [ -z "$last_ok" ] && [ $((t - start)) -ge "$GRACE" ]; then
-		recover 'no TCP to the LAN gateway within the boot grace period'
+		recover 'no TCP to the gateway within the boot grace period'
 	elif [ -n "$last_ok" ] && [ $((t - last_ok)) -ge "$LIMIT" ]; then
-		recover 'TCP to the LAN gateway lost'
+		recover 'TCP to the gateway lost'
 	fi
 	sleep "$INTERVAL"
 done

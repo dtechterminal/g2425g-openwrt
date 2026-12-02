@@ -1,9 +1,11 @@
 # G-2425G test images: SSH as early as possible in boot.
 #
-# econet-eth comes from /etc/modules-boot.d (loaded by procd before preinit)
-# and 05_wait_lan waits for lan1. Runs as a preinit_main hook right after preinit_ip (10_indicate_preinit)
-# has put the preinit address (192.168.1.254) on the first LAN port, i.e.
-# before the failsafe wait, before init, netifd and every service. The
+# Starts as a preinit_main hook right after preinit_ip (10_indicate_preinit),
+# before the failsafe wait, before init, netifd and every service. econet-eth
+# is loaded later in preinit, right after the overlay mounts, because it reads
+# the PPE setting from there (81_g2425g_ppe, helpers in 05_wait_lan); that
+# step then puts the preinit address (192.168.1.254) on the first LAN port,
+# and this daemon, already listening on all addresses, becomes reachable. The
 # daemon is not managed by procd, so it keeps running for the whole boot;
 # it listens on all addresses and stays reachable once netifd moves .254
 # onto br-lan (there is a gap of a few seconds while netifd takes the ports).

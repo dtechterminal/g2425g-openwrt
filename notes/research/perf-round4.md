@@ -2,8 +2,9 @@
 
 The board started on `dev-perf-round3`. The wired benchmarks used lan1 at
 100 Mbit/s and QDMA moderation at 180 µs / 64 frames. The normal image is
-`dev-perf-round4`. The PPE trial has its own image and a persistent off
-switch. See [the round 3 results](perf-round3.md) for the previous package
+`dev-perf-round4`. Since `dev-ppe-default` (2026-12-02) the PPE is on by
+default in every image, with a persistent off switch and automatic
+recovery (below). See [the round 3 results](perf-round3.md) for the previous package
 and network defaults.
 
 ## Image defaults and controls
@@ -13,7 +14,7 @@ and network defaults.
 | WireGuard peer RX crypto | On. WireGuard sets threaded NAPI before registering every interface. The NAPI core creates the poll thread when the peer is added. | Write `0` to `/sys/module/wireguard/parameters/peer_rx_crypt` for the current boot. To disable threading too, write `0` to `/sys/class/net/<wg-device>/threaded` on each interface. Remove `peer_rx_crypt=1` from the board's `/etc/modules.d/wireguard` line for subsequent boots. |
 | WireGuard peer TX crypto | Off. The stock parallel TX workers remain in use. | Peer TX gave 75.6 rather than 108.7 Mbit/s in the prior parallel-RX box-only P1 comparison. Keep `/sys/module/wireguard/parameters/peer_tx_crypt` at `0`. [Prior comparison](wg-offload.md) |
 | QDMA traffic-control offload | Inapplicable to shipped SQM. Cake egress is a software root qdisc and ingress is cake on an IFB. The EcoNet driver handles ETS and HTB setup. | The existing hardware comparison at a 20 Mbit/s cap gave 7.8% average CPU and 2.3/2.5 ms median/p90 RTT for HW HTB with fq_codel, versus 7.4% and 0.5/0.8 ms with cake. No equal-latency CPU saving. For an existing manually configured hardware profile, remove its root qdisc before `ethtool -K eth0 hw-tc-offload off`. [QoS measurements](hw-accel.md#153-results-v-lan1-at-100-mbits-box-terminated-iperf3-box-tx--r) |
-| PPE hardware NAT | Off in the normal image. On in the separate test image while `/etc/econet-ppe` contains `on`; that image recovers by itself from a hang or lost LAN (see below). | Test image only. Write `off` to `/etc/econet-ppe`, then reboot to use the ordinary Ethernet path. Cortex can select Software immediately for the firewall. The prior live module swaps lost LAN access. Earlier wired UDP hardware measurements were 85,000 pps delivered at about 1% CPU versus 62,000 pps at 38% aggregate CPU on the CPU path. [PPE measurements and failure history](hw-accel.md#8-ppe-hw-nat-port-econet-eth-patch-102) |
+| PPE hardware NAT | On by default since `dev-ppe-default`, while `/etc/econet-ppe` contains `on` (the ROM default). It recovers by itself from a hang or lost LAN (see below). | Write `off` to `/etc/econet-ppe`, then reboot to use the ordinary Ethernet path. Cortex can select Software immediately for the firewall. The prior live module swaps lost LAN access. Earlier wired UDP hardware measurements were 85,000 pps delivered at about 1% CPU versus 62,000 pps at 38% aggregate CPU on the CPU path. [PPE measurements and failure history](hw-accel.md#8-ppe-hw-nat-port-econet-eth-patch-102) |
 | IGMP/MLD snooping | On for an unset LAN bridge, with the built-in querier and IGMPv3/MLDv2 queries unless those fields are already configured. Explicitly configured snooping is preserved on upgrade. | Set Multicast Snooping to Off in Cortex Settings › Networks › LAN › Advanced. Cortex writes an explicit zero. Round 3's patched kernel passed the guarded wired gate below. Both radios were disabled, so the Wi-Fi IPv6 ND and mDNS gate remains untested. |
 | EIP-93 crypto | Included with its CBC dependency and autoloaded at priority 09. The EN7528 kernel runs basic crypto self-tests at registration. IPsec authenc keeps the hardware default while standalone AES-CBC selects software due to the measured short-request cost. | When the driver is idle, `rmmod crypto_hw_eip93` returns selection to available software providers. Remove the package's EIP-93 entry in `/etc/modules.d` to skip its autoload on a subsequent boot. Earlier full self-tests passed for all 36 tested registrations. At 1,424 B, IPsec authenc SHA1/AES-CBC encryption was 44.8 MB/s with the engine, 7.5 MB/s in software. [EIP-93 results](hw-accel.md#7-eip-93-crypto-engine) |
 | Software flow offload, QDMA RX moderation, packet steering | Keep the existing defaults. The firewall's first-upgrade default selects software offload for an unset choice. QDMA moderation is 180/64 and RPS is on the second core. | Choose Off in Cortex for flow offload, use `ethtool -C eth0 rx-usecs 100 rx-frames 64` for the legacy moderation during the current boot, or disable packet steering in the network globals and reload packet steering. The board hook sets 180/64 for all steering modes. [Round 3 flow and moderation results](perf-round3.md#5-staged-defaults) |
@@ -130,22 +131,38 @@ tcrypt modules, VPN namespaces and scratch files were gone at the final
 check. The out-of-tree tcrypt probe left the kernel's diagnostic taint
 bit set until reboot.
 
-## PPE trial and automatic recovery
+## PPE default and automatic recovery
 
-The trial image shadows both automatic econet-eth entries and loads the
-driver once in preinit after mounting the overlay and restoring saved
-configuration. It passes `en75_ppe=1` for the ROM default `on` and zero
-for any other value. Failsafe loads plain Ethernet and can assign the
-preinit LAN address without the trial. Normal LAN reachability starts after
-overlay mount in this variant. The image's first-boot UCI defaults set
-both fw4 flow-offload flags when the PPE module parameter reads `Y`. fw4
-probes the device list and falls back to a software flowtable if hardware
-registration is unavailable.
+The PPE first shipped in a separate trial image (`configs/variants/ppe`,
+`dev-ppe-recover`). After the on-box tests below it moved into
+`configs/files`, so every image has it on by default.
+
+Both automatic econet-eth entries are shadowed. `lib/preinit/81_g2425g_ppe`
+loads the driver once, right after `80_mount_root` has restored saved
+configuration, with `en75_ppe=1` for the ROM default `on` and zero for any
+other value, then puts the preinit address on lan1 (helpers in
+`05_wait_lan`). Failsafe loads plain Ethernet. If the overlay is still not
+mounted 60 s into preinit, plain Ethernet is loaded anyway, and a PPE
+insmod that has not returned after 300 s reboots (the latch then turns the
+PPE off). `uci-defaults/96-g2425g-ppe` sets both fw4 flow-offload flags
+once, when the PPE is loaded, and leaves an explicit `flow_offloading=0`
+alone; its marker `system.@system[0].g2425g_ppe_default` keeps a later
+Cortex Software or Off choice over sysupgrades. fw4 probes the device list
+and falls back to a software flowtable if hardware registration is
+unavailable.
+
+Cost: the LAN now comes up after the overlay mount (econet-eth at ~14 s
+instead of before preinit). Early SSH still starts at ~9 s, but in a normal
+boot port 22 first accepted at 36.5 s, after netifd: lan1's link did not
+come up between the preinit address (~15 s) and netifd restarting the
+ports (~29 s). If init or netifd never run, the preinit address stays on
+lan1; that case is untested on the box.
 
 The procd service starts after netifd when PPE was requested or is active,
 including after a failed module insertion, and runs for the whole boot
-(procd respawns it). Each check needs a TCP connection to the LAN gateway
-on port 53, 80 or 443; a ping reply is not enough, because an earlier PPE
+(procd respawns it). Each check needs a TCP connection on port 53, 80 or
+443 to the default gateway (br-lan's first) or an upstream DNS server, or
+192.168.1.1 when there is neither; a ping reply is not enough, because an earlier PPE
 wedge still answered ICMP but passed no TCP or UDP. With no good check
 180 s after the service starts, or none for 60 s after the last good one
 (both measured in uptime seconds), it writes `off` atomically, checks the
@@ -183,8 +200,18 @@ invalid value.
   healthy with PPE off and the latch clear, and turning PPE back on worked.
   A 10 min guard would have removed the rule and rebooted otherwise.
 
-After the normal image passes, the coordinator may flash the PPE image
-with owner approval. From the wired LAN client run
+**Default-on image (`dev-ppe-default`, 2026-12-02):** first boot healthy
+with PPE on, `flow_offloading_hw=1` and the default marker set;
+`ppe-firstboot.py` saw 2,365 hairpin replies with `[HW_OFFLOAD]`. An
+unclean reboot turned the PPE off on the next boot, and a clean reboot
+after switching it back on kept it on. That forced reboot landed 43 s
+after the voice service loaded the FXS stack, so its crash guard
+(`/etc/g2425g-voice/fxs-load-attempt`, cleared after 60 s up) kept the
+phone line down until `/etc/init.d/g2425g-voice retry`. The watchdog now
+clears that marker before its `reboot -f` when `/dev/en75xx-fxs0` exists
+(offline-tested; not yet in the image on the box). 22 offline cases pass.
+
+From the wired LAN client run
 `BOX_SSH=<ssh-helper> tools/test/perf-round4/ppe-firstboot.py` after the
 boot-health marker appears. The checker takes the shared lock, checks
 ping and SSH, verifies DNS and the LuCI login, checks fw4's hardware
@@ -235,7 +262,7 @@ the two asset versions.
 ## Build and verification
 
 Both image targets use the port diffconfig plus the ignored local
-diffconfig. The PPE build layers `configs/variants/ppe/` over
+diffconfig. At the time, the PPE build layered `configs/variants/ppe/` over
 `configs/files/` in a temporary OpenWrt files overlay. Only the PPE
 build sets its dev release label and contains the watchdog. Each image
 directory contains the sysupgrade binary, manifest, expanded OpenWrt

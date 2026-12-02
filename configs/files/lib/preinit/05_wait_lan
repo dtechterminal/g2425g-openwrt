@@ -1,14 +1,48 @@
-# G-2425G test images: econet-eth is loaded from /etc/modules-boot.d by procd
-# before preinit; give the DSA switch a moment to register lan1 so that
-# preinit_ip (10_indicate_preinit) can put the preinit address on it and
-# the early SSH (15_early_ssh) is reachable from preinit on.
-wait_lan() {
+# G-2425G: econet-eth is loaded from preinit, not /etc/modules-boot.d.
+#
+# The PPE (hardware NAT) setting lives on the overlay (/etc/econet-ppe), and
+# the driver can only enable the PPE when it is loaded: a reload with a
+# different setting has wedged the box. So 81_g2425g_ppe loads econet-eth
+# right after 80_mount_root, and then puts the preinit address (.254) on
+# lan1. The early SSH (15_early_ssh) is already listening and becomes
+# reachable at that point, still in preinit, before init and netifd.
+#
+# Two fallbacks keep SSH reachable when that step never comes:
+# - failsafe (which never reaches mount_root) loads plain Ethernet;
+# - if the overlay is still not mounted 60 s into preinit, plain Ethernet is
+#   loaded anyway, and the PPE stays off for this boot.
+
+# g2425g_eth_load PPE: load econet-eth once (the first caller wins), wait for
+# lan1 and give it the preinit address. Returns 1 if it was already loaded.
+g2425g_eth_load() {
 	local i=0
+
+	mkdir /tmp/g2425g-eth.lock 2>/dev/null || return 1
+	insmod econet-eth en75_ppe="$1"
+	touch /tmp/g2425g-eth.loaded
 	while [ ! -e /sys/class/net/lan1 ] && [ $i -lt 10 ]; do
 		sleep 1
 		i=$((i + 1))
 	done
-	[ -e /sys/class/net/lan1 ] || echo "wait_lan: lan1 did not appear" >/dev/kmsg
+	if [ -e /sys/class/net/lan1 ]; then
+		preinit_ip
+	else
+		echo "g2425g-eth: lan1 did not appear" >/dev/kmsg
+	fi
+	return 0
 }
 
-boot_hook_add preinit_main wait_lan
+g2425g_eth_fallback() {
+	(
+		sleep 60
+		g2425g_eth_load 0 &&
+			echo "g2425g-eth: overlay not mounted after 60 s, plain Ethernet loaded, PPE off" >/dev/kmsg
+	) &
+}
+
+g2425g_eth_failsafe() {
+	g2425g_eth_load 0
+}
+
+boot_hook_add preinit_main g2425g_eth_fallback
+boot_hook_add failsafe g2425g_eth_failsafe

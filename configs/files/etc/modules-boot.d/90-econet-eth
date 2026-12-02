@@ -1,1 +1,2 @@
-econet-eth
+# econet-eth is loaded from preinit (/lib/preinit/81_g2425g_ppe), which
+# chooses the PPE setting; it must not be loaded before that.
