@@ -12,6 +12,8 @@ configs/files/usr/sbin/g2425g-kernelwrite
 
 # your SSH public key, baked into your own images (see README)
 configs/files/etc/dropbear/authorized_keys
+# release stamp ci/build.sh writes through the dev overlay symlink
+configs/files/etc/g2425g-release
 
 # local-only notes and build coordination
 # optional local package list, appended to the diffconfig by local builds only

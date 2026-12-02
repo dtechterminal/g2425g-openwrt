@@ -12,7 +12,9 @@
 #     image      the flash tools for the box (static mipsel), then the image
 #   bundle   dist/: install.sh, install-from-pc.sh (hashes pinned), the
 #            flash tools, the factory and sysupgrade images, SHA256SUMS and
-#            release-notes.md; checks the image before it is published
+#            release-notes.md (changelog since the previous v* tag, then
+#            the install text); checks the image before it is published
+#   notes    (only when named) print the changelog section
 #   readme   (only when named) put this release's one-liners in README.md
 #   tckey    (only when named) print the host-tools/toolchain cache key
 #
@@ -138,7 +140,11 @@ prepare_files() {
 		rm -f "$f/etc/dropbear/authorized_keys" "$f/usr/sbin/g2425g-bootflag" "$f/usr/sbin/g2425g-kernelwrite"
 		touch "$f/.g2425g-ci"
 	fi
-	log "files overlay: $FLAVOUR"
+	# the release name, for the updater (cortex-update) and the web UI;
+	# dev builds are dev-<commit> and never count as a release
+	mkdir -p "$f/etc"
+	printf 'RELEASE=%s\nFLAVOUR=%s\n' "$RELEASE" "$FLAVOUR" > "$f/etc/g2425g-release"
+	log "files overlay: $FLAVOUR, release $RELEASE"
 }
 
 prepare_config() {
@@ -223,11 +229,13 @@ check_image() {
 	tmp=$(mktemp -d)
 	tar -xOf "$sup" "sysupgrade-$DEVICE/root" > "$tmp/root"
 	"$OPENWRT_DIR/staging_dir/host/bin/unsquashfs4" -no-progress -d "$tmp/r" "$tmp/root" \
-		etc/dropbear etc/uci-defaults lib/preinit usr/share/rpcd sbin/g2425g-deadman usr/sbin >/dev/null
+		etc/dropbear etc/uci-defaults etc/g2425g-release lib/preinit usr/share/rpcd sbin/g2425g-deadman usr/sbin >/dev/null
 	if [ "$FLAVOUR" = release ]; then
 		[ ! -e "$tmp/r/etc/dropbear/authorized_keys" ] || [ ! -s "$tmp/r/etc/dropbear/authorized_keys" ] ||
 			die "release image contains etc/dropbear/authorized_keys"
 	fi
+	grep -qx "RELEASE=$RELEASE" "$tmp/r/etc/g2425g-release" && grep -qx "FLAVOUR=$FLAVOUR" "$tmp/r/etc/g2425g-release" ||
+		die "the image's /etc/g2425g-release is not $RELEASE ($FLAVOUR)"
 	for f in etc/uci-defaults/99-g2425g-slotb-test lib/preinit/15_early_ssh sbin/g2425g-deadman \
 	         usr/sbin/g2425g-bootflag usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json; do
 		[ -s "$tmp/r/$f" ] || die "image is missing /$f"
@@ -261,14 +269,43 @@ stage_bundle() {
 		grep -q "^$pin  " "$DIST/SHA256SUMS" || die "install.sh pin for $name is not in SHA256SUMS"
 	done
 	write_notes "$fac" "$sup"
+	sed -n "/^## What's new/,/^## About/p" "$DIST/release-notes.md" | head -n 40
 	sed -n '/^## Install/,/^## Manual/p' "$DIST/release-notes.md" | head -n 20
 	ls -l "$DIST"
+}
+
+# "## What's new in RELEASE": the commit subjects since the previous v* tag,
+# one bullet each, without merges and commits that only touch docs, notes
+# or CI (the box's update popup shows this section)
+changelog() {
+	local prev range c subj files
+	prev=$(git -C "$TOP" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || true)
+	range=${prev:+$prev..}HEAD
+	echo "## What's new in $RELEASE"
+	echo
+	[ -n "$prev" ] || echo "First release."
+	git -C "$TOP" log --no-merges --format=%H "$range" | while read -r c; do
+		subj=$(git -C "$TOP" log -1 --format=%s "$c")
+		case "$subj" in
+		docs:*|doc:*|notes:*|notes/*|ci:*|README*|Merge\ *) continue ;;
+		esac
+		files=$(git -C "$TOP" diff-tree --no-commit-id --name-only -r "$c" |
+			grep -Ev '^(notes/|handoff/|docs/|ci/|\.github/)|\.md$' || true)
+		[ -n "$files" ] || continue
+		# Markdown: keep the subject as text
+		printf -- '- %s\n' "$(printf '%s' "$subj" | sed 's/[<>]/\\&/g')"
+	done
+	[ -z "$prev" ] || printf '\nChanges since %s.\n' "$prev"
+	echo
 }
 
 write_notes() {
 	local fac=$1 sup=$2 kl
 	kl=$(u32le "$DIST/$fac" $((0x50)))
-	cat > "$DIST/release-notes.md" <<EOF
+	changelog > "$DIST/release-notes.md"
+	cat >> "$DIST/release-notes.md" <<EOF
+## About
+
 OpenWrt for the Nokia G-2425G (EcoNet EN7528), installed into the second
 firmware slot. The stock firmware in slot A is never touched, and the first
 boot is a one-shot trial: if you do not click **Keep OpenWrt** in the web UI
@@ -323,7 +360,9 @@ way back to stock: [README](https://github.com/$REPO#readme).
 
 ## Updating an installed box
 
-Use \`$sup\` with sysupgrade (LuCI: System > Backup / Flash Firmware).
+Boxes running a release show this update in the web UI (Settings > System >
+Firmware, and a popup) and install it with one click. By hand: use
+\`$sup\` with sysupgrade (LuCI: System > Backup / Flash Firmware).
 
 ## Files
 
@@ -384,6 +423,7 @@ for s in "${stages[@]}"; do
 	image) stage_image ;;
 	bundle) stage_bundle ;;
 	readme) stage_readme ;;
+	notes) changelog ;;
 	tckey) stage_tckey ;;
 	*) die "unknown stage $s" ;;
 	esac
