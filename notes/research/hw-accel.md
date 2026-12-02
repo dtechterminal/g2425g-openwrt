@@ -1029,13 +1029,15 @@ fibre. `packages/g2425g-gpon` was not touched.
 
 ## 14. Software flow offloading (chip-docs plan #1)
 
-**Status: partial.** The Cortex toggle is committed (build-only, never run on the box). The default-on
-uci-defaults is **staged, not in the image**: `configs/staged/uci-defaults/95-g2425g-flow-offload`, outside
-`configs/files`, until the go/no-go in §14.4 passes. The measured gain is about 1.7x less CPU per forwarded
+**Round 3 status.** The scratch UCI and live ruleset gates passed, and the
+dev image carries `configs/files/etc/uci-defaults/95-g2425g-flow-offload`.
+The first-boot checks in §14.4 remain pending. [Round 3 results](perf-round3.md#5-staged-defaults)
+
+The measured gain is about 1.7x less CPU per forwarded
 1400-byte packet, with no per-packet gain at 64 B / 15k pps; §8.4's ~10x did not reproduce.
 
 Corrections to the first version of this section (commit e41b659, review 2026-12-01):
-- It shipped the default in `configs/files` without it ever running anywhere. It is now staged.
+- It shipped the default in `configs/files` without it ever running anywhere. It was staged pending qualification.
 - "For fresh installs" / "an owner who turned offloading off is never overridden" was wrong for the
   first image that carries the script (see the upgrade behaviour below).
 - A 30k pps 64 B row ("61.7 / 59.2 / 55.9% delivered vs 100.2%") had no saved raw output. It is removed,
