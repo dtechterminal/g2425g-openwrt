@@ -139,6 +139,7 @@ matrix() { # label client-ns server-ns server-ip
 	sleep 1
 	for p in 1 4; do
 		set -- $(run_iperf $ns $srv $p tcp); result "$label tcp" $p $1 -
+		[ "${TCP_ONLY:-0}" = 1 ] && continue
 		tcp=${1%.*}; [ "$tcp" -gt 4 ] || tcp=4
 		set -- $(udp_steps "$label" $ns $srv $p $tcp)
 		result "$label udp" $p $1 $2
@@ -284,7 +285,7 @@ mode_peer() { # wg <pc-ip> <pc-pub> | ipsec-sha1|ipsec-sha256 <pc-ip> <box-ip> <
 	need iperf3
 	tun=$1; pcip=$2; shift 2
 	case $tun in
-	wg)
+	wg|wg2)
 		need wg
 		mk_ns vbP; genkey p
 		ip link add vbwgP type wireguard || die "wg link"
@@ -292,6 +293,12 @@ mode_peer() { # wg <pc-ip> <pc-pub> | ipsec-sha1|ipsec-sha256 <pc-ip> <box-ip> <
 		ip link set vbwgP netns vbP
 		ip -n vbP addr add $NET_PC.1/24 dev vbwgP; ip -n vbP link set vbwgP up
 		ip netns exec vbP iperf3 -s -D -B $NET_PC.1 -I $T/iperf-peer.pid || die "iperf3 server"
+		if [ "$tun" = wg2 ]; then
+			ip netns exec vbP wg set vbwgP peer "$2" allowed-ips "$NET_PC.4/32" &&
+			ip -n vbP addr add "$NET_PC.3/32" dev vbwgP &&
+			ip netns exec vbP iperf3 -s -D -B "$NET_PC.3" -I "$T/iperf-peer2.pid" ||
+				die "second WireGuard peer"
+		fi
 		echo "BOXPUB $(cat $T/p.pub)"
 		;;
 	ipsec-sha1|ipsec-sha256)

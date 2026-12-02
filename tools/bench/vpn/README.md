@@ -25,6 +25,16 @@ UDP sender on the box tops out near 150 Mbit/s. CPU is per-CPU
 `/proc/stat` on the box over the middle of each 10 s run (2 s omitted at
 the start, 1 s spare at each end).
 
+For a TCP-only WireGuard comparison, use
+`run-all.sh -T -b wg -p "wg wg2" -c "" -l queue-test` with the same
+box lock and package setup. The `wg2` case uses two independent PC
+WireGuard interfaces, each with its own key, UDP socket and inner address.
+Both peers connect to one WireGuard interface on the router. Two iperf3
+clients start together, with one stream per peer in each direction. The
+table reports aggregate receiver goodput and CPU over one shared interval.
+The log includes each peer's receiver goodput. A four-stream `wg` run still
+uses one peer.
+
 ## Output
 
 `run-all.sh` writes `results/<label>-<time>.{results,table,log,lsmod}` and

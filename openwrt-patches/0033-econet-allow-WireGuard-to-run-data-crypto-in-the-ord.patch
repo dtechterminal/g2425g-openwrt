@@ -1,0 +1,208 @@
+From 115dc80999f88161e5e05500ae8d7f41c2deac75 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Wed, 2 Dec 2026 12:01:23 +0530
+Subject: [PATCH] econet: allow WireGuard to run data crypto in the ordered
+ peer consumer
+
+Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
+---
+ ...1-wireguard-optional-per-peer-crypto.patch | 187 ++++++++++++++++++
+ 1 file changed, 187 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+
+diff --git a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+new file mode 100644
+index 0000000000..2edd0a9b9f
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+@@ -0,0 +1,187 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] wireguard: optionally perform data crypto in the peer consumer
++
++Small non-coherent SMP routers can spend a substantial fraction of the
++per-packet budget moving skbs through the device crypto ring. Keep the
++ordered per-peer queues and allow their consumers to do the transform
++directly, independently for RX and TX. RX still observes the NAPI packet
++budget. TX keeps the list produced by segmentation and its single key
++reference. Replay, lifetime and allowed-IP checks use the existing path.
++
++Publish the choice in each queue entry. Switching modes while packets
++are in flight therefore preserves the meaning of pending worker entries.
++Both parameters default off.
++--- a/drivers/net/wireguard/queueing.h
+++++ b/drivers/net/wireguard/queueing.h
++@@ -52,6 +52,7 @@
++ 
++ enum packet_state {
++ 	PACKET_STATE_UNCRYPTED,
+++	PACKET_STATE_PEER_CRYPT,
++ 	PACKET_STATE_CRYPTED,
++ 	PACKET_STATE_DEAD
++ };
++@@ -151,17 +152,23 @@
++ 	queue->peeked = NULL;
++ }
++ 
+++static inline bool wg_queue_enqueue_pending(struct prev_queue *queue,
+++					    struct sk_buff *skb)
+++{
+++	atomic_set_release(&PACKET_CB(skb)->state, PACKET_STATE_UNCRYPTED);
+++	return wg_prev_queue_enqueue(queue, skb);
+++}
+++
++ static inline int wg_queue_enqueue_per_device_and_peer(
++ 	struct crypt_queue *device_queue, struct prev_queue *peer_queue,
++ 	struct sk_buff *skb, struct workqueue_struct *wq)
++ {
++ 	int cpu;
++ 
++-	atomic_set_release(&PACKET_CB(skb)->state, PACKET_STATE_UNCRYPTED);
++ 	/* We first queue this up for the peer ingestion, but the consumer
++ 	 * will wait for the state to change to CRYPTED or DEAD before.
++ 	 */
++-	if (unlikely(!wg_prev_queue_enqueue(peer_queue, skb)))
+++	if (unlikely(!wg_queue_enqueue_pending(peer_queue, skb)))
++ 		return -ENOSPC;
++ 
++ 	/* Then we queue it up in the device queue, which consumes the
++--- a/drivers/net/wireguard/receive.c
+++++ b/drivers/net/wireguard/receive.c
++@@ -16,6 +16,10 @@
++ #include <linux/udp.h>
++ #include <net/ip_tunnels.h>
++ 
+++static bool peer_rx_crypt;
+++module_param(peer_rx_crypt, bool, 0644);
+++MODULE_PARM_DESC(peer_rx_crypt, "Process data in the ordered peer NAPI poll");
+++
++ /* Must be called with bh disabled. */
++ static void update_rx_stats(struct wg_peer *peer, size_t len)
++ {
++@@ -455,7 +459,10 @@
++ 		keypair = PACKET_CB(skb)->keypair;
++ 		free = true;
++ 
++-		if (unlikely(state != PACKET_STATE_CRYPTED))
+++		if (state == PACKET_STATE_PEER_CRYPT) {
+++			if (unlikely(!decrypt_packet(skb, keypair)))
+++				goto next;
+++		} else if (unlikely(state != PACKET_STATE_CRYPTED))
++ 			goto next;
++ 
++ 		if (unlikely(!counter_validate(&keypair->receiving_counter,
++@@ -523,10 +530,19 @@
++ 	if (unlikely(READ_ONCE(peer->is_dead)))
++ 		goto err;
++ 
++-	ret = wg_queue_enqueue_per_device_and_peer(&wg->decrypt_queue, &peer->rx_queue, skb,
++-						   wg->packet_crypt_wq);
++-	if (unlikely(ret == -EPIPE))
++-		wg_queue_enqueue_per_peer_rx(skb, PACKET_STATE_DEAD);
+++	if (READ_ONCE(peer_rx_crypt)) {
+++		if (unlikely(!wg_queue_enqueue_pending(&peer->rx_queue, skb))) {
+++			ret = -ENOSPC;
+++		} else {
+++			wg_queue_enqueue_per_peer_rx(skb, PACKET_STATE_PEER_CRYPT);
+++			ret = 0;
+++		}
+++	} else {
+++		ret = wg_queue_enqueue_per_device_and_peer(&wg->decrypt_queue, &peer->rx_queue, skb,
+++							   wg->packet_crypt_wq);
+++		if (unlikely(ret == -EPIPE))
+++			wg_queue_enqueue_per_peer_rx(skb, PACKET_STATE_DEAD);
+++	}
++ 	if (likely(!ret || ret == -EPIPE)) {
++ 		rcu_read_unlock_bh();
++ 		return;
++--- a/drivers/net/wireguard/send.c
+++++ b/drivers/net/wireguard/send.c
++@@ -18,6 +18,10 @@
++ #include <net/udp.h>
++ #include <net/sock.h>
++ 
+++static bool peer_tx_crypt;
+++module_param(peer_tx_crypt, bool, 0644);
+++MODULE_PARM_DESC(peer_tx_crypt, "Process data in the ordered peer transmit worker");
+++
++ static void wg_packet_send_handshake_initiation(struct wg_peer *peer)
++ {
++ 	struct message_handshake_initiation packet;
++@@ -259,6 +263,18 @@
++ 	keep_key_fresh(peer);
++ }
++ 
+++static enum packet_state encrypt_packet_list(struct sk_buff *first)
+++{
+++	struct sk_buff *skb, *next;
+++
+++	skb_list_walk_safe(first, skb, next) {
+++		if (unlikely(!encrypt_packet(skb, PACKET_CB(first)->keypair)))
+++			return PACKET_STATE_DEAD;
+++		wg_reset_packet(skb, true);
+++	}
+++	return PACKET_STATE_CRYPTED;
+++}
+++
++ void wg_packet_tx_worker(struct work_struct *work)
++ {
++ 	struct wg_peer *peer = container_of(work, struct wg_peer, transmit_packet_work);
++@@ -272,6 +288,8 @@
++ 		wg_prev_queue_drop_peeked(&peer->tx_queue);
++ 		keypair = PACKET_CB(first)->keypair;
++ 
+++		if (state == PACKET_STATE_PEER_CRYPT)
+++			state = encrypt_packet_list(first);
++ 		if (likely(state == PACKET_STATE_CRYPTED))
++ 			wg_packet_create_data_done(peer, first);
++ 		else
++@@ -288,21 +306,10 @@
++ {
++ 	struct crypt_queue *queue = container_of(work, struct multicore_worker,
++ 						 work)->ptr;
++-	struct sk_buff *first, *skb, *next;
+++	struct sk_buff *first;
++ 
++ 	while ((first = ptr_ring_consume_bh(&queue->ring)) != NULL) {
++-		enum packet_state state = PACKET_STATE_CRYPTED;
++-
++-		skb_list_walk_safe(first, skb, next) {
++-			if (likely(encrypt_packet(skb,
++-					PACKET_CB(first)->keypair))) {
++-				wg_reset_packet(skb, true);
++-			} else {
++-				state = PACKET_STATE_DEAD;
++-				break;
++-			}
++-		}
++-		wg_queue_enqueue_per_peer_tx(first, state);
+++		wg_queue_enqueue_per_peer_tx(first, encrypt_packet_list(first));
++ 		if (need_resched())
++ 			cond_resched();
++ 	}
++@@ -317,10 +324,19 @@
++ 	if (unlikely(READ_ONCE(peer->is_dead)))
++ 		goto err;
++ 
++-	ret = wg_queue_enqueue_per_device_and_peer(&wg->encrypt_queue, &peer->tx_queue, first,
++-						   wg->packet_crypt_wq);
++-	if (unlikely(ret == -EPIPE))
++-		wg_queue_enqueue_per_peer_tx(first, PACKET_STATE_DEAD);
+++	if (READ_ONCE(peer_tx_crypt)) {
+++		if (unlikely(!wg_queue_enqueue_pending(&peer->tx_queue, first))) {
+++			ret = -ENOSPC;
+++		} else {
+++			wg_queue_enqueue_per_peer_tx(first, PACKET_STATE_PEER_CRYPT);
+++			ret = 0;
+++		}
+++	} else {
+++		ret = wg_queue_enqueue_per_device_and_peer(&wg->encrypt_queue, &peer->tx_queue, first,
+++							   wg->packet_crypt_wq);
+++		if (unlikely(ret == -EPIPE))
+++			wg_queue_enqueue_per_peer_tx(first, PACKET_STATE_DEAD);
+++	}
++ err:
++ 	rcu_read_unlock_bh();
++ 	if (likely(!ret || ret == -EPIPE))
+-- 
+2.56.1
+

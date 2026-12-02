@@ -1,8 +1,10 @@
 #!/bin/bash
 # VPN benchmark orchestrator (runs on the PC, no root). See README.md.
 #
-#   run-all.sh [-l label] [-o outdir] [-b "box tunnels"] [-p "pc tunnels"] [-c "crypto cpu sets"]
+#   run-all.sh [-T] [-l label] [-o outdir] [-b "box tunnels"] [-p "pc tunnels"] [-c "crypto cpu sets"]
 #
+#   -T  TCP only (omit UDP rate search)
+#   -p  also accepts wg2 for TCP through two concurrent WireGuard peers
 #   -b  box-only tunnels      default "plain wg ipsec-sha1 ipsec-sha256"
 #   -p  PC<->box tunnels      default "wg ipsec-sha1 ipsec-sha256" ("" skips)
 #   -c  cryptobench CPU sets  default "0 0,1 0,2 0-3"             ("" skips)
@@ -25,8 +27,9 @@ DUR=${DUR:-10} OMIT=2 UDP_LEN=1360
 NET_PC=10.98.0 PORT_P=51880
 LABEL=run BOXT="plain wg ipsec-sha1 ipsec-sha256" PCT="wg ipsec-sha1 ipsec-sha256" CPUSETS="0 0,1 0,2 0-3"
 OUT=$W/results
-while getopts l:o:b:p:c: o; do
-	case $o in l) LABEL=$OPTARG ;; o) OUT=$OPTARG ;; b) BOXT=$OPTARG ;; p) PCT=$OPTARG ;; c) CPUSETS=$OPTARG ;;
+TCP_ONLY=0
+while getopts Tl:o:b:p:c: o; do
+	case $o in T) TCP_ONLY=1 ;; l) LABEL=$OPTARG ;; o) OUT=$OPTARG ;; b) BOXT=$OPTARG ;; p) PCT=$OPTARG ;; c) CPUSETS=$OPTARG ;;
 	*) sed -n '2,20p' "$0"; exit 1 ;; esac
 done
 mkdir -p "$OUT"
@@ -63,7 +66,7 @@ collect() { grep '^RESULT|' | tee -a $RES.results >&2; }
 # -- box-only ------------------------------------------------------------
 for t in $BOXT; do
 	log "== box-only $t"
-	box "DUR=$DUR sh /tmp/vpnbench/box-bench.sh only $t" 2> >(tee -a $RES.log >&2) | tee -a $RES.log | collect
+	box "TCP_ONLY=$TCP_ONLY DUR=$DUR sh /tmp/vpnbench/box-bench.sh only $t" 2> >(tee -a $RES.log >&2) | tee -a $RES.log | collect
 done
 if [ -n "$CPUSETS" ]; then
 	log "== cryptobench"
@@ -139,10 +142,73 @@ pc_udp_steps() { # tunnel dir streams tcp
 	else pc_result "pc $1 $2 udp" $3 0 100; fi
 }
 
+# One independent client and server address per peer, on the same box WG device.
+# Separate client keys and UDP sockets give RPS two real outer flows.
+pc_two_peers() {
+	local dir reverse n client server rate rc
+	local -a publics=() pids=()
+	local boxpub= line=
+	for n in 1 2; do
+		wg genkey > "$T/pc$n.key" || return 1
+		publics+=("$(wg pubkey < "$T/pc$n.key")")
+	done
+	coproc CO { $BOX_SSH "sh /tmp/vpnbench/box-bench.sh peer wg2 $PCIP ${publics[*]}" 2>&1; }
+	COPID=$CO_PID
+	while read -r -t 30 line <&${CO[0]}; do
+		case $line in BOXPUB*) boxpub=${line#BOXPUB } ;; READY) break ;; *) log "box: $line" ;; esac
+	done
+	[ -n "$boxpub" ] && [ "$line" = READY ] || return 1
+	for n in 1 2; do
+		client=$NET_PC.$((2*n))
+		server=$NET_PC.$((2*n-1))
+		nsx ip link add "vbwg$n" type wireguard &&
+		nsx wg set "vbwg$n" private-key "$T/pc$n.key" peer "$boxpub" endpoint "$BOX:$PORT_P" allowed-ips "$server/32" &&
+		nsx ip addr add "$client/32" dev "vbwg$n" &&
+		nsx ip link set "vbwg$n" up &&
+		nsx ip route add "$server/32" dev "vbwg$n" src "$client" &&
+		nsx ping -c 2 -W 2 "$server" > /dev/null || return 1
+	done
+	for dir in rx tx; do
+		reverse=; [ "$dir" = tx ] && reverse=-R
+		pids=()
+		for n in 1 2; do
+			nsx iperf3 -c "$NET_PC.$((2*n-1))" -t "$DUR" -O "$OMIT" -J $reverse > "$T/peer$n.json" &
+			pids+=("$!")
+		done
+		sleep $((OMIT+1)); bstat "$T/s1"
+		sleep $((DUR-4)); bstat "$T/s2"
+		rc=0
+		for n in "${pids[@]}"; do wait "$n" || rc=1; done
+		[ "$rc" = 0 ] || return 1
+		rate=$(python3 - "$T/peer1.json" "$T/peer2.json" <<'PYRATE'
+import json, sys
+rates = [json.load(open(path))["end"]["sum_received"]["bits_per_second"] / 1e6
+         for path in sys.argv[1:]]
+if min(rates) <= 0:
+    sys.exit("peer received no data")
+print(" ".join(f"{r:.1f}" for r in [sum(rates), *rates]))
+PYRATE
+		) || return 1
+		log "# two peers $dir Mbit/s (sum, peer 1, peer 2) $rate"
+		pc_result "pc wg2 $dir tcp" 2 "${rate%% *}" -
+	done
+	echo quit >&${CO[1]}
+	wait "$COPID"; COPID=
+}
+
 pc_case() { # tunnel
 	local t=$1 ok=1
-	pc_ns_up || { pc_ns_down; return; }
+	if ! pc_ns_up; then
+		pc_ns_down
+		[ "$t" = wg2 ] && exit 1
+		return
+	fi
 	case $t in
+	wg2)
+		pc_two_peers || { log "two-peer WireGuard benchmark failed"; exit 1; }
+		pc_ns_down
+		return
+		;;
 	wg)
 		wg genkey > $T/pc.key; local pub=$(wg pubkey < $T/pc.key)
 		coproc CO { $BOX_SSH "sh /tmp/vpnbench/box-bench.sh peer wg $PCIP $pub" 2>&1; }
@@ -195,6 +261,7 @@ pc_case() { # tunnel
 			for p in 1 4; do
 				r=$(pc_iperf $d $p tcp); set -- $r
 				pc_result "pc $t $d tcp" $p $1 -
+				[ "$TCP_ONLY" = 1 ] && continue
 				tcp=${1%.*}; [ "$tcp" -gt 4 ] || tcp=4
 				pc_udp_steps $t $d $p $tcp
 			done
