@@ -137,26 +137,37 @@ The PPE first shipped in a separate trial image (`configs/variants/ppe`,
 `dev-ppe-recover`). After the on-box tests below it moved into
 `configs/files`, so every image has it on by default.
 
-Both automatic econet-eth entries are shadowed. `lib/preinit/81_g2425g_ppe`
-loads the driver once, right after `80_mount_root` has restored saved
-configuration, with `en75_ppe=1` for the ROM default `on` and zero for any
-other value, then puts the preinit address on lan1 (helpers in
-`05_wait_lan`). Failsafe loads plain Ethernet. If the overlay is still not
-mounted 60 s into preinit, plain Ethernet is loaded anyway, and a PPE
-insmod that has not returned after 300 s reboots (the latch then turns the
-PPE off). `uci-defaults/96-g2425g-ppe` sets both fw4 flow-offload flags
-once, when the PPE is loaded, and leaves an explicit `flow_offloading=0`
-alone; its marker `system.@system[0].g2425g_ppe_default` keeps a later
-Cortex Software or Off choice over sysupgrades. fw4 probes the device list
-and falls back to a software flowtable if hardware registration is
-unavailable.
+Both automatic econet-eth entries are shadowed. `lib/preinit/05_wait_lan`
+loads the driver at the start of preinit. UBI is already attached then, so
+it mounts `rootfs_data` (looked up by name in `/sys/class/ubi`) read-only,
+reads `upper/etc/econet-ppe` (on the first boot after a sysupgrade the copy
+in `sysupgrade.tgz`, otherwise the ROM default `on`), sets or checks the
+latch, unmounts, and loads econet-eth with `en75_ppe=1` only for `on`. A
+volume that won't mount or remount read-write, or `failsafe=` on the kernel
+command line, means plain Ethernet for that boot. A PPE insmod that has not
+returned after 300 s reboots, and the latch then turns the PPE off.
 
-Cost: the LAN now comes up after the overlay mount (econet-eth at ~14 s
-instead of before preinit). Early SSH still starts at ~9 s, but in a normal
-boot port 22 first accepted at 36.5 s, after netifd: lan1's link did not
-come up between the preinit address (~15 s) and netifd restarting the
-ports (~29 s). If init or netifd never run, the preinit address stays on
-lan1; that case is untested on the box.
+On the first boot after a sysupgrade, fstools sees the new overlay in its
+"pending" state and deletes its contents in `mount_root`, latch included
+(seen on the box). `lib/preinit/81_g2425g_ppe_latch` sets the latch again
+once the overlay is mounted.
+
+`uci-defaults/96-g2425g-ppe` sets both fw4 flow-offload flags once, when
+the PPE is loaded, and leaves an explicit `flow_offloading=0` alone; its
+marker `system.@system[0].g2425g_ppe_default` keeps a later Cortex Software
+or Off choice over sysupgrades. fw4 probes the device list and falls back to
+a software flowtable if hardware registration is unavailable.
+
+**Early SSH.** econet-eth now loads at ~6 s and early SSH listens at ~8.5 s.
+Stock `run_init` removed the preinit address from lan1 at ~13 s and netifd
+only put it on br-lan at ~27 s, so port 22 first accepted at ~33 s (also
+true of the earlier image that loaded the driver after `mount_root`).
+`15_early_ssh` now overrides `preinit_ip_deconfig` in dev images: lan1 keeps
+the address until br-lan has one (at most 180 s). Measured on the box: port
+22 first accepted at 20.2 s, on both an unclean and a clean reboot. That is
+lan1's link: it came up at 1 Gbit/s at 11.2 s, dropped, and only held once
+it fell back to 100 Mbit/s at 19.5 s (the bench cable). Release images keep
+the stock teardown.
 
 The procd service starts after netifd when PPE was requested or is active,
 including after a failed module insertion, and runs for the whole boot
@@ -209,7 +220,12 @@ after the voice service loaded the FXS stack, so its crash guard
 (`/etc/g2425g-voice/fxs-load-attempt`, cleared after 60 s up) kept the
 phone line down until `/etc/init.d/g2425g-voice retry`. The watchdog now
 clears that marker before its `reboot -f` when `/dev/en75xx-fxs0` exists
-(offline-tested; not yet in the image on the box). 22 offline cases pass.
+(in the image since `dev-ppe-early`).
+
+**Early-loader image (`dev-ppe-early`, 2026-12-03):** the upgrade boot came
+up with PPE on and the latch re-armed after fstools' wipe. An unclean reboot
+turned the PPE off through the early loader; switching it back on and a
+clean reboot kept it on. No kernel warnings. 31 offline cases pass.
 
 From the wired LAN client run
 `BOX_SSH=<ssh-helper> tools/test/perf-round4/ppe-firstboot.py` after the

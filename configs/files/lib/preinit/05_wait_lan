@@ -1,48 +1,117 @@
-# G-2425G: econet-eth is loaded from preinit, not /etc/modules-boot.d.
+# G-2425G: load econet-eth at the start of preinit, with the PPE (hardware
+# NAT) on unless /etc/econet-ppe says otherwise.
 #
-# The PPE (hardware NAT) setting lives on the overlay (/etc/econet-ppe), and
-# the driver can only enable the PPE when it is loaded: a reload with a
-# different setting has wedged the box. So 81_g2425g_ppe loads econet-eth
-# right after 80_mount_root, and then puts the preinit address (.254) on
-# lan1. The early SSH (15_early_ssh) is already listening and becomes
-# reachable at that point, still in preinit, before init and netifd.
+# The driver can only enable the PPE when it is loaded (reloading it with a
+# different setting has wedged the box), and the setting lives on the
+# overlay, which mount_root only mounts much later. So this hook reads the
+# overlay volume itself: UBI is attached by the kernel before preinit. It
+# mounts rootfs_data read-only, reads upper/etc/econet-ppe (or, on the first
+# boot after a sysupgrade, the copy in sysupgrade.tgz, or else the ROM
+# default) and unmounts it again before mount_root. Loading the driver this
+# early lets 10_indicate_preinit put the preinit address on lan1, so the
+# early SSH (15_early_ssh) is reachable from a few seconds into the boot.
 #
-# Two fallbacks keep SSH reachable when that step never comes:
-# - failsafe (which never reaches mount_root) loads plain Ethernet;
-# - if the overlay is still not mounted 60 s into preinit, plain Ethernet is
-#   loaded anyway, and the PPE stays off for this boot.
+# Off switch: echo off > /etc/econet-ppe, then reboot.
+#
+# Safety latch. upper/etc/econet-ppe.running is created before every boot
+# that loads the PPE and removed only by a clean shutdown (the
+# g2425g-ppe-watchdog service's stop). If it is still there, the previous
+# PPE boot ended in a hang, panic, hardware watchdog reset, forced recovery
+# reboot or power cut, so this boot writes "off" and uses plain Ethernet.
+# Whenever the volume can't be read or written (fresh volume, mount error,
+# failsafe requested on the kernel command line), the PPE stays off for
+# that boot.
 
-# g2425g_eth_load PPE: load econet-eth once (the first caller wins), wait for
-# lan1 and give it the preinit address. Returns 1 if it was already loaded.
+PPE_MNT=${PPE_MNT:-/tmp/.g2425g-ppe}
+
+# The rootfs_data volume's device. Its volume ID can change when sysupgrade
+# recreates the volumes, so look it up by name.
+g2425g_data_vol() {
+	local d
+
+	[ -n "$PPE_VOL" ] && { echo "$PPE_VOL"; return; }
+	for d in "${PPE_SYSUBI:-/sys/class/ubi}"/ubi*_*; do
+		[ "$(cat "$d/name" 2>/dev/null)" = rootfs_data ] && { echo "/dev/${d##*/}"; return; }
+	done
+}
+
+g2425g_kmsg() {
+	echo "g2425g-ppe: $*" > /dev/kmsg
+}
+
+# Sets ppe_enabled=1 if the PPE may be loaded on this boot.
+g2425g_ppe_decide() {
+	local m=$PPE_MNT up mode latch=0 rw=0
+
+	ppe_enabled=0
+	grep -q 'failsafe=' /proc/cmdline && return
+	mkdir -p "$m"
+	if ! mount -t ubifs -o ro "$(g2425g_data_vol)" "$m" 2>/dev/null; then
+		g2425g_kmsg "overlay volume not readable before mount_root, PPE off for this boot"
+		return
+	fi
+	up=$m/upper/etc
+
+	if [ -e "$up/econet-ppe" ]; then
+		mode=$(cat "$up/econet-ppe" 2>/dev/null)
+	elif [ -f "$m/sysupgrade.tgz" ]; then
+		mode=$(tar -xzOf "$m/sysupgrade.tgz" ./etc/econet-ppe 2>/dev/null ||
+			tar -xzOf "$m/sysupgrade.tgz" etc/econet-ppe 2>/dev/null)
+		[ -n "$mode" ] || mode=$(cat /etc/econet-ppe 2>/dev/null)
+	else
+		mode=$(cat /etc/econet-ppe 2>/dev/null)
+	fi
+	[ -e "$up/econet-ppe.running" ] && latch=1
+
+	if [ "$mode" = on ] || [ "$latch" = 1 ]; then
+		mount -o remount,rw "$m" 2>/dev/null && mkdir -p "$up" && rw=1
+	fi
+
+	if [ "$mode" = on ] && [ "$latch" = 1 ]; then
+		if [ "$rw" = 1 ]; then
+			printf '%s\n' off > "$up/econet-ppe.new" && mv -f "$up/econet-ppe.new" "$up/econet-ppe"
+			printf 'boot: PPE disabled: %s\n' 'the previous PPE boot did not shut down cleanly' \
+				>> "$up/econet-ppe-recovery.log"
+			rm -f "$up/econet-ppe.running"
+			sync
+		fi
+		g2425g_kmsg "previous PPE boot did not shut down cleanly, PPE off"
+	elif [ "$mode" = on ]; then
+		if [ "$rw" = 1 ] && : > "$up/econet-ppe.running" && sync; then
+			ppe_enabled=1
+		else
+			g2425g_kmsg "could not set the PPE latch, PPE off for this boot"
+		fi
+	elif [ "$latch" = 1 ] && [ "$rw" = 1 ]; then
+		# a recovery left the latch behind; clear it so switching back on works
+		rm -f "$up/econet-ppe.running"
+		sync
+	fi
+
+	umount "$m" 2>/dev/null || umount -l "$m"
+	rmdir "$m" 2>/dev/null
+}
+
 g2425g_eth_load() {
 	local i=0
 
-	mkdir /tmp/g2425g-eth.lock 2>/dev/null || return 1
-	insmod econet-eth en75_ppe="$1"
+	g2425g_ppe_decide
+	# A PPE insmod that never returns would hold up the boot while procd
+	# keeps feeding the hardware watchdog. Reboot instead; the latch then
+	# turns the PPE off on the next boot.
+	if [ "$ppe_enabled" = 1 ]; then
+		(
+			sleep 300
+			[ -e /tmp/g2425g-eth.loaded ] || reboot -f
+		) &
+	fi
+	insmod econet-eth en75_ppe="$ppe_enabled"
 	touch /tmp/g2425g-eth.loaded
 	while [ ! -e /sys/class/net/lan1 ] && [ $i -lt 10 ]; do
 		sleep 1
 		i=$((i + 1))
 	done
-	if [ -e /sys/class/net/lan1 ]; then
-		preinit_ip
-	else
-		echo "g2425g-eth: lan1 did not appear" >/dev/kmsg
-	fi
-	return 0
+	[ -e /sys/class/net/lan1 ] || g2425g_kmsg "lan1 did not appear"
 }
 
-g2425g_eth_fallback() {
-	(
-		sleep 60
-		g2425g_eth_load 0 &&
-			echo "g2425g-eth: overlay not mounted after 60 s, plain Ethernet loaded, PPE off" >/dev/kmsg
-	) &
-}
-
-g2425g_eth_failsafe() {
-	g2425g_eth_load 0
-}
-
-boot_hook_add preinit_main g2425g_eth_fallback
-boot_hook_add failsafe g2425g_eth_failsafe
+boot_hook_add preinit_main g2425g_eth_load

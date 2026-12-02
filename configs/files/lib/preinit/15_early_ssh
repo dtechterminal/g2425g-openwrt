@@ -1,14 +1,13 @@
 # G-2425G test images: SSH as early as possible in boot.
 #
-# Starts as a preinit_main hook right after preinit_ip (10_indicate_preinit),
-# before the failsafe wait, before init, netifd and every service. econet-eth
-# is loaded later in preinit, right after the overlay mounts, because it reads
-# the PPE setting from there (81_g2425g_ppe, helpers in 05_wait_lan); that
-# step then puts the preinit address (192.168.1.254) on the first LAN port,
-# and this daemon, already listening on all addresses, becomes reachable. The
-# daemon is not managed by procd, so it keeps running for the whole boot;
-# it listens on all addresses and stays reachable once netifd moves .254
-# onto br-lan (there is a gap of a few seconds while netifd takes the ports).
+# Starts as a preinit_main hook right after preinit_ip (10_indicate_preinit)
+# has put the preinit address (192.168.1.254) on the first LAN port, i.e.
+# before the failsafe wait, before init, netifd and every service.
+# econet-eth is loaded at the start of preinit by 05_wait_lan, which also
+# picks the PPE setting. The daemon is not managed by procd, so it keeps
+# running for the whole boot; it listens on all addresses and stays
+# reachable once netifd moves .254 onto br-lan (there is a gap of a few
+# seconds while netifd takes the ports).
 #
 # Key-only: root's key comes from /etc/dropbear/authorized_keys; password
 # logins are disabled (-s). The procd-managed dropbear runs on port 2222.
@@ -43,3 +42,31 @@ early_ssh() {
 }
 
 boot_hook_add preinit_main early_ssh
+
+# Stock preinit_ip_deconfig (10_indicate_preinit; this file is sourced later,
+# so this definition wins) runs from run_init at the end of preinit, ~13 s
+# into the boot: it removes the preinit address and takes lan1 down. netifd
+# only puts the address on br-lan at ~27 s, and lan1's link had not come up
+# in the few seconds before, so the early SSH was unreachable until then.
+# With the early SSH on, keep lan1 up with the preinit address until br-lan
+# has an IPv4 address (or 180 s have passed), then remove it.
+preinit_ip_deconfig() {
+	local dev=$pi_ifname
+
+	[ -n "$dev" ] && grep -q "$dev" /proc/net/dev || return 0
+	if [ ! -e /tmp/early_ssh.enabled ] || [ "$dev" != "${dev%.*}" ]; then
+		ip -4 address flush dev "$dev"
+		ip link set dev "${dev%.*}" down
+		[ "$dev" = "${dev%.*}" ] || ip link delete "$dev"
+		return 0
+	fi
+	(
+		i=0
+		while [ $i -lt "${EARLY_SSH_HOLD:-180}" ]; do
+			ip -4 -o address show dev br-lan 2>/dev/null | grep -q ' inet ' && break
+			sleep 1
+			i=$((i + 1))
+		done
+		ip -4 address flush dev "$dev"
+	) </dev/null >/dev/null 2>&1 &
+}

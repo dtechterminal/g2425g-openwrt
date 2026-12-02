@@ -1,0 +1,15 @@
+# G-2425G: set the PPE safety latch again once the overlay is mounted.
+#
+# 05_wait_lan sets /etc/econet-ppe.running on the overlay volume before it
+# loads econet-eth with the PPE. On the first boot after a sysupgrade the new
+# overlay is still in fstools' "pending" state, and mount_root deletes its
+# contents, latch included. Set it again here, so a hang later in that boot
+# still turns the PPE off on the next one.
+ppe_rearm_latch() {
+	[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] || return 0
+	[ -e /etc/econet-ppe.running ] && return 0
+	grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts || return 0
+	: > /etc/econet-ppe.running && sync
+}
+
+boot_hook_add preinit_main ppe_rearm_latch

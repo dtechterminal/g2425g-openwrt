@@ -1,6 +1,6 @@
 #!/bin/sh
 # G-2425G: PPE hardware NAT on by default (econet-eth loads with en75_ppe=1,
-# see /lib/preinit/81_g2425g_ppe), so point fw4's flowtable at the hardware.
+# see /lib/preinit/05_wait_lan), so point fw4's flowtable at the hardware.
 #
 # Runs once: the marker (system.@system[0].g2425g_ppe_default, kept over
 # sysupgrades) keeps a later Cortex "Software" or "Off" choice. An explicit
