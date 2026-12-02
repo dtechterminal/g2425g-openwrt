@@ -137,7 +137,7 @@ The voice chip's firmware isn't shipped. Copy it from your own box first:
 - [bhvym-sudo/openwrt-port-dev-nokia-G-2425G-a-](https://github.com/bhvym-sudo/openwrt-port-dev-nokia-G-2425G-a-): the first G-2425G RAM-boot port and its hardware notes.
 - [rajkosto's nokia-router-cfg-tool](https://gist.github.com/rajkosto/e2b2455d457cc2be82dbb5c85e22d708) (based on [0x41.cf's work](https://0x41.cf/reversing/2019/10/08/unlocking-nokia-g240wa.html)): Nokia config backup decryption.
 - [Sirherobrine23/airoha_voip](https://github.com/Sirherobrine23/airoha_voip) and [airoha_kernel](https://github.com/Sirherobrine23/airoha_kernel): the FXS/voice and GPON driver bases.
-- Inter font (OFL), Lucide icons (ISC).
+- Google Sans font (OFL; "Google Sans" is a trademark of Google LLC), Lucide icons (ISC).
 
 The Cortex UI is inspired by the layout and interaction style of UniFi Network. It
 contains no Ubiquiti code. Device pictures are product photos that your browser loads
