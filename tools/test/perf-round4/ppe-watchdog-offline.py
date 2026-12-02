@@ -17,9 +17,10 @@ def stubs(temp):
         # nc pops one outcome per call; when the script runs out the case ends.
         "nc": '''o=$(head -n 1 "$SEQ"); sed -i 1d "$SEQ"
 [ -n "$o" ] || { echo END >> "$MARK"; kill -TERM $PPID; exit 1; }
-test "$o" = ok''',
+[ "$o" = ok ] && exit 0
+echo $(( $(cat "$UPTIME") + 3 )) > "$UPTIME"; exit 1''',
         "timeout": 'shift; exec "$@"',
-        "sleep": 'echo SLEEP >> "$MARK"',
+        "sleep": 'echo SLEEP >> "$MARK"; echo $(( $(cat "$UPTIME") + $1 )) > "$UPTIME"',
         "ip": 'echo "default via 192.168.1.1 dev br-lan"',
         "pidof": 'test -n "$CALLS"',
         "asterisk": '''n=$(cat "$MARK.calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$MARK.calls"
@@ -43,6 +44,7 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4):
         f.unlink(missing_ok=True)
     log.write_text("")
     state.write_text("on\n")
+    (temp / "uptime").write_text("0\n")
     (temp / "seq").write_text("".join(o + "\n" for o in seq))
     (temp / "mounts").write_text(
         "/dev/ubi0_1 /overlay ubifs rw,noatime 0 0\n" if persistent else "tmpfs /overlay tmpfs rw 0 0\n")
@@ -51,7 +53,7 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4):
     (temp / "wd").write_text(src)
     env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MARK=str(log),
                SEQ=str(temp / "seq"), CALLS=calls, PPE_STATE=str(state), PPE_LOG=str(rlog),
-               PPE_GRACE="3", PPE_LIMIT="2", PPE_CALL_WAIT=str(call_wait))
+               PPE_GRACE="20", PPE_LIMIT="20", PPE_UPTIME=str(temp / "uptime"), UPTIME=str(temp / "uptime"), PPE_CALL_WAIT=str(call_wait))
     subprocess.run(["sh", str(temp / "wd")], env=env, timeout=10)
     assert not (temp / "sysrq").exists(), "sysrq fallback ran although reboot -f was called"
     return log.read_text().splitlines(), state.read_text().strip(), \
@@ -62,10 +64,10 @@ def watchdog_cases(temp):
     cases = [
         # name, nc outcomes, persistent, calls, call_wait, expect reboot, expect state, reason
         ("healthy", OK * 8, True, "", 4, False, "on", None),
-        ("never-up", FAIL * 3, True, "", 4, True, "off", "boot grace"),
+        ("never-up", FAIL * 2, True, "", 4, True, "off", "boot grace"),
         ("up-then-icmp-only", OK * 2 + FAIL * 2, True, "", 4, True, "off", "lost"),
         ("intermittent", (OK + FAIL) * 5 + OK, True, "", 4, False, "on", None),
-        ("ram-overlay", FAIL * 3, False, "", 4, True, "on", None),
+        ("ram-overlay", FAIL * 2, False, "", 4, True, "on", None),
         ("call-ends", OK + FAIL * 2, True, "2", 4, True, "off", "lost"),
         ("call-stuck", OK + FAIL * 2, True, "999", 4, True, "off", "lost"),
     ]

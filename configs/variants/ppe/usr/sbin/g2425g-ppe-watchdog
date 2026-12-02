@@ -2,17 +2,22 @@
 # PPE trial watchdog. Runs for the whole boot while the PPE was requested or
 # is loaded. A ping reply is not enough: an earlier PPE wedge still answered
 # ICMP but passed no TCP or UDP. Each check needs a TCP connection to the LAN
-# gateway. No good check within GRACE checks of boot, or LIMIT failed checks
-# in a row later, turns the PPE off and reboots. The reboot always happens,
-# even when the off switch could not be saved: the preinit latch then turns
-# the PPE off on the next boot.
+# gateway. No good check within GRACE seconds of the start, or no good check
+# for LIMIT seconds later, turns the PPE off and reboots. Limits are measured
+# in seconds of uptime, because a failed check itself takes ~9 s. The reboot
+# always happens, even when the off switch could not be saved: the preinit
+# latch then turns the PPE off on the next boot.
 
 STATE=${PPE_STATE:-/etc/econet-ppe}
 LOG=${PPE_LOG:-/etc/econet-ppe-recovery.log}
 INTERVAL=${PPE_INTERVAL:-5}
-GRACE=${PPE_GRACE:-36}         # 3 min at 5 s for the first good check
-LIMIT=${PPE_LIMIT:-12}         # 1 min of consecutive failures afterwards
+GRACE=${PPE_GRACE:-180}        # seconds to the first good check
+LIMIT=${PPE_LIMIT:-60}         # seconds without a good check afterwards
 CALL_WAIT=${PPE_CALL_WAIT:-120} # wait at most 10 min for a phone call to end
+
+now() {
+	cut -d. -f1 "${PPE_UPTIME:-/proc/uptime}"
+}
 
 gateway() {
 	ip -4 route show default dev br-lan 2>/dev/null |
@@ -56,19 +61,17 @@ recover() {
 	echo b > /proc/sysrq-trigger
 }
 
-fails=0
-seen_ok=0
+start=$(now)
+last_ok=
 while :; do
 	if lan_ok "$(gateway)"; then
-		[ "$seen_ok" = 1 ] || logger -t g2425g-ppe 'LAN gateway answers TCP with the PPE trial running'
-		fails=0
-		seen_ok=1
-	else
-		fails=$((fails + 1))
+		[ -n "$last_ok" ] || logger -t g2425g-ppe 'LAN gateway answers TCP with the PPE trial running'
+		last_ok=$(now)
 	fi
-	if [ "$seen_ok" = 0 ] && [ "$fails" -ge "$GRACE" ]; then
+	t=$(now)
+	if [ -z "$last_ok" ] && [ $((t - start)) -ge "$GRACE" ]; then
 		recover 'no TCP to the LAN gateway within the boot grace period'
-	elif [ "$seen_ok" = 1 ] && [ "$fails" -ge "$LIMIT" ]; then
+	elif [ -n "$last_ok" ] && [ $((t - last_ok)) -ge "$LIMIT" ]; then
 		recover 'TCP to the LAN gateway lost'
 	fi
 	sleep "$INTERVAL"
