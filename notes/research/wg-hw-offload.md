@@ -47,11 +47,42 @@ MT7663 exposes a read-only temperature sensor. Each fresh read calls
 `mt7615_mcu_get_temperature()`, submits a four-byte `THERMAL_CTRL`
 request and waits for the matching MCU reply. The on-router timer includes
 sysfs open/read/close, driver locking, the firmware operation and host
-scheduling. The probe could not connect after the separate Ethernet PPE
-trial took the router offline. It collected zero samples. No radio unbind,
-firmware reload or RF operation took place. This timing still needs a healthy
-router. Packet DMA, AEAD and batched completions need separate measurements.
+scheduling. On the recovered router (Linux 6.18.66), the stock MT7663
+completed this command in **2.021 ms median** as seen by the caller.
 [Sensor read path](https://github.com/openwrt/mt76/blob/0936617d/mt7615/init.c) · [Command and event parsing](https://github.com/openwrt/mt76/blob/0936617d/mt7615/mcu.c)
+
+| MT7663 sysfs operation | Samples | Min (µs) | Median (µs) | p95 (µs) | Max (µs) |
+|---|---:|---:|---:|---:|---:|
+| Read PHY index (host-only control) | 96 | 62.4 | 72.7 | 153.7 | 184.6 |
+| Read temperature (one MCU reply) | 96 | 1,841.4 | 2,021.0 | 2,066.7 | 2,201.0 |
+
+The router timed three runs per operation with 32 samples per run after three
+warm-ups each. The thermal run medians were 2,021.1, 2,019.6 and 2,021.0 µs.
+The timer uses the router's monotonic clock around each open/read/close, so
+SSH transit is outside the measurement. The p95 values use nearest rank.
+Both drivers stayed bound with both radios administratively disabled.
+The stock MT7603E driver exposed no hwmon temperature file on this boot.
+To repeat the measurement, cross-compile `hwmon-rtt.c` for the router, then
+run `sh stock-rtt.sh ./hwmon-rtt` from a RAM directory on the router under
+the host's box lock. [Timing tools](../../tools/test/wg-mcu)
+
+The router also timed reads of the four-byte vendor and device ID from each
+endpoint's PCI configuration space. The EN7528 controller sends a configuration
+read and waits for its completion. Each timed group used an already-open file
+descriptor and checked every returned ID. Times include the host syscall and
+driver. Each row summarizes 32 groups after three warm-ups. [PCI timing source](../../tools/test/wg-mcu/pcie-read-rtt.c)
+
+| Endpoint | Serial reads per group | Median group time (µs) | p95 (µs) |
+|---|---:|---:|---:|
+| MT7603E | 1 | 15.12 | 18.90 |
+| MT7603E | 8 | 113.72 | 114.66 |
+| MT7663 | 1 | 15.12 | 15.22 |
+| MT7663 | 8 | 113.72 | 130.94 |
+
+These reads exercise PCI configuration transactions. The thermal request
+exercises an MCU command with a four-byte payload. Timing a WireGuard
+batch requires packet DMA, the firmware transform and completion back to
+the host.
 
 ## Crypto results
 
@@ -105,6 +136,17 @@ back as `N` on the router. [CPU comparison and measurements](wg-offload.md)
 
 ## Other hardware and remaining work
 
+**Hold the WireGuard integration.** At 30 Mbit/s, 1,424-byte records arrive
+every 379.7 µs. The fastest simulated decrypt needs 117.2 million retired
+instructions per second at that rate, before transfers and completions.
+The follow-up reran the simulator with 64 fresh WireGuard records and
+reproduced 44,456 encrypt and 44,498 decrypt instructions per 1,424 bytes.
+Neither radio has a measured MCU clock, silicon AEAD rate, or completion
+time for a batch of these records. Firmware acceptance is untested on both
+chips. The control measurements give no physical throughput verdict at
+30 Mbit/s. Patch 731 has no radio backend to compare against a same-boot
+MIPS baseline.
+
 The EN7528 EIP-93 supports fixed AES, DES-family, ARC4 and hash functions.
 Neither WireGuard primitive is available. GDMA can copy buffers, QDMA and
 the PPE can move or classify frames, and the PON MAC has AES for GPON.
@@ -117,9 +159,10 @@ The missing hardware result is a computation request serviced by an actual
 radio MCU. A matching development firmware or a documented application
 runtime for either chip would enable the next comparison. A separately
 attached programmable USB accelerator could also run the same vectors and
-would need its own transfer-latency and CPU tests. At 90 Mbit/s of payload,
+would need its own transfer-latency and CPU tests. At 30 Mbit/s of payload,
 1,424 bytes out and 1,440 bytes back per encryption would require about
-22.6 MB/s of combined USB payload bandwidth before headers. With a working endpoint,
+7.54 MB/s of combined USB payload bandwidth before headers, rising to
+22.6 MB/s at 90 Mbit/s. With a working endpoint,
 measure one request and a batch with 1,424-byte buffers, then compare
 verified encrypt and decrypt throughput plus MIPS CPU cost before changing
 the WireGuard queues. No physical AEAD rate, host↔MCU AEAD latency,
