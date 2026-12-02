@@ -64,3 +64,23 @@ with tempfile.TemporaryDirectory() as directory:
         result = subprocess.check_output(["sh", "-c", "boot_hook_add() { :; }; insmod() { echo \"$*\"; };\n" + function + "\nppe_load_ethernet"], text=True)
         assert result.strip() == f"econet-eth en75_ppe={int(mode == 'on')}", result
         print(f"boot switch {mode}: pass")
+
+    service = (root / "etc/init.d/g2425g-ppe-watchdog").read_text()
+    service = service.replace("/etc/econet-ppe", str(modefile))
+    parameter = temp / "en75_ppe"
+    service = service.replace("/sys/module/econet_eth/parameters/en75_ppe", str(parameter))
+    procd = """
+procd_open_instance() { echo started; }
+procd_set_param() { :; }
+procd_close_instance() { :; }
+"""
+    for mode, value, expected_output in (("on", "", "started"), ("off", "N", ""), ("off", "Y", "started")):
+        modefile.write_text(mode + "\n")
+        if value:
+            parameter.write_text(value + "\n")
+        else:
+            parameter.unlink(missing_ok=True)
+        command = ["sh", "-c", procd + service + "\nstart_service"]
+        output = subprocess.check_output(command, text=True).strip()
+        assert output == expected_output, (mode, value, output)
+        print(f"service with switch {mode}, module {value or 'absent'}: pass")
