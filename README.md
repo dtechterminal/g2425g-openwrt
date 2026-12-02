@@ -23,7 +23,7 @@ OpenWrt fails to boot.
 | SQM/cake, WireGuard, adblock | ❌ | ❌ | ✅ |
 | Wi-Fi | ✅ | 🧪 WPA2, 2.4 GHz uncalibrated | ✅ WPA3, mainline mt76 |
 | Board LEDs and buttons | ✅ | ❌ LEDs unmapped | ✅ |
-| Offload | ✅ hardware NAT, QoS | ❌ | ✅ flow offload, crypto engine; 🧪 PPE hardware NAT |
+| Offload | ✅ hardware NAT, QoS | ❌ | ✅ hardware NAT (turns itself off if it gets stuck), flow offload, crypto engine |
 | Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 your box's firmware + Asterisk |
 | GPON fibre | ✅ | ❌ | ❌ |
 
