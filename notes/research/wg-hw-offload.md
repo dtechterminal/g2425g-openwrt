@@ -5,6 +5,8 @@ candidate MT7663 instruction set can run the cipher. An Andes N9 simulator
 produced the correct ciphertexts and tags, and the router's Linux crypto
 library independently matched the same 64 packet-format test cases.
 Neither radio has processed a WireGuard packet in this experiment.
+The MT7663 reloaded stock firmware twice and rejected the plaintext
+program's start request with status `0x02`.
 
 ## What the board and stock firmware expose
 
@@ -16,7 +18,7 @@ administrative state. It does not measure MCU idle time.
 |---|---|---|
 | What Linux loads | AP N9 image `mt7663_n9_rebb.bin`, 346,216 bytes, version `7663mp1827`, plus the 211,518-byte AP ROM patch | `mt7603_e2.bin`, 72,180 bytes, version `ap_pcie` |
 | What the host loader establishes | The driver acquires a patch-download semaphore and starts the vendor patch. The AP image has three region descriptors. All three set `FW_FEATURE_SET_ENCRYPT`, which the driver translates into encrypted download mode. | The trailer gives the version, build date and a 72,140-byte length. The uploader includes four further bytes and requests a response. |
-| Does ROM authenticate a replacement? | Unknown. The semaphore controls patch loading and the region flags select decryption. Neither supplies a signature verdict. | Unknown. The Linux trailer has no signature field. The device returns its own download and start status. |
+| What the replacement test exercises | The stock command transport accepts a RAM target and a plaintext download mode. The marker trial below checks transfer, start and execution separately. | The Linux trailer has no signature field. The earlier modified-image trial hit the same initialization timeout as the stock control. |
 | Instruction set | mt76 identifies the core as N9. Andes documents N9 as a 32-bit AndeStar V3 family. Little-endian GCC `-mcpu=n9` was tested in simulation. The exact silicon configuration is unverified. | MediaTek documents the PCIe interface and Wi-Fi DMA. The public product page and mt76 loader do not identify this MCU's instruction set. |
 | Memory and clock | The three **image region lengths** are 273,584, 57,616 and 14,736 bytes. They do not establish spare SRAM or the capacities of ILM, DLM and SYSRAM. The MCU clock is unverified. | The upload length establishes the size of this vendor program. MCU clock, working RAM and instruction memory capacities are unverified. |
 
@@ -25,14 +27,59 @@ boot ROM, local SRAM and DMA on a sibling with an SDIO host interface.
 The crystal frequency and PCIe link rate would each give the wrong input
 to a cipher-throughput estimate. [Andes N9 specification](https://www.andestech.com/en/products-solutions/andescore-processors/v3-n9/) · [MediaTek MT7663BSN brief](https://mediatek-marketing.files.svdcdn.com/production/documents/MT7663BSN-Datasheet-Brief_v1.3.pdf) · [MediaTek MT7603E specifications](https://www.mediatek.com/products/broadband-wifi/mt7603e)
 
-These observations use the package's existing firmware and the publicly
-available host loader. The firmware distribution license permits use and
-redistribution in unmodified binary form and restricts disassembly.
-No modified firmware or plaintext replacement was loaded, so there is no
-ROM acceptance or rejection code to report. The public LinkIt uploader
-identifies MT7687 and MT7697 as its targets. I found no firmware-side
-application entry or radio-off compute service for either of this board's
-two devices in the reviewed material. [MT7663 loader](https://github.com/openwrt/mt76/blob/0936617d/mt7615/mcu.c) · [MT7603E loader](https://github.com/openwrt/mt76/blob/0936617d/mt7603/mcu.c) · [Firmware license](https://github.com/openwrt/mt76/blob/0936617d/firmware/LICENSE) · [MediaTek LinkIt uploader](https://github.com/MediaTek-Labs/mt76x7-uploader)
+The stock control uses the package's unmodified firmware and follows the
+public host loader. The custom marker is built independently of the vendor
+image. The firmware distribution license permits use and redistribution
+in unmodified binary form and restricts disassembly. The public LinkIt
+uploader identifies MT7687 and MT7697 as its targets. [MT7663 loader](https://github.com/openwrt/mt76/blob/0936617d/mt7615/mcu.c) · [MT7603E loader](https://github.com/openwrt/mt76/blob/0936617d/mt7603/mcu.c) · [Firmware license](https://github.com/openwrt/mt76/blob/0936617d/firmware/LICENSE) · [MediaTek LinkIt uploader](https://github.com/MediaTek-Labs/mt76x7-uploader)
+
+### MT7663 stock reload and plaintext program
+
+On the G-2425G running Linux 6.18.66, the manual PCIe probe took ownership
+with the MT7663 doorbell and LPCTL sequence, stopped WPDMA, and applied the
+RGU and WPDMA resets used by mt76 initialization and teardown. The probe
+used DMA rings 3 and 15 for ROM downloads and running-firmware commands,
+respectively. Both stock loads found the ROM patch already resident
+(semaphore event `0x04`, status `0x01`). Each downloaded the three
+unmodified AP regions in mode `0x8000000f`. Both start requests received
+event `0x01` with zero status. The N9 ready bit raised `CONN_ON_MISC`
+from `0x00000002` to `0x00000006` in each cycle. `TOP_MISC2` remained
+zero. The stock firmware acknowledged `RESTART_DL` with event `0xef`
+and cleared N9 ready before the next load and before handing the device
+back. Stock `mt7615e` replied with 65 °C after rebind. [mt76 PCI initialization](https://github.com/openwrt/mt76/blob/0936617d/mt7615/pci_init.c) · [mt76 DMA setup](https://github.com/openwrt/mt76/blob/0936617d/mt7615/dma.c)
+
+The plaintext test uses a 256-byte freestanding N9 program linked at
+`0x00112c00`, the stock entry. It replaces a sentinel at `0x00112c80`
+with `0x4e395747` and samples the N9 cycle counter into the next word.
+Both words are in the downloaded chip RAM region. The host reads them
+through the MT7663 PCIe remap window. The download sends mode
+`0x80000000` with the reply bit set and encryption, key index and IV reset
+clear. The start command uses flags `0x03` for entry override and delayed
+calibration. mt76 interprets the trailer on the host side and sends raw
+regions and start commands over DMA. [Probe and marker sources](../../tools/test/wg-mcu/mt7663) · [mt76 BAR remap](https://github.com/openwrt/mt76/blob/0936617d/mt7615/init.c)
+
+The 2026-12-02 plaintext trial ran on the healthy `dev-perf-round4` boot.
+The simulator test build stored `0x4e395747` and a first counter sample
+of 4,100 cycles. The hardware session started with a 67 °C stock thermal
+reply and repeated both successful stock loads before sending the marker.
+
+| Stage | MT7663 result |
+|---|---|
+| ROM patch semaphore, command `0x10` | Event `0x04`, payload `01 00 00 00`. The stock patch was resident. |
+| Plaintext target, command `0x01` | `0x00112c00`, 256 bytes, mode `0x80000000`. Event `0x01`, payload `00 00 00 00`. |
+| Scatter, command `0xee` | The TX DMA index advanced. The remap window returned `0x00000000` for both the first image word and mailbox before start, where the file contained `0x12010046` and `0x3c93beef`. |
+| Start, command `0x02` | Event `0x01`, payload `02 00 00 00`. The probe returned `-EREMOTEIO` (`-140` on MIPS). |
+| Execution | The mailbox remained `0x00000000` through the 1.5 s poll (`-ETIMEDOUT`, `-145` on MIPS). `CONN_ON_MISC=00000002`, `TOP_MISC2=00000000`, `RGU=003c01d3`, `LPCTL=00030000`, `WPDMA=10001e75` before DMA teardown. |
+
+The target request was accepted and the start request returned an error
+for this payload. The DMA index confirms descriptor consumption, and the
+zero readback leaves SRAM contents unverified. The public loader gives no
+MT7663-specific meaning for status `0x02`. The probe could not establish
+an MCU clock or collect hardware AEAD results.
+
+After the trial the harness unloaded the probe and rebound `mt7615e`.
+The stock thermal reply was missing during the recovery poll, so the
+approved guard stayed armed with its reboot fallback enabled.
 
 ### Host-to-MCU transport
 
@@ -141,11 +188,10 @@ every 379.7 µs. The fastest simulated decrypt needs 117.2 million retired
 instructions per second at that rate, before transfers and completions.
 The follow-up reran the simulator with 64 fresh WireGuard records and
 reproduced 44,456 encrypt and 44,498 decrypt instructions per 1,424 bytes.
-Neither radio has a measured MCU clock, silicon AEAD rate, or completion
-time for a batch of these records. Firmware acceptance is untested on both
-chips. The control measurements give no physical throughput verdict at
-30 Mbit/s. Patch 731 has no radio backend to compare against a same-boot
-MIPS baseline.
+Silicon AEAD rate and completion time for a batch of these records remain
+unmeasured. The stock control measurements give no physical throughput
+verdict at 30 Mbit/s. Patch 731 has no radio backend to compare against a
+same-boot MIPS baseline.
 
 The EN7528 EIP-93 supports fixed AES, DES-family, ARC4 and hash functions.
 Neither WireGuard primitive is available. GDMA can copy buffers, QDMA and
@@ -193,6 +239,19 @@ The optional kernel comparator uses `kernel_check.c`, `Kbuild` and the
 generated `vectors.h` in an external module build directory. It has no
 device binding or network hooks. The test programs have no boot-time
 installation or router configuration.
+
+For the MT7663 probe, copy its `Kbuild`, C source and marker sources into
+a clean external module build directory. Build against the router's
+configured kernel tree with `ARCH=mips`, OpenWrt's MIPS tool prefix in
+`CROSS_COMPILE`, and the NDS32 tool prefix in `N9_CROSS_COMPILE`. Kbuild
+links the N9 program and embeds its raw text in `wg_mt7663_probe.ko`.
+With the box lock held, stage the module and both scripts in a fresh
+private tmpfs directory on the router. Run `sh ./stock-control.sh stock`
+for two stock cycles or `sh ./stock-control.sh plaintext` to add the
+marker trial. The script arms the approved guard with `start-stop-daemon`
+before the stock thermal query and PCI handoff. Keep the directory and
+its `ok` file until `kill -0` on the recorded guard PID reports that the
+process has exited.
 
 ## On-box firmware load test, MT7603E (2026-12-02, coordinator)
 

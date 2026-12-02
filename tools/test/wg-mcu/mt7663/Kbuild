@@ -1,0 +1,22 @@
+obj-m := wg_mt7663_probe.o
+
+N9_CROSS_COMPILE ?= nds32le-elf-
+targets += marker.elf marker.bin marker.inc
+
+quiet_cmd_marker_elf = N9      $@
+      cmd_marker_elf = $(N9_CROSS_COMPILE)gcc -mcpu=n9 -nostdlib \
+			-Wl,-Ttext=0x00112c00 -o $@ $<
+quiet_cmd_marker_bin = N9BIN   $@
+      cmd_marker_bin = $(N9_CROSS_COMPILE)objcopy -O binary -j .text $< $@
+quiet_cmd_marker_inc = GEN     $@
+      cmd_marker_inc = od -An -v -tx1 $< | \
+			sed 's/[[:xdigit:]]\{2\}/0x&,/g' > $@
+
+$(obj)/marker.elf: $(src)/marker.S $(src)/marker.h FORCE
+	$(call if_changed,marker_elf)
+$(obj)/marker.bin: $(obj)/marker.elf FORCE
+	$(call if_changed,marker_bin)
+$(obj)/marker.inc: $(obj)/marker.bin FORCE
+	$(call if_changed,marker_inc)
+$(obj)/wg_mt7663_probe.o: $(obj)/marker.inc
+CFLAGS_wg_mt7663_probe.o := -I$(obj)
