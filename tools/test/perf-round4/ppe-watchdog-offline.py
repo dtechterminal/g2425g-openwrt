@@ -96,7 +96,7 @@ def preinit_cases(temp):
         ("on-after-unclean", "on", True, True, "0", "off", False, True),
         ("on-ram-overlay", "on", False, False, "0", "on", False, False),
         ("off", "off", True, False, "0", "off", False, False),
-        ("off-with-latch", "off", True, True, "0", "off", True, False),
+        ("off-with-latch", "off", True, True, "0", "off", False, False),
         ("invalid", "maybe", True, False, "0", "maybe", False, False),
     ]:
         etc.mkdir(exist_ok=True)

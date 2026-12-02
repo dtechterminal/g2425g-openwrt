@@ -26,6 +26,10 @@ ppe_load_ethernet() {
 		else
 			: > /etc/econet-ppe.running && sync && enabled=1
 		fi
+	elif [ -e /etc/econet-ppe.running ]; then
+		# a recovery left the latch behind; clear it so switching back on works
+		rm -f /etc/econet-ppe.running
+		sync
 	fi
 	insmod econet-eth en75_ppe="$enabled"
 }

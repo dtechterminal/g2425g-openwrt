@@ -63,7 +63,7 @@ def check(box, ssh, http_url):
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink:
         source.connect((box, 53))
         client, sport = source.getsockname()
-        if ipaddress.IPv4Address(client) not in ipaddress.IPv4Network(f"{box}/24"):
+        if ipaddress.IPv4Address(client) not in ipaddress.IPv4Network(f"{box}/24", strict=False):
             raise RuntimeError("run from a wired client on the router's LAN subnet")
         router(f"ip route get {client} | grep -q ' dev br-lan '")
         sink.bind((client, 0))
@@ -95,6 +95,14 @@ def check(box, ssh, http_url):
 """
             router("nft -f -", rules)
             payload = secrets.token_bytes(48)
+            # A stateful firewall on this PC drops the hairpinned datagram,
+            # which arrives unsolicited from box:sport. Create the flow, then
+            # send one datagram from the sink along its reply direction so the
+            # PC's own conntrack treats both directions as established.
+            source.send(payload)
+            time.sleep(0.05)
+            sink.sendto(b"punch", (box, sport))
+            time.sleep(0.05)
             replies = 0
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
