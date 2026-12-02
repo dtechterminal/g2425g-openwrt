@@ -1,0 +1,42 @@
+From 05417728e96ee8380289fcc5b4dd127b47de6dc2 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Wed, 2 Dec 2026 15:21:29 +0530
+Subject: [PATCH] econet: prefer software for standalone AES-CBC
+
+On the EN7528 an EIP-93 transform sends small standalone CBC requests back to software and adds a repeatable 7% at 16 bytes. Hide the standalone transform from generic allocation. Keep EIP-93 authenc registration and priority for accelerated IPsec.
+
+Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
+---
+ ...-keep-standalone-AES-CBC-on-software.patch | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+ create mode 100644 target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
+
+diff --git a/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch b/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
+new file mode 100644
+index 0000000000..62f52faac7
+--- /dev/null
++++ b/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
+@@ -0,0 +1,23 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] crypto: eip93 - keep standalone AES-CBC on software on EN7528
++
++The EIP-93 fallback for short AES-CBC requests adds about 7% at 16
++bytes on EN7528 and generally matches software from 256 to 512 bytes.
++Keep standalone generic CBC requests on the software implementation.
++An internal algorithm flag also handles the first allocation before
++the CBC template has created the generic instance.
++
++Keep the hardware standalone implementation available for internal
++tests, and keep authenc at its existing hardware priority.
++
++--- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+++++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
++@@ -290,7 +290,7 @@
++ 			.cra_name = "cbc(aes)",
++ 			.cra_driver_name = "cbc(aes-eip93)",
++ 			.cra_priority = EIP93_CRA_PRIORITY,
++-			.cra_flags = CRYPTO_ALG_ASYNC |
+++			.cra_flags = CRYPTO_ALG_ASYNC | CRYPTO_ALG_INTERNAL |
++ 					CRYPTO_ALG_NEED_FALLBACK |
++ 					CRYPTO_ALG_KERN_DRIVER_ONLY,
++ 			.cra_blocksize = AES_BLOCK_SIZE,
