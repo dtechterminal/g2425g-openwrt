@@ -1,6 +1,6 @@
 # VPN throughput on the G-2425G: WireGuard and IPsec, baseline
 
-Status: 2026-12-01. Baseline ("before") on the running image; the "after" run is for the combined
+Status: 2026-12-02. Baseline ("before") on the 2026-12-01 image; WireGuard "after" on r38665+32 in §7; the "after" run is for the combined
 image (RPS spread, EIP-93 enabled, kernel with XFRM). Tools: `tools/bench/vpn/` (README there has
 exact usage). Evidence tags as elsewhere: **[V]** measured/verified on this box, **[I]** inference.
 
@@ -187,6 +187,53 @@ limit becomes the RX stack on whichever CPU takes the outer flow, not the engine
 EIP-93 IPsec should cost less CPU than WireGuard at equal throughput.** WireGuard's cipher on two cores
 (603 Mbit/s) is faster than the engine, but WireGuard pays the per-packet overhead that the CPU here
 cannot afford.
+
+## 7. After: r38665+32 (RPS on CPUs 2-3), WireGuard only (2026-12-02)
+
+Image r38665+32 (kernel built 2026-12-01 18:06): `eth0 rps_cpus` = `c` (CPUs 2-3, the other core; see
+`hw-accel.md` §5.1), RX coalescing 100 µs / 64, PPE off, EIP-93 not loaded. Still **no `CONFIG_XFRM`**,
+so no IPsec rows, and cryptobench was skipped (crypto is unchanged; its module would need a rebuild for
+this kernel). Same scripts and link: `run-all.sh -l after-r32-wg -b "plain wg" -p "wg" -c ""`, with iperf3
+hand-installed and removed (`apk list -I` and lsmod identical afterwards) [V].
+
+### 7.1 PC↔box over lan1 (100 Mbit/s): before → after
+
+| case | P | Mbit/s | CPU0 before → after | busiest CPU after | total before → after | /100Mb before → after |
+|---|---|---|---|---|---|---|
+| **WireGuard rx TCP** (box decrypts) | 1 | 90.1 → 90.1 | **98(80) → 83(41)** | CPU2 95(75) | 248 → 298 | 275 → 331 |
+| WireGuard rx TCP | 4 | 90.2 → 90.1 | **99(87) → 86(39)** | CPU2 98(77) | 266 → 311 | 295 → 345 |
+| WireGuard rx UDP | 4 | 90.0 → 90.0 | 97(78) → 75(32) | CPU2 92(71) | 220 → 261 | 244 → 290 |
+| **WireGuard tx TCP** (box encrypts) | 1 | 90.0 → 90.1 | 75(56) → 59(35) | CPU0/2 59 | 177 → 206 | 197 → 229 |
+| WireGuard tx TCP | 4 | 90.1 → 90.3 | 80(63) → 62(36) | CPU2 72(45) | 216 → 237 | 240 → 262 |
+| WireGuard tx UDP | 4 | 90.0 → 90.0 | 51(17) → 60(17) | CPU3 69 | 196 → 224 | 218 → 249 |
+
+(The 1-stream RX UDP row passed at 75.6 Mbit/s after vs 89.7 before: one step at 90 lost 0.5-1% and the
+stepper stops at the first failing step. The 4-stream row reached 90.0 with 0% loss.)
+
+### 7.2 Box-only (box does both ends): before → after
+
+| case | P | Mbit/s before → after | total before → after | /100Mb before → after |
+|---|---|---|---|---|
+| WireGuard TCP | 1 | 107.1 → 105.3 | 343 → 349 | 320 → 331 |
+| WireGuard TCP | 4 | 101.3 → 95.9 | 341 → 346 | 337 → 361 |
+| WireGuard UDP | 4 | 101.2 → 94.3 | 374 → 371 | 370 → 393 |
+
+### 7.3 What it shows
+
+- **The CPU0 wall is gone, as predicted in §5.** The receive softirq moved: CPU0 softirq fell from 75-87%
+  to 32-41%, and CPU2 now carries 71-77%. A single WireGuard peer is one outer UDP flow, so RPS hands it
+  to **one** CPU of the other core, which is now the busiest (92-98%).
+- **Total CPU per Mbit/s went up 15-20%** (RX TCP 275 → 331, TX TCP 197 → 229). The packet now crosses
+  cores (CPU0 NAPI → CPU2 IP/UDP/WireGuard enqueue → the per-CPU decrypt workers), which costs cache
+  traffic and an IPI per batch. On a 100 Mbit link that is the price of the headroom: no CPU is pinned
+  at 99% any more, so the box can take other load (routing, Wi-Fi, the web UI) while the tunnel runs.
+- **The headroom at 90 Mbit/s is now on CPU2 (92-98%)**, so the box-terminated WireGuard ceiling stays
+  near 100 Mbit/s for **one** peer. Several peers (several outer flows) spread over CPUs 2 and 3; a
+  single peer above 100 Mbit/s would need the econet_eth RX itself spread (RSS-like multi-queue, which
+  this QDMA has only as 4 IRQ banks, `chip-docs.md` §5.4) or the per-packet work cut.
+- Box-only runs are within noise of before (both ends on one box already used every CPU).
+- **Takeaway:** keep RPS (CPU0 is free for everything else, one stuck CPU no longer stalls the box), but
+  it is not a WireGuard speed-up. Per-packet cost, not crypto, remains the limit (§5).
 
 ## 6. "After" checklist (combined image)
 
