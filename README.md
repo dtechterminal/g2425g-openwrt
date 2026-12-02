@@ -10,6 +10,25 @@ OpenWrt fails to boot.
 > **Experimental.** It works as a LAN router or access point. **GPON (fibre) doesn't work yet**,
 > so it can't replace the ONT on a fibre line.
 
+## Why this firmware
+
+| | Stock Nokia | Other OpenWrt ports | This firmware |
+|---|---|---|---|
+| Install | — | ❌ UART RAM boot only, no partition map | ✅ from the stock shell, no UART; slot B, stock kept |
+| Bad boot | — | — | ✅ one-shot trial, falls back to stock |
+| Images and updates | ISP-managed | ❌ not in OpenWrt; no flash image | ✅ releases, sysupgrade, in-UI notices |
+| Linux | 3.18.21 | EN7528 on snapshots only | ✅ 6.18 LTS, OpenWrt main |
+| Root, open source | ❌ needs config-file tricks | root; the repo has no licence | ✅ GPL-2.0, TR-069 optional (off) |
+| Web UI | ✅ Nokia UI | ❌ none | ✅ Cortex, UniFi-style |
+| SQM/cake, WireGuard, adblock | ❌ | ❌ | ✅ |
+| Wi-Fi | ✅ | 🧪 WPA2, 2.4 GHz uncalibrated | ✅ WPA3, mainline mt76 |
+| Board LEDs and buttons | ✅ | ❌ LEDs unmapped | ✅ |
+| Offload | ✅ hardware NAT, QoS | ❌ | ✅ flow offload, crypto engine; 🧪 PPE hardware NAT |
+| Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 your box's firmware + Asterisk |
+| GPON fibre | ✅ | ❌ | ❌ |
+
+Details: [the community port](notes/research/community-port.md), [upstream OpenWrt](notes/research/upstream-openwrt.md).
+
 ## Screenshots
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png"><img src="docs/screenshots/dashboard-light.png" alt="Dashboard" width="720"></picture>
