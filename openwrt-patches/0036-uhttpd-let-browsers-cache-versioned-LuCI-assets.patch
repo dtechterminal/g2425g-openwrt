@@ -1,0 +1,81 @@
+From bb4b1dcfb2ae2e034607731b9acb453eb9af5aa6 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Wed, 2 Dec 2026 12:32:22 +0530
+Subject: [PATCH 36/36] uhttpd: let browsers cache versioned LuCI assets
+
+Send a bounded private immutable cache hint for GET and HEAD of versioned LuCI JS, CSS, icons and fonts. Retain the hint on 304 responses.
+
+Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
+---
+ .../910-cache-versioned-luci-assets.patch     | 59 +++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+ create mode 100644 package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch
+
+diff --git a/package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch b/package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch
+new file mode 100644
+index 0000000000..1f32e48598
+--- /dev/null
++++ b/package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch
+@@ -0,0 +1,59 @@
++--- a/file.c
+++++ b/file.c
++@@ -628,8 +628,38 @@
++ 	close(cl->dispatch.file.fd);
++ }
++ 
+++/* LuCI versions its public CSS, scripts and images in their URLs. */
+++static bool uh_file_versioned_luci(struct client *cl, struct path_info *pi)
+++{
+++	const char *version;
+++	const char *ext;
+++
+++	if ((cl->request.method != UH_HTTP_MSG_GET &&
+++	     cl->request.method != UH_HTTP_MSG_HEAD) ||
+++	    pi->info || strncmp(pi->name, "/luci-static/", 13) ||
+++	    !pi->query || strncmp(pi->query, "v=", 2))
+++		return false;
+++
+++	version = pi->query + 2;
+++	if (!*version || version[strspn(version,
+++			"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-")])
+++		return false;
+++
+++	ext = strrchr(pi->name, '.');
+++	return ext && (!strcmp(ext, ".js") || !strcmp(ext, ".css") ||
+++		       !strcmp(ext, ".svg") || !strcmp(ext, ".woff2") ||
+++		       !strcmp(ext, ".ico"));
+++}
+++
+++static void uh_file_luci_cache_header(struct client *cl)
+++{
+++	ustream_printf(cl->us, "Cache-Control: private, max-age=86400, immutable\r\n");
+++}
+++
++ static void uh_file_data(struct client *cl, struct path_info *pi, int fd)
++ {
+++	bool versioned = uh_file_versioned_luci(cl, pi);
+++
++ 	/* test preconditions */
++ 	if (!cl->dispatch.no_cache &&
++ 	    (!uh_file_if_modified_since(cl, &pi->stat) ||
++@@ -637,6 +667,8 @@
++ 	     !uh_file_if_range(cl, &pi->stat) ||
++ 	     !uh_file_if_unmodified_since(cl, &pi->stat) ||
++ 	     !uh_file_if_none_match(cl, &pi->stat))) {
+++		if (versioned && cl->http_code == 304)
+++			uh_file_luci_cache_header(cl);
++ 		ustream_printf(cl->us, "\r\n");
++ 		uh_request_done(cl);
++ 		close(fd);
++@@ -645,6 +677,8 @@
++ 
++ 	/* write status */
++ 	uh_file_response_200(cl, &pi->stat);
+++	if (versioned)
+++		uh_file_luci_cache_header(cl);
++ 
++ 	ustream_printf(cl->us, "Content-Type: %s\r\n",
++ 			   uh_file_mime_lookup(pi->phys));
+-- 
+2.56.1
+

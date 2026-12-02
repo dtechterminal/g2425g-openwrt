@@ -1,0 +1,148 @@
+From 1cece4e20e2a4c9bcd0d08600409c8faafb6c8ef Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Wed, 2 Dec 2026 12:32:22 +0530
+Subject: [PATCH 35/36] build: add per-package target optimization overrides
+
+Replace -Os with -O2 for listed source packages and invalidate their prepare stamps when the selection changes. Pass the selection to CMake projects that otherwise append their own -Os flag.
+
+Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
+---
+ include/cmake.mk                                    |  1 +
+ include/package.mk                                  |  7 +++++++
+ .../900-honor-openwrt-package-optimization.patch    | 12 ++++++++++++
+ .../900-honor-openwrt-package-optimization.patch    | 12 ++++++++++++
+ .../900-honor-openwrt-package-optimization.patch    | 12 ++++++++++++
+ .../900-honor-openwrt-package-optimization.patch    | 13 +++++++++++++
+ toolchain/Config.in                                 |  9 +++++++++
+ 7 files changed, 66 insertions(+)
+ create mode 100644 package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch
+ create mode 100644 package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch
+ create mode 100644 package/system/uci/patches/900-honor-openwrt-package-optimization.patch
+ create mode 100644 package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch
+
+diff --git a/include/cmake.mk b/include/cmake.mk
+index 8c41022091..642d06ab63 100644
+--- a/include/cmake.mk
++++ b/include/cmake.mk
+@@ -102,6 +102,7 @@ define Build/Configure/Default
+ 			-DCMAKE_SYSTEM_VERSION=1 \
+ 			-DCMAKE_SYSTEM_PROCESSOR=$(ARCH) \
+ 			-DCMAKE_BUILD_TYPE=$(if $(CONFIG_DEBUG),RelWithDebInfo,Release) \
++			$(if $(PKG_O2_LISTED),-DOPENWRT_PKG_OPTIMIZATION=-O2) \
+ 			-DCMAKE_C_FLAGS_RELEASE="-DNDEBUG" \
+ 			-DCMAKE_CXX_FLAGS_RELEASE="-DNDEBUG" \
+ 			-DCMAKE_C_COMPILER_LAUNCHER="$(CMAKE_C_COMPILER_LAUNCHER)" \
+diff --git a/include/package.mk b/include/package.mk
+index 2823bad2c1..7c7d4d9f63 100644
+--- a/include/package.mk
++++ b/include/package.mk
+@@ -42,6 +42,13 @@ ifeq ($(call pkg_build_flag,iremap,1),1)
+   IREMAP_CFLAGS = $(call iremap,$(PKG_BUILD_DIR),$(notdir $(PKG_BUILD_DIR))) $(IREMAP_STAGING_DIR)
+   TARGET_CFLAGS += $(IREMAP_CFLAGS)
+ endif
++# Re-prepare listed packages when changing the optimization level. Some
++# build systems cache compiler flags when the build directory is created.
++ifneq ($(filter $(PKG_NAME),$(call qstrip,$(CONFIG_PKG_O2))),)
++  TARGET_CFLAGS := $(patsubst -Os,-O2,$(TARGET_CFLAGS))
++  PKG_O2_LISTED := 1
++  PKG_PREPARED_DEPENDS += PKG_O2_LISTED
++endif
+ # CONFIG_PKG_NO_MIPS16 names source packages (PKG_NAME) that an image wants as
+ # plain MIPS32 although USE_MIPS16 is on, typically the hot ones (interpreters,
+ # codecs, web/RPC servers), without patching each feed Makefile. Listing a
+diff --git a/package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch b/package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch
+new file mode 100644
+index 0000000000..fca3cafbf4
+--- /dev/null
++++ b/package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch
+@@ -0,0 +1,12 @@
++--- a/CMakeLists.txt
+++++ b/CMakeLists.txt
++@@ -9,7 +9,8 @@
++ 	ADD_DEFINITIONS(-Wextra -Werror=implicit-function-declaration)
++ 	ADD_DEFINITIONS(-Wformat -Werror=format-security)
++ ENDIF()
++-ADD_DEFINITIONS(-Os -std=gnu99 -g3 -Wmissing-declarations -Wno-unused-parameter)
+++set(OPENWRT_PKG_OPTIMIZATION "-Os" CACHE STRING "Target optimization level")
+++ADD_DEFINITIONS(${OPENWRT_PKG_OPTIMIZATION} -std=gnu99 -g3 -Wmissing-declarations -Wno-unused-parameter)
++ 
++ OPTION(BUILD_LUA "build Lua plugin" ON)
++ OPTION(BUILD_EXAMPLES "build examples" ON)
+diff --git a/package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch b/package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch
+new file mode 100644
+index 0000000000..b4b0bd3fe7
+--- /dev/null
++++ b/package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch
+@@ -0,0 +1,12 @@
++--- a/CMakeLists.txt
+++++ b/CMakeLists.txt
++@@ -5,7 +5,8 @@
++ INCLUDE (CheckFunctionExists)
++ 
++ SET(CMAKE_SHARED_LIBRARY_LINK_C_FLAGS "")
++-ADD_DEFINITIONS(-D_FILE_OFFSET_BITS=64 -Os -Wall -Werror -Wmissing-declarations --std=gnu99 -g3)
+++set(OPENWRT_PKG_OPTIMIZATION "-Os" CACHE STRING "Target optimization level")
+++ADD_DEFINITIONS(-D_FILE_OFFSET_BITS=64 ${OPENWRT_PKG_OPTIMIZATION} -Wall -Werror -Wmissing-declarations --std=gnu99 -g3)
++ 
++ OPTION(TLS_SUPPORT "TLS support" ON)
++ OPTION(LUA_SUPPORT "Lua support" ON)
+diff --git a/package/system/uci/patches/900-honor-openwrt-package-optimization.patch b/package/system/uci/patches/900-honor-openwrt-package-optimization.patch
+new file mode 100644
+index 0000000000..6dc21cfe1f
+--- /dev/null
++++ b/package/system/uci/patches/900-honor-openwrt-package-optimization.patch
+@@ -0,0 +1,12 @@
++--- a/CMakeLists.txt
+++++ b/CMakeLists.txt
++@@ -10,7 +10,8 @@
++ 	ADD_DEFINITIONS(-Wextra -Werror=implicit-function-declaration)
++ 	ADD_DEFINITIONS(-Wformat -Werror=format-security -Werror=format-nonliteral)
++ ENDIF()
++-ADD_DEFINITIONS(-Os -std=gnu99 -g3 -Wmissing-declarations -Wno-unused-parameter)
+++set(OPENWRT_PKG_OPTIMIZATION "-Os" CACHE STRING "Target optimization level")
+++ADD_DEFINITIONS(${OPENWRT_PKG_OPTIMIZATION} -std=gnu99 -g3 -Wmissing-declarations -Wno-unused-parameter)
++ ADD_DEFINITIONS(-DUCI_PREFIX="${CMAKE_INSTALL_PREFIX}")
++ 
++ 
+diff --git a/package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch b/package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch
+new file mode 100644
+index 0000000000..1d8de27671
+--- /dev/null
++++ b/package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch
+@@ -0,0 +1,13 @@
++--- a/CMakeLists.txt
+++++ b/CMakeLists.txt
++@@ -14,8 +14,9 @@
++ 
++ option(BUILD_OPTIMIZE_SIZE "Optimize for size" ON)
++ if(BUILD_OPTIMIZE_SIZE)
+++set(OPENWRT_PKG_OPTIMIZATION "-Os" CACHE STRING "Target optimization level")
++   add_compile_options(
++-    -Os
+++    ${OPENWRT_PKG_OPTIMIZATION}
++   )
++ endif()
++ 
+diff --git a/toolchain/Config.in b/toolchain/Config.in
+index fb5fa34b92..22b00843aa 100644
+--- a/toolchain/Config.in
++++ b/toolchain/Config.in
+@@ -13,6 +13,15 @@ menuconfig TARGET_OPTIONS
+ 		help
+ 		  Optimizations to use when building for the target host.
+ 
++	config PKG_O2
++		string "Packages to optimize for speed"
++		default ""
++		help
++		  Space-separated list of source package names (PKG_NAME) for
++		  which to replace the target -Os compiler flag with -O2.
++		  Packages that override the target optimization themselves
++		  can still use their own optimization flags.
++
+ 	config SOFT_FLOAT
+ 		bool "Use software floating point by default" if TARGET_OPTIONS
+ 		default y if !HAS_FPU
+-- 
+2.56.1
+
