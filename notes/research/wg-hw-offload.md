@@ -193,3 +193,11 @@ The optional kernel comparator uses `kernel_check.c`, `Kbuild` and the
 generated `vectors.h` in an external module build directory. It has no
 device binding or network hooks. The test programs have no boot-time
 installation or router configuration.
+
+## On-box firmware load test, MT7603E (2026-12-02, coordinator)
+
+- The MT7603E RAM firmware (`mt7603_e2.bin`, 72,180 B) is **plaintext**: its debug strings and source paths are readable (e.g. `src/wifi_uni_mac/ROM/nic/hal/MT7603/hal_rom.c`). The trailer gives `dl_len` 72,140. The driver downloads `dl_len + 4` bytes. The extra word (`0xbafc0ded`) matched none of the 32 common CRC-32 variants tried over the image (CRC-32 and CRC-32C polynomials, both bit orders, init and final XOR each 0 or all ones). Its role is unknown.
+- **Test:** one byte changed in an unused log string (`WatchDogResetAndes` → `watchDog…`), loaded through `firmware_class.path`, then the PCI function unbound and rebound on `mt7603e`. Guard: restore path and driver after 120 s, then `reboot -f` after 60 s more unless confirmed.
+- **Result: inconclusive.** The modified image failed with "Timeout waiting for firmware to initialize" (-EIO). **The stock image fails the same way** after the same unbind/rebind, even after a PCI function reset (`reset_method`: pm, bus). After `mt7603_mcu_exit()` (MCU restart on unbind), the chip doesn't return to the ROM-ready state the driver expects within its 500 ms poll. So a runtime rebind can't tell "image rejected" from "chip not re-initialisable".
+- Side effects: the 2.4 GHz radio (disabled in the owner's config) stays unbound until the next reboot. Unbinding printed `__netif_napi_del_locked` and `page_pool_disable_direct_recycling` warnings in `mt76_dma_cleanup`, an mt76 teardown issue, harmless here. No other effect: LAN, WAN and the phone line were unaffected.
+- **Next step for a valid answer:** test at first probe after a reboot. A one-shot boot-time `firmware_class.path` (e.g. a preinit hook that copies the test blob to /tmp and sets the path before `mt7603e` loads), with the stock path restored on the following boot. That needs the owner's OK for the reboots. The alternative is to find the chip-level reset mt76's full-reset path uses (`mt7603_mac_watchdog_reset` / WPDMA + `MT_TOP_MISC2` handling) and replicate it in a private loader module.
