@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -39,8 +40,15 @@ def check(box, ssh, http_url):
     subprocess.run(["nslookup", "openwrt.org", box], stdout=subprocess.DEVNULL,
                    check=True, timeout=10)
     tls = ssl._create_unverified_context()  # LuCI uses a locally generated certificate.
-    with urllib.request.urlopen(http_url, context=tls, timeout=10) as response:
-        if response.status != 200 or b"luci" not in response.read(262144).lower():
+    try:
+        response = urllib.request.urlopen(http_url, context=tls, timeout=10)
+    except urllib.error.HTTPError as error:
+        if error.code != 403:
+            raise
+        response = error  # LuCI uses 403 when it renders its login form.
+    with response:
+        page = response.read(262144)
+        if b"luci_username" not in page or b"luci_password" not in page:
             raise RuntimeError("LuCI login page did not load")
     print("DNS and LuCI checks passed", flush=True)
 
