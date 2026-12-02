@@ -1,0 +1,24 @@
+From db2c5d65d52ccd18a7230146ed3dca9cf064a18a Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Wed, 2 Dec 2026 15:11:40 +0530
+Subject: [PATCH] kernel: install the CBC template with EIP-93
+
+The EIP-93 skcipher initialization allocates a software CBC fallback of the same algorithm. Include the CBC template with the driver so a registered accelerated CBC transform can be opened on a fresh image.
+
+Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
+---
+ package/kernel/linux/modules/crypto.mk | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/package/kernel/linux/modules/crypto.mk b/package/kernel/linux/modules/crypto.mk
+index c55537f4e2..e5a8297890 100644
+--- a/package/kernel/linux/modules/crypto.mk
++++ b/package/kernel/linux/modules/crypto.mk
+@@ -554,6 +554,7 @@ define KernelPackage/crypto-hw-eip93
+   TITLE:=MTK EIP93 crypto module
+   DEPENDS:=@(TARGET_ramips_mt7621||TARGET_airoha||TARGET_econet_en7528) \
+ 	+kmod-crypto-authenc \
++	+kmod-crypto-cbc \
+ 	+kmod-crypto-des \
+ 	+kmod-crypto-md5 \
+ 	+kmod-crypto-sha1 \
