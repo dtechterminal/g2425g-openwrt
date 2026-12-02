@@ -1,0 +1,9 @@
+Alexander Traud wrote the original Asterisk AMR code and released it under
+the Unlicense (LICENSE in the upstream archive).
+
+Source revision: 420ab33f236e15955351e45bf9fbb256228afe21
+https://github.com/traud/asterisk-amr
+
+The core patch rebases codec_amr.patch to Asterisk 23.2.2. The module patch
+adapts codec_amr and res_format_attr_amr to AMR-NB and retains the upstream
+Unlicense. The translators link to Apache-2.0 OpenCORE AMR-NB.

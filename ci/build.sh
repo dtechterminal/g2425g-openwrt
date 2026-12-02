@@ -107,6 +107,8 @@ prepare_feeds() {
 		log "feeds: already at the pinned revisions"
 	fi
 	(cd "$OPENWRT_DIR" && ./scripts/feeds install -a >/dev/null)
+	install -C -m 0644 "$TOP"/packages/asterisk-codec-amr/patches-asterisk/*.patch \
+		"$OPENWRT_DIR/feeds/telephony/net/asterisk/patches/"
 	for p in "$TOP"/packages/*/; do
 		p=${p%/}
 		# never even offer the package that installs the owner's DXS blobs

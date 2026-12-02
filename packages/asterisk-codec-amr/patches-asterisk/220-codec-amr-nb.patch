@@ -1,0 +1,102 @@
+From: Alexander Traud
+Subject: [PATCH] Register the built-in AMR-NB format on Asterisk 23.2.2
+
+Rebased from Alexander Traud's codec_amr.patch (Unlicense):
+https://github.com/traud/asterisk-amr/tree/420ab33f236e15955351e45bf9fbb256228afe21
+
+Keep AMR-NB only and append it to preserve the existing built-in codec IDs.
+The codec module now calls Asterisk's RTP format load/unload API in place of
+Traud's static rtp_engine.c table entries. The format is advertised only
+while the transcoder is loaded.
+
+diff --git a/include/asterisk/format_cache.h b/include/asterisk/format_cache.h
+index 20b9d3a..36f79a2 100644
+--- a/include/asterisk/format_cache.h
++++ b/include/asterisk/format_cache.h
+@@ -213,6 +213,11 @@ extern struct ast_format *ast_format_siren7;
+  */
+ extern struct ast_format *ast_format_opus;
+ 
++/*!
++ * \brief Built-in cached AMR-NB format.
++ */
++extern struct ast_format *ast_format_amr;
++
+ /*!
+  * \brief Built-in cached Codec 2 format.
+  */
+diff --git a/main/codec_builtin.c b/main/codec_builtin.c
+index 0c02c65..7609b6b 100644
+--- a/main/codec_builtin.c
++++ b/main/codec_builtin.c
+@@ -780,6 +780,29 @@ static struct ast_codec opus = {
+ 	.quality = 75,
+ };
+ 
++static int amr_samples(struct ast_frame *frame)
++{
++	return frame->datalen >= 2 ? 160 : 0;
++}
++
++static int amr_length(unsigned int samples)
++{
++	/* Upper bound: a mode 7 octet-aligned RTP packet per 20 ms. */
++	return ((samples + 159) / 160) * 33;
++}
++
++static struct ast_codec amr = {
++	.name = "amr",
++	.description = "AMR-NB",
++	.type = AST_MEDIA_TYPE_AUDIO,
++	.sample_rate = 8000,
++	.minimum_ms = 20,
++	.maximum_ms = 20,
++	.default_ms = 20,
++	.samples_count = amr_samples,
++	.get_length = amr_length,
++};
++
+ static struct ast_codec jpeg = {
+ 	.name = "jpeg",
+ 	.description = "JPEG image",
+@@ -1003,6 +1026,7 @@ int ast_codec_builtin_init(void)
+ 	res |= CODEC_REGISTER_AND_CACHE_NAMED("silk12", silk12);
+ 	res |= CODEC_REGISTER_AND_CACHE_NAMED("silk16", silk16);
+ 	res |= CODEC_REGISTER_AND_CACHE_NAMED("silk24", silk24);
++	res |= CODEC_REGISTER_AND_CACHE(amr);
+ 
+ 	return res;
+ }
+diff --git a/main/format_cache.c b/main/format_cache.c
+index 74aa0fe..51ab2be 100644
+--- a/main/format_cache.c
++++ b/main/format_cache.c
+@@ -220,6 +220,11 @@ struct ast_format *ast_format_siren7;
+  */
+ struct ast_format *ast_format_opus;
+ 
++/*!
++ * \brief Built-in cached AMR-NB format.
++ */
++struct ast_format *ast_format_amr;
++
+ /*!
+  * \brief Built-in cached codec2 format.
+  */
+@@ -340,6 +345,7 @@ static void format_cache_shutdown(void)
+ 	ao2_replace(ast_format_siren14, NULL);
+ 	ao2_replace(ast_format_g719, NULL);
+ 	ao2_replace(ast_format_opus, NULL);
++	ao2_replace(ast_format_amr, NULL);
+ 	ao2_replace(ast_format_codec2, NULL);
+ 	ao2_replace(ast_format_jpeg, NULL);
+ 	ao2_replace(ast_format_png, NULL);
+@@ -432,6 +438,8 @@ static void set_cached_format(const char *name, struct ast_format *format)
+ 		ao2_replace(ast_format_g719, format);
+ 	} else if (!strcmp(name, "opus")) {
+ 		ao2_replace(ast_format_opus, format);
++	} else if (!strcmp(name, "amr")) {
++		ao2_replace(ast_format_amr, format);
+ 	} else if (!strcmp(name, "jpeg")) {
+ 		ao2_replace(ast_format_jpeg, format);
+ 	} else if (!strcmp(name, "png")) {

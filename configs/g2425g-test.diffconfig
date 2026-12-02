@@ -40,10 +40,8 @@ CONFIG_PACKAGE_asterisk-bridge-simple=m
 CONFIG_PACKAGE_asterisk-chan-en75xx=m
 CONFIG_PACKAGE_asterisk-codec-alaw=m
 CONFIG_PACKAGE_asterisk-codec-ulaw=m
-# AMR-NB codec for IMS/VoLTE. opencore-amr cross-compiles clean (libopencore-amrnb
-# .so ~143 KB). asterisk-codec-amr is NOT enabled yet: it needs Traud's
-# Asterisk-13 format-cache/codec-builtin/rtp-engine patches rebased to 23.2.2 and
-# tested on the box (see notes/research/ims-voice.md).
+# AMR-NB for native IMS voice, packaged alongside the G.711 codecs.
+CONFIG_PACKAGE_asterisk-codec-amr=m
 CONFIG_PACKAGE_libopencore-amrnb=y
 CONFIG_PACKAGE_libopencore-amrwb=m
 CONFIG_PACKAGE_asterisk-pjsip=m

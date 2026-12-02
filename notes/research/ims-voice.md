@@ -1,8 +1,8 @@
 # Native IMS/VoLTE voice for the G-2425G
 
-Status: 2026-12-01. Build-tree work only — GPON is dark (no WAN), the box is
-shared and locked, and no live IMS registration / real credentials are used or
-possible. Everything below is packaging, host tests and research.
+Status (2026-12-02): Asterisk AMR-NB is built and verified offline and on the
+router with a loopback call. IMS provisioning and operator registration still
+await separate validation.
 
 ## 1. Architecture (final, per the owner's corrections)
 
@@ -40,51 +40,52 @@ release flash is now moot).
 
 ## 2. Packages delivered
 
-| Package | What | Built? | Size |
-|---|---|---|---|
-| `opencore-amr` (libopencore-amrnb / -amrwb) | 3GPP AMR reference codec | **Yes, cross-compiles clean for mipsel_24kc** | amrnb.so **143 KB**, amrwb.so **73 KB** (stripped .so.0.0.5) |
-| `asterisk-codec-amr` | codec_amr + res_format_attr_amr | **No — needs an Asterisk source patch (see §3)** | .so expected ~20–40 KB each once patched |
-| `g2425g-ims` | Jio provisioner + profile + detect + rpcd | Yes (files only, no compile) | ~tens of KB (ucode text + json); =m |
+| Package | Contents | Selection |
+|---|---|---|
+| `libopencore-amrnb` | OpenCORE AMR-NB, Apache-2.0, `-O2` and DSP ASE r1 | `=y` in the tracked and local configs |
+| `asterisk-codec-amr` | `codec_amr.so` (9,378 bytes) and `res_format_attr_amr.so` (8,446 bytes) | `=m` alongside the tracked G.711 codecs, `=y` in the owner's local voice image |
+| `g2425g-ims` | Jio provisioner, profile, detection and rpcd | `=m`. Provisioning still defaults to `mode=off` |
 
-`opencore-amr` licence: Apache-2.0 (3GPP reference; ships in Debian/Fedora).
-AMR-NB core patents are largely expired; nothing here needs a commercial AMR
-licence. `asterisk-codec-amr` glue is public-domain (Unlicense).
+The AMR package uses `libopencore-amrnb` as its codec library. The dev image
+includes the patched Asterisk core and both modules. Its factory image, sysupgrade image,
+manifest and SHA-256 checksums are in `images/amr-default/`.
 
-diffconfig: `libopencore-amrnb=m`, `libopencore-amrwb=m`, `g2425g-ims=m` added.
-`asterisk-codec-amr` deliberately NOT enabled yet (see §3).
+## 3. Asterisk AMR-NB defaults and qualification
 
-## 3. AMR codec for Asterisk — honest verdict
+The Asterisk 23.2.2 feed build rebases Alexander Traud's `codec_amr.patch` to
+register and cache the built-in AMR-NB format. The modules use Traud's
+Unlicense code at revision `420ab33f236e15955351e45bf9fbb256228afe21`, as
+credited in `packages/asterisk-codec-amr/NOTICE`. The codec module registers
+and removes the dynamic RTP mapping through the Asterisk 23 RTP API. Build
+and install the module APK with the port's patched Asterisk core. The
+translators use MIPS32r2 and `-O2`.
 
-AMR-NB is the IMS media codec, so Asterisk must transcode AMR-NB ↔ G.711. The
-maintained source is Alexander Traud's `traud/asterisk-amr`
-(commit `420ab33f236e15955351e45bf9fbb256228afe21`, Unlicense), linking
-opencore-amr.
+Asterisk autoloads both modules with `autoload=yes`. The Jio endpoint profile
+lists `amr` first, and Asterisk advertises `AMR/8000` with
+`octet-align=1;mode-set=7` and 20 ms packetization. LAN softphones still offer
+`ulaw,alaw` in that order. The codec handles one frame per RTP packet. The
+runtime measurements below use the profile's 12.2 kbps mode (MR122).
 
-**It cannot be built as a clean out-of-tree package.** Verified by compiling the
-sources against this tree's Asterisk 23.2.2 headers with the mipsel toolchain:
+To disable AMR-NB, add `noload=codec_amr.so` under `[modules](+)` in
+`/etc/g2425g-voice/custom/modules.conf` for generated voice configuration.
+In raw configuration, add it to `[modules]` in `/etc/asterisk/modules.conf`.
+The directive takes effect on the next Asterisk start. For immediate use while the line is
+idle, run `asterisk -rx 'module unload codec_amr.so'`. The codec unload removes
+both translation paths and the AMR RTP mapping, so PJSIP skips the AMR offer.
+Remove the directive to restore autoloading.
 
-- `res_format_attr_amr.c` → `ast_format_amr` / `ast_format_amrwb` **undeclared**.
-- `codec_amr.c` → needs `<vo-amrwbenc/enc_if.h>` (a second lib, the AMR-**WB**
-  encoder) which opencore-amr does not provide.
+| Test | Result |
+|---|---|
+| Offline, cross-built Asterisk under MIPS QEMU | Both modules autoloaded. `core show translation paths` listed `slin@8000` ↔ `amr@8000`. A loopback outbound INVITE advertised AMR with the expected fmtp. Unloading the codec removed the translation path and AMR from the offer. |
+| Offline bit-exactness | All eight AMR-NB modes passed in octet-aligned and bandwidth-efficient packing, 512 synthetic frames per mode and packing. The encoded payloads and decoded PCM from `tests/res_amr_check.c` in the AMR package matched the plain OpenCORE `amrbench` output after RTP framing. |
+| On-box APK and translation check | Checked the live Asterisk had zero calls, backed up its binary, and unpacked the APKs into a private `/tmp` tree. In a separate Asterisk instance, `module load codec_amr.so` and `core show translation` confirmed AMR ↔ signed linear. |
+| On-box echo at extension 600 | An AMR-only local SIP call bridged to a µ-law-only echo leg. It negotiated AMR with the expected fmtp, returned 160/160 AMR RTP frames after transcoding, and ended with SIP BYE 200. |
+| On-box CPU and bit-exactness | Three runs of 4,000 MR122 frames through the actual Asterisk translators took 5.534%, 5.529% and 5.463% of one VPE. Mean encode time was 911.8 µs and mean decode time was 190.0 µs per 20 ms frame, or **5.51% of one VPE per bidirectional stream**. All three runs matched plain OpenCORE byte for byte. |
 
-Traud's `codec_amr.patch` patches the **Asterisk source** — `format_cache.h`,
-`main/format_cache.c`, `main/codec_builtin.c`, `main/rtp_engine.c` — to register
-the AMR format objects and RTP payload map; `build_tools.patch` patches
-`configure.ac` / menuselect / `makeopts`. These patches target **Asterisk 13**
-and must be **rebased to 23.2.2** (those four `main/` files have diverged a lot
-over ten majors). For Jio (AMR-NB only) the AMR-WB paths and the libvo-amrwbenc
-dependency can be dropped (`-DWITHOUT_AMRWB`), shrinking the rebase.
-
-**Plan / remaining work (untestable here; do on the box):**
-1. Rebase `codec_amr.patch` to Asterisk 23.2.2, NB-only.
-2. Either add the patch to the telephony feed's asterisk build, or keep
-   `asterisk-codec-amr` out-of-tree and apply the format-cache patch to asterisk.
-3. On the box: `module load codec_amr.so`, `core show codecs` lists `amr`, then
-   a G.711↔AMR transcode (originate to the echo test forcing AMR, or
-   `core show translation` shows the amr↔slin paths).
-
-Until that rebase is done + verified, `asterisk-codec-amr` stays disabled.
-`opencore-amr` itself is ready and cross-compiles.
+CPU uses translator thread time divided by the duration of the audio. The
+measurement covers AMR encoding, decoding and Asterisk translation overhead.
+The temporary instance was stopped and its files removed. The live phone
+service stayed up throughout, and the test used only loopback traffic.
 
 ## 4. Mapping every Jio quirk to Asterisk/pjsip
 
@@ -107,13 +108,11 @@ by `ims.jio_pjsip_fragment()` (host-tested, §7).
 | IPv6 source in the /64 | line /64 | `[transport] bind=[<ipv6>]` | OK once GPON gives the /64 |
 | P-CSCF discovery NAPTR (upstream.rs:30) | NAPTR→SRV from `ue.wln.ims.jio.com` | **Asterisk can't do 3GPP discovery**; the provisioner resolves it and writes `outbound_proxy`/`server_uri` | **OK via provisioner** (verify SRV/NAPTR records resolve on the live line) |
 | Number +91 (sip.rs:411) | 10-digit→`+91`, `+e164` passthrough | dialplan | OK (host-tested) |
-| SDP AMR fmtp (sdp.rs) | `octet-align=1;mode-set=7` | needs `res_format_attr_amr` (see §3) | **Blocked on §3** |
+| SDP AMR fmtp (sdp.rs) | `octet-align=1;mode-set=7` | needs `res_format_attr_amr` (see §3) | **Verified on loopback (§3)** |
 | SDP QoS preconditions (sdp.rs) | `a=curr/des:qos ...` | pjsip precondition support is limited | **Risk — verify; may need manipulation** |
 
-Net: nearly everything maps to stock pjsip config. The **three real risks** are
-(a) the legacy TLS cipher being present in libopenssl, (b) the AMR codec patch
-rebase (§3), and (c) the SDP QoS-precondition lines. The `o=` session-id and the
-REGISTER feature tags are expressible; verify on the box.
+The legacy TLS cipher, SDP QoS preconditions, `o=` session ID and REGISTER
+feature tags still need a full local IMS conformance run.
 
 ## 5. The provisioner (the only non-Asterisk custom piece)
 
@@ -249,12 +248,10 @@ ubus call cortex.ims status
 
 Captured from the authoritative Rust source (`src/`) with **FAKE** identity
 (token `AAAAAAAA-…`, number `+91**…**`, no real serial/MSISDN). This is the
-reference the native Asterisk output must match. A live capture harness (start
-Asterisk with the Jio profile against a local mock P-CSCF/UA, FAKE identity, and
-diff the header set + SDP against this) is the on-box conformance test — it
-cannot run here (Asterisk AMR codec blocked on §3, no box access this session).
-The `ims.jio_pjsip_fragment()` host test (§7, 38 assertions pass) already proves
-the *generated pjsip config* carries every quirk string below.
+reference the native Asterisk output must match. The local AMR qualification
+in §3 covers SDP and media. The full Jio profile still needs a SIP capture
+against a local mock P-CSCF and user agent with fake identity.
+The `ims.jio_pjsip_fragment()` host suite passed all 38 assertions.
 
 REGISTER Contact (what pjsip must emit via `contact_header_params`):
 ```
@@ -291,7 +288,6 @@ On re-INVITE/answer the `o=` version increments (`o=JioCall 1 2 …`).
 
 - **Live IMS registration / provisioning:** GPON dark (no WAN) + no real creds.
   All of §5 and §7-auto wait for GPON.
-- **AMR in Asterisk:** blocked on the Asterisk-23 codec patch rebase (§3).
 - **The three pjsip risks (§4):** legacy TLS cipher availability, SDP QoS
   preconditions, `o=` session-id — verify on the box.
 - **Owner-supplied:** the exact serial Jio provisioned the line with; the
@@ -307,6 +303,7 @@ On re-INVITE/answer the `o=` version increments (`o=JioCall 1 2 …`).
 3. Choose the mode: `uci set g2425g-ims.main.mode='manual'` +
    `g2425g-ims.main.profile='jio'` (or `auto` + `asn_source='cymru'` to opt into
    ASN detection). `uci commit g2425g-ims; /etc/init.d/g2425g-ims start`.
-4. Enable AMR in Asterisk (after the §3 rebase): install `asterisk-codec-amr`.
+4. Confirm `codec_amr.so` is running (`module show like amr`). See §3 for
+   the dev image and standalone APK.
 5. Verify: `ubus call cortex.ims status`; on the box, `pjsip show registrations`
    shows Registered; place a call.
