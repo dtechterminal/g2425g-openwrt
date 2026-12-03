@@ -9,6 +9,17 @@ import tarfile
 import subprocess
 import tempfile
 
+# BUSYBOX=/path/to/busybox runs the scripts under test with "busybox sh"
+# (the box's ash) instead of the host's sh; the stubs stay host scripts.
+SH = [os.environ["BUSYBOX"], "sh"] if os.environ.get("BUSYBOX") else ["sh"]
+
+
+def shim(bindir):
+    """Some busybox builds run sleep as a built-in applet, ahead of PATH; a
+    shell function wins over an applet, so route sleep to the stub."""
+    return f'sleep() {{ "{bindir}/sleep" "$@"; }}\n' if os.environ.get("BUSYBOX") else ""
+
+
 root = Path(__file__).resolve().parents[3] / "configs/files"
 watchdog_src = (root / "usr/sbin/g2425g-ppe-watchdog").read_text()
 loader_src = (root / "lib/preinit/05_wait_lan").read_text()
@@ -82,7 +93,7 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", f
         "/dev/ubi0_1 /overlay ubifs rw,noatime 0 0\n" if persistent else "tmpfs /overlay tmpfs rw 0 0\n")
     src = watchdog_src.replace("/proc/mounts", str(temp / "mounts"))
     src = src.replace("/proc/sysrq-trigger", str(temp / "sysrq"))
-    (temp / "wd").write_text(src)
+    (temp / "wd").write_text(shim(temp / "bin") + src)
     env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MARK=str(log),
                SEQ=str(temp / "seq"), CALLS=calls, PPE_STATE=str(state), PPE_LOG=str(rlog),
                PPE_GRACE="20", PPE_LIMIT="20", PPE_UPTIME=str(temp / "uptime"), UPTIME=str(temp / "uptime"), PPE_CALL_WAIT=str(call_wait),
@@ -99,7 +110,7 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", f
     (temp / "fxsdev").unlink(missing_ok=True)
     if fxs_up:
         (temp / "fxsdev").write_text("")
-    subprocess.run(["sh", str(temp / "wd")], env=env, timeout=10)
+    subprocess.run([*SH, str(temp / "wd")], env=env, timeout=10)
     if "REBOOT -f" in log.read_text():
         assert (temp / "fxs-attempt").exists() != fxs_up, "FXS marker handling"
     assert not (temp / "sysrq").exists(), "sysrq fallback ran although reboot -f was called"
@@ -311,14 +322,17 @@ esac''',
 
 
 def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False, ro=False,
-                failsafe=False, hang=False, lan1=True):
+                failsafe=False, hang=False, lan1=True, hostkey=False, tgzkey=None):
     vol, tmp, log = temp / "vol", temp / "tmp", temp / "markers"
     for d in (vol, tmp):
         subprocess.run(["rm", "-rf", str(d)], check=True)
         d.mkdir()
     up = vol / "upper/etc"
-    if mode is not None or latch:
+    if mode is not None or latch or hostkey:
         up.mkdir(parents=True)
+    if hostkey:
+        (up / "dropbear").mkdir()
+        (up / "dropbear/dropbear_ed25519_host_key").write_text("hostkey\n")
     if mode is not None:
         (up / "econet-ppe").write_text(mode + "\n")
     if latch:
@@ -328,6 +342,8 @@ def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False,
             files = {"./etc/config/system": b"x\n"}
             if tgz != "absent":
                 files["./etc/econet-ppe"] = (tgz + "\n").encode()
+            if tgzkey is not None:
+                files["./etc/dropbear/dropbear_ed25519_host_key"] = tgzkey.encode()
             for name, data in files.items():
                 info = tarfile.TarInfo(name); info.size = len(data)
                 t.addfile(info, io.BytesIO(data))
@@ -340,16 +356,27 @@ def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False,
     log.write_text("")
     src = loader_src
     for a, b in (("cat /etc/econet-ppe", f"cat {temp}/rom-ppe"), ("/tmp/g2425g", f"{tmp}/g2425g"),
+                 ("/tmp/early_ssh", f"{tmp}/early_ssh"),
                  ("/proc/cmdline", str(temp / "cmdline")), ("/dev/kmsg", str(temp / "kmsg")),
                  ("/sys/class/net/lan1", str(temp / "lan1"))):
         assert a in src, a
         src = src.replace(a, b)
-    script = f'boot_hook_add() {{ :; }}\n{src}\ng2425g_eth_load\nwait\n'
+    script = f'{shim(temp / "pbin")}boot_hook_add() {{ :; }}\n{src}\ng2425g_eth_load\nwait\n'
     env = dict(os.environ, PATH=f"{temp}/pbin:{os.environ['PATH']}", MARK=str(log),
                PPE_MNT=str(vol), PPE_VOL="/dev/ubi0_1", HANG="1" if hang else "",
                NOMOUNT="1" if nomount else "", RO="1" if ro else "")
-    subprocess.run(["sh", "-c", script], env=env, check=True, timeout=10)
+    subprocess.run([*SH, "-c", script], env=env, check=True, timeout=10)
     read = lambda f: f.read_text().strip() if f.exists() else None
+    copy = tmp / "early_ssh_ed25519_host_key"
+    want = "hostkey" if hostkey else (tgzkey.strip() or None) if tgzkey is not None and tgz else None
+    if want and not (failsafe or nomount):
+        assert read(copy) == want and (copy.stat().st_mode & 0o777) == 0o400, "host key copy"
+        if hostkey:
+            assert read(up / "dropbear/dropbear_ed25519_host_key") == "hostkey", "host key on the volume"
+    else:
+        assert not copy.exists(), "host key copied without a readable volume key"
+    if not hostkey:
+        assert not (up / "dropbear").exists(), "preinit wrote to the volume"
     return (log.read_text().splitlines(), read(up / "econet-ppe"),
             (up / "econet-ppe.running").exists(), (up / "econet-ppe-recovery.log").exists(),
             (temp / "kmsg").read_text())
@@ -375,6 +402,18 @@ def preinit_cases(temp):
         ("failsafe-cmdline", dict(failsafe=True), "0", "on", False, False, False),
         ("insmod-hangs", dict(hang=True), "1", "on", True, False, True),
         ("no-lan1", dict(lan1=False), "1", "on", True, False, False),
+        # the early SSH host key is copied to tmpfs, the PPE decision is unchanged
+        ("hostkey-copied", dict(hostkey=True), "1", "on", True, False, False),
+        ("hostkey-ppe-off", dict(mode="off", hostkey=True), "0", "off", False, False, False),
+        ("hostkey-mount-fails", dict(nomount=True, hostkey=True), "0", "on", False, False, False),
+        ("hostkey-failsafe", dict(failsafe=True, hostkey=True), "0", "on", False, False, False),
+        # first boot after a sysupgrade: the key is only in sysupgrade.tgz
+        ("hostkey-from-tgz", dict(mode=None, tgz="on", tgzkey="tgzkey\n"), "1", None, True, False, False),
+        ("hostkey-from-tgz-ppe-off", dict(mode=None, tgz="off", tgzkey="tgzkey\n"), "0", None, False, False, False),
+        ("hostkey-tgz-empty", dict(mode=None, tgz="on", tgzkey=""), "1", None, True, False, False),
+        ("hostkey-tgz-without-key", dict(mode=None, tgz="on"), "1", None, True, False, False),
+        ("hostkey-upper-wins", dict(tgz="on", tgzkey="tgzkey\n", hostkey=True), "1", "on", True, False, False),
+        ("hostkey-tgz-mount-fails", dict(mode=None, tgz="on", tgzkey="tgzkey\n", nomount=True), "0", None, False, False, False),
     ]:
         events, state, latch, rlog, kmsg = run_preinit(temp, **opts)
         insmods = [e for e in events if e.startswith("INSMOD")]
@@ -413,7 +452,7 @@ def rearm_cases(temp):
                      ("/etc/", f"{etc}/"), ("/proc/mounts", str(temp / "mounts"))):
             assert a in src, a
             src = src.replace(a, b)
-        subprocess.run(["sh", "-c", f"boot_hook_add() {{ :; }}\n{src}\nppe_rearm_latch"],
+        subprocess.run([*SH, "-c", f"boot_hook_add() {{ :; }}\n{src}\nppe_rearm_latch"],
                        env=dict(os.environ, PATH=f"{temp}/pbin:{os.environ['PATH']}"), check=True)
         assert (etc / "econet-ppe.running").exists() == want, name
         print("preinit", name, "pass")
@@ -424,7 +463,7 @@ def volume_lookup(temp):
     for vid, name in ((0, "rootfs"), (2, "rootfs_data"), (127, "provisioning")):
         (sysubi / f"ubi0_{vid}").mkdir(parents=True)
         (sysubi / f"ubi0_{vid}" / "name").write_text(name + "\n")
-    out = subprocess.run(["sh", "-c", f"boot_hook_add() {{ :; }}\n{loader_src}\ng2425g_data_vol"],
+    out = subprocess.run([*SH, "-c", f"boot_hook_add() {{ :; }}\n{loader_src}\ng2425g_data_vol"],
                          env=dict(os.environ, PPE_SYSUBI=str(sysubi)), capture_output=True,
                          text=True, check=True).stdout.strip()
     assert out == "/dev/ubi0_2", out

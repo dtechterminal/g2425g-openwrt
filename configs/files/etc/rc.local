@@ -1,13 +1,12 @@
 # G-2425G test image: make sure the early SSH listener on :22 (started in
 # preinit by /lib/preinit/15_early_ssh) and the dead-man switch are alive.
 # The early SSH is key-only and exists only in the dev flavour; preinit
-# leaves /tmp/early_ssh.enabled then (see /lib/g2425g/flavour.sh).
+# leaves /tmp/early_ssh.enabled then (see /lib/g2425g/flavour.sh, which
+# holds the host-key handling and the dropbear command line for both).
 pid=$(cat /tmp/early_ssh.pid 2>/dev/null)
 if [ -e /tmp/early_ssh.enabled ] && { [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; }; then
-	key=/tmp/early_ssh_ed25519_host_key
-	[ -s "$key" ] || dropbearkey -t ed25519 -f "$key" >/dev/null 2>&1
-	dropbear -s -p 22 -r "$key" -P /tmp/early_ssh.pid &&
-		logger -t early_ssh "restarted dropbear on :22 from rc.local"
+	. /lib/g2425g/flavour.sh
+	g2425g_early_ssh_start logger rc.local
 fi
 pid=$(cat /tmp/deadman.pid 2>/dev/null)
 if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
