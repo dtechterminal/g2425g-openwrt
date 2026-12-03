@@ -13,7 +13,23 @@
 # Escalation if a step does not take the box down: procd reboot ->
 # sysrq 'b' (immediate restart) -> sysrq 'c' (panic; panic=5 restarts,
 # and if even that hangs, the hardware watchdog is no longer fed).
+#
+# Trial-state files (a contract: the names are spelled out in each user,
+# keep them identical; see also /etc/init.d/g2425g-bootcount):
+#   /tmp/keepalive            touched by SSH users and rpcd g2425g.slot
+#                             keepalive; removed here
+#   /tmp/deadman.pid          written here; read by /etc/rc.local (respawn),
+#                             g2425g-bootcount and g2425g-slot.uc (kill)
+#   /tmp/deadman.state        written here; read by g2425g-slot.uc (countdown)
+#   /etc/g2425g-commit-pending  created by sysupgrade (openwrt-patches/0007);
+#                             removed by g2425g-bootcount or g2425g-slot.uc keep;
+#                             g2425g-voice waits while it exists
+#   /tmp/g2425g-boot-healthy  written by g2425g-bootcount; read by g2425g-voice
 
+# LIMIT is the only setting of the window. Text that repeats the release
+# value (900 s = "15 minutes") and must follow a change: installer/install.sh
+# (header and final notes), ci/build.sh (release notes), lib/g2425g/flavour.sh
+# (header), README.md and notes/install-guide.md.
 LIMIT=600
 STEP=15
 KA=/tmp/keepalive
@@ -32,7 +48,10 @@ log() { echo "deadman: $*" >/dev/kmsg; logger -t deadman "$*" 2>/dev/null; }
 # Only for one-shot trial boots. Once slot B is committed (w0 = 1) the
 # bootloader's boot_fail_num (cleared by /etc/init.d/g2425g-bootcount) is
 # the fallback, and a reboot would just come back here.
-if /usr/sbin/g2425g-bootflag show 2>/dev/null | grep -qE '^  w0 commit +=  ?1 \('; then
+# Unknown (unreadable record, or no helper: a failed "." would exit ash)
+# keeps it armed: only commit=1 disarms it.
+[ -r /lib/g2425g/bootflag.sh ] && . /lib/g2425g/bootflag.sh
+if [ "$(g2425g_bf_get commit 2>/dev/null)" = 1 ]; then
 	log "slot B committed, not armed"
 	exit 0
 fi
