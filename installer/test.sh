@@ -228,6 +228,55 @@ fresh; mkdir -p $T/work && cp $D/slotcompose $T/work/ && printf 'x' >> $T/work/s
 box "resume: a corrupt leftover is downloaded again" 0 -- -y
 check "  slotcompose fetched again" "grep -q 'slotcompose\$' $T/curl.log"
 
+echo "=== install.sh: UBI offset from slotcompose --print-layout"
+# A release stamped with wrapper tools: slotcompose answers --print-layout as
+# MODE says and runs the real binary otherwise; slotwrite logs its arguments
+# to $T/sw.log, then runs the real one (or only logs and refuses, SWMODE=log).
+#   old        every slotcompose released so far: usage on stderr, exit 2
+#   malformed  exit 0 with a line the installer must not trust
+#   other      a valid line with an offset that differs from the literal
+mkdir -p "$T/real"
+cp "$D/slotcompose" "$D/slotwrite" "$T/real/"
+layout_release() {	# layout_release DIR MODE SWMODE
+	local d=$1
+	rm -rf "$d"; mkdir -p "$d"
+	cp "$D/bootflag" "$D/$FACT" "$d/"
+	cat > "$d/slotcompose" <<EOF
+#!/bin/sh
+case " \$* " in
+*" --print-layout "*)
+	case "$2" in
+	old) echo "usage: slotcompose <factory.bin> <stock-slot> <out.bin>" >&2; exit 2 ;;
+	malformed) echo "UBI_AT=junk SLOT_SIZE=0x2200000 KERNEL_MAX=0x5f0000"; exit 0 ;;
+	other) echo "UBI_AT=0x720000 SLOT_SIZE=0x2200000 KERNEL_MAX=0x5f0000"; exit 0 ;;
+	esac ;;
+esac
+exec "$T/real/slotcompose" "\$@"
+EOF
+	cat > "$d/slotwrite" <<EOF
+#!/bin/sh
+echo "slotwrite \$*" >> "$T/sw.log"
+[ "$3" = log ] && exit 1
+exec "$T/real/slotwrite" "\$@"
+EOF
+	chmod 755 "$d/slotcompose" "$d/slotwrite"
+	python3 -I "$TOP/ci/stamp.py" "$d" vTEST "$BASE" "$FACT" >/dev/null || { echo "stamp failed ($2)"; exit 1; }
+}
+for mode in old malformed; do
+	layout_release "$T/lay-$mode" $mode run
+	fresh; rm -f $T/sw.log
+	SCRIPT=$T/lay-$mode/install.sh box "slotcompose --print-layout $mode: installs with the literal" 0 -- -y --bundle $T/lay-$mode
+	check "  slotwrite dry run and write both got --ubi-at 0x700000" \
+		"[ \$(grep -c -- '--ubi-at 0x700000' $T/sw.log) = 2 ] && [ \$(wc -l < $T/sw.log) = 2 ]"
+	check "  slot B == compose-slot.py output" "cmp -s -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+done
+layout_release "$T/lay-other" other log
+fresh; rm -f $T/sw.log
+SCRIPT=$T/lay-other/install.sh box "slotcompose --print-layout wins over the literal" 1 -- -y --bundle $T/lay-other
+untouched
+check "  slotwrite got --ubi-at 0x720000 from --print-layout" "grep -q -- '--ubi-at 0x720000' $T/sw.log && ! grep -q -- '--ubi-at 0x700000' $T/sw.log"
+rm -f $T/sw.log
+
 echo "=== install-from-pc.sh: offline install over the LAN"
 REALCURL=$(command -v curl)
 if [ -n "$REALCURL" ] && command -v python3 >/dev/null; then
