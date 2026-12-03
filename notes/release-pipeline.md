@@ -10,8 +10,9 @@ The owner was away when this was built (2026-12-01), so the choices are recorded
 | installer | `installer/install.sh` | busybox 1.16 ash; preflight, pinned downloads, compose, slotwrite dry run then write, `bootflag oneshot-slot1`, prints the old flag block, reboots |
 | offline helper | `installer/install-from-pc.sh` | PC downloads over TLS, verifies, serves the bundle over HTTP on the LAN, prints a hash-pinned line for the stock shell, optionally runs it over SSH |
 | stamping | `ci/stamp.py` | writes release name, base URL, factory size and every SHA-256 into the two scripts; refuses if a placeholder is left |
-| build | `ci/build.sh` | prepare / toolchain / image / bundle / readme; same script in Actions and locally |
-| CI | `.github/workflows/release.yml` | `v*` tag: build + publish release; `workflow_dispatch`: artifact only. Only `GITHUB_TOKEN` |
+| build | `ci/build.sh` | prepare / toolchain / image / bundle / readme, plus lint, check, base, tckey, notes; same script in Actions and locally |
+| drift checks | `ci/build.sh lint`, `ci/test-lint.sh` | lint runs at the start of prepare and on its own; `ci/test-lint.sh` (CI host tests) breaks one thing at a time in a scratch tree and expects lint, the dev-key check or the image check (`check` stage, on fixture images) to fail |
+| CI | `.github/workflows/release.yml` | two jobs. **build** (`contents: read`, checkout with `persist-credentials: false`): host tests, prepare, toolchain, image, bundle; uploads the checked `dist/` as an artifact. **publish** (`v*` tags only, `needs: build`, `contents: write`): downloads that artifact, `sha256sum -c SHA256SUMS`, refuses any listed name that is not a plain file name, uploads exactly those files plus SHA256SUMS, then commits the README one-liner to main. `workflow_dispatch`: build only (artifact); with `promote=TAG`: mark that release latest. Only `GITHUB_TOKEN` |
 | Keep / Return | `configs/files/usr/share/rpcd/ucode/g2425g-slot.uc` + ACL; `luci-app-cortex` `cortex/slot.js` | rpcd object `g2425g.slot` (status, keep, revert, keepalive), dry run unless `dry_run: false`; Firmware tab in Settings > System and a dashboard banner during a trial boot |
 
 ## Decisions
@@ -51,8 +52,20 @@ The owner was away when this was built (2026-12-01), so the choices are recorded
   job timeout is 340 min. Not yet measured: the workflow has never run.
 - **README one-liners.** The hash changes with every release, so the README block
   between the `one-liner` markers shows the shape; `ci/build.sh readme` stamps the
-  real lines for a release (commit it with the tag). The release notes always carry
-  the real lines.
+  real lines for a release. The workflow's publish job runs it after the release is
+  out and pushes the README commit to main (the only step with a push token; a
+  failure there does not fail the release). The release notes always carry the
+  real lines.
+- **Derived values, not literals.** The slot geometry (kernel maximum
+  `HDR2_MAX_KERNEL`, the UBI offset `UBI_OFF`, 0x700000 until common.h has it) comes
+  from `tools/flash/common.h`; the dead-man minutes come from the single
+  `= release ] && LIMIT=N` line in `sbin/g2425g-deadman` (exactly one such line, N
+  whole minutes in seconds). The release notes print these values, and lint fails
+  when `install.sh` or `README.md` disagree with them.
+- **Dev builds need a key.** `FLAVOUR=dev` without
+  `configs/files/etc/dropbear/authorized_keys` fails at the start of prepare, before
+  the tree or the files overlay is touched, and again in the image check: such an
+  image is stamped dev but boots as release (no early SSH).
 - **Keep / Return backend** is a ucode rpcd plugin calling `g2425g-bootflag`
   (`commit-slot1` / `commit-slot0`), saving the old block under
   `/root/g2425g-flag-save/<date>-keep|revert`. Keep also stops the dead-man and clears
