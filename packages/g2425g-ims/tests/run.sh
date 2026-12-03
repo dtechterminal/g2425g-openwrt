@@ -48,3 +48,19 @@ if [ "$tok" != '<urn:uuid:098F6BCD-4621-D373-CADE-4E832627B4F6>' ]; then
 	exit 1
 fi
 echo "identity helper token matches ims.device_token"
+
+# The init script's interval rule must match cortex.ims reprovision_interval()
+# (the supervisor sleep and the cortex.ims 'stale' threshold use one value).
+init_fn=$(sed -n '/^ims_interval_norm() {/,/^}/p' "$here/../files/g2425g-ims.init")
+[ -n "$init_fn" ] || { echo "NOT OK  ims_interval_norm missing from g2425g-ims.init" >&2; exit 1; }
+for v in '' 0 1 299 300 301 600 0600 -600 1e4 3600 7200 86400 86401 99999 999999 abc '6 00' 12x; do
+	sh_v=$(sh -c "$init_fn
+ims_interval_norm \"\$1\"" sh "$v")
+	uc_v=$(LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" \
+		-e "import { reprovision_interval } from 'cortex.ims'; print(reprovision_interval(ARGV[0]))" -- "$v" 2>&1)
+	if [ "$sh_v" != "$uc_v" ]; then
+		echo "NOT OK  interval '$v': init=$sh_v cortex.ims=$uc_v" >&2
+		exit 1
+	fi
+done
+echo "init interval rule matches cortex.ims reprovision_interval"

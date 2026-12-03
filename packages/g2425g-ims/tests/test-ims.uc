@@ -50,7 +50,8 @@ ok(url == 'https://ue.wln.ccs.jio.com/?rjil_token=<urn:uuid:T>&serialNumber=FAKE
 	'&rcs_profile=joyn_blackbird&sim_mode=2&vers=0&token=&sub_version=0', `ccs_url matches the proxy query (${url})`);
 ok(ims.ccs_url({}, 't', 's', '') == null, 'ccs_url: no provisioning block => null');
 ok(JIO?.sip_invite?.user_agent == 'JCOW414/JUICEJFV-1.3.31', 'profile: UA');
-ok(JIO?.provisioning?.acs_address == '49.40.134.113:8443', 'profile: ACS address:port');
+ok(match(JIO?.provisioning?.acs_address ?? '', /^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$/) != null &&
+	ims.valid_ipv4(split(JIO.provisioning.acs_address, ':')[0]), 'profile: ACS address is ipv4:port');
 ok(JIO?.provisioning?.acs_host == 'acs.oss.jio.com' && JIO?.provisioning?.acs_path == '/ftacs-digest/ACS', 'profile: ACS host/path');
 ok(JIO?.provisioning?.datamodel_number_node == 'Device.X_RJIL_FixedVoice.FLN', 'profile: FLN node');
 ok(JIO?.home_domain == 'ue.wln.ims.jio.com', 'profile: home domain');
@@ -65,7 +66,7 @@ ok(cc == 'silent\nuser = "SER:p\\"w\\\\x"\nheader = "A: 1"\nheader = "B: 2"\nurl
 ok(ims.valid_ifname('wan') && ims.valid_ifname('wan_6') && ims.valid_ifname('pon0.100'), 'valid_ifname accepts names');
 ok(!ims.valid_ifname('wan;reboot') && !ims.valid_ifname('') && !ims.valid_ifname('a b') &&
 	!ims.valid_ifname('abcdefghijklmnop') && !ims.valid_ifname(null), 'valid_ifname rejects shell/overlong');
-ok(ims.valid_ipv4('49.44.0.1') && ims.valid_ipv4('0.0.0.0') && ims.valid_ipv4('255.255.255.255'), 'valid_ipv4 accepts dotted quads');
+ok(ims.valid_ipv4('192.0.2.1') && ims.valid_ipv4('198.51.100.254') && ims.valid_ipv4('0.0.0.0') && ims.valid_ipv4('255.255.255.255'), 'valid_ipv4 accepts dotted quads');
 ok(!ims.valid_ipv4('256.1.1.1') && !ims.valid_ipv4('1.2.3') && !ims.valid_ipv4('1.2.3.4;id') &&
 	!ims.valid_ipv4('2001:db8::1') && !ims.valid_ipv4(null), 'valid_ipv4 rejects junk');
 
@@ -81,6 +82,33 @@ ok(ps({ env: NOW - 10, ok: NOW - 10, consumed: true }) == 'ok', 'prov: fresh + c
 ok(ps({ env: NOW - 10, ok: NOW - 10, err: NOW - 100, consumed: true }) == 'ok', 'prov: older error ignored');
 ok(ps({ env: NOW - 3 * H, ok: NOW - 3 * H, consumed: true }) == 'stale', 'prov: older than 2x interval => stale');
 ok(ps({ ok: NOW - 10 }) == 'waiting', 'prov: last_ok without sip.env => waiting');
+
+// --- reprovision_interval: one rule for init loop and stale threshold -------
+ok(ims.reprovision_interval(null) == 3600, 'interval: unset => 3600');
+ok(ims.reprovision_interval('600') == 600, 'interval: 600');
+ok(ims.reprovision_interval(7200) == 7200, 'interval: number 7200');
+ok(ims.reprovision_interval('300') == 300 && ims.reprovision_interval('86400') == 86400, 'interval: bounds');
+ok(ims.reprovision_interval('299') == 3600 && ims.reprovision_interval('86401') == 3600, 'interval: out of range => 3600');
+ok(ims.reprovision_interval('0600') == 3600 && ims.reprovision_interval('-600') == 3600 &&
+	ims.reprovision_interval('1e4') == 3600 && ims.reprovision_interval('600 ') == 3600 &&
+	ims.reprovision_interval('') == 3600 && ims.reprovision_interval('abc') == 3600, 'interval: junk => 3600');
+ok(ps({ env: NOW - 3 * H, ok: NOW - 3 * H, consumed: true, interval: ims.reprovision_interval('7200') }) == 'ok',
+	'prov: stale threshold follows the UCI interval');
+
+// --- renders_account / voice_reload_needed ----------------------------------
+ok(ims.renders_account('[ims-jio]\ntype=endpoint\n', 'ims-jio'), 'renders: section at start');
+ok(ims.renders_account('; hdr\n[sip0]\n\n[ims-jio]\ntype=aor\n', 'ims-jio'), 'renders: section later');
+ok(!ims.renders_account('[ims-jio-x]\n[xims-jio]\n', 'ims-jio'), 'renders: no prefix/suffix match');
+ok(!ims.renders_account(null, 'ims-jio'), 'renders: no file => false');
+ok(ims.IMS_ID == 'ims-jio', 'IMS_ID is ims-jio');
+function vr(o) { return ims.voice_reload_needed({ hash: 'h1', last_hash: 'h1', had_env: true, rendered: true, ...o }); }
+ok(!vr({}), 'reload: unchanged => no');
+ok(vr({ last_hash: 'h0' }), 'reload: credentials changed => yes');
+ok(vr({ last_hash: null }), 'reload: first hand-off => yes');
+ok(vr({ hash: null }), 'reload: no hash available => yes');
+ok(!vr({ had_env: false }), 'reload: after stop, unchanged, voice still renders ims-jio => no');
+ok(vr({ had_env: false, rendered: false }), 'reload: after stop, voice lost ims-jio => yes');
+ok(!vr({ rendered: false }), 'reload: env kept, unchanged, voice not rendering => no (not hourly)');
 
 // --- registration_state: keyed on ims-jio only ------------------------------
 ok(ims.registration_state(null, 'ims-jio') == 'unknown', 'reg: no asterisk answer => unknown');

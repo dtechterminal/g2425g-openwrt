@@ -18,6 +18,9 @@
 //   curl_config(opts)                            -> curl -K file text
 //   valid_ifname(s) / valid_ipv4(s)              -> bool (shell-safe inputs)
 //   provisioning_state(s) / registration_state() -> status strings for rpcd
+//   reprovision_interval(v)                      -> seconds (UCI main.interval)
+//   renders_account(text, id)                    -> bool ([id] in pjsip.conf)
+//   voice_reload_needed(s)                       -> bool (hand-off changed)
 //   jio_pjsip_fragment(p)                        -> { transport, endpoint, aor,
 //                                                     auth, registration, dialplan }
 //
@@ -106,6 +109,40 @@ export function valid_ipv4(s) {
 	for (let i = 1; i <= 4; i++)
 		if (+m[i] > 255) return false;
 	return true;
+}
+
+// The re-provision period in seconds from UCI g2425g-ims.main.interval. The
+// init script (ims_interval) applies the same rule, so the supervisor loop and
+// the 'stale' threshold in cortex.ims always agree: a plain decimal (no sign,
+// no leading zero) within 300..86400, anything else (unset, junk, out of
+// range) => 3600.
+export const DEFAULT_INTERVAL = 3600;
+// The voice generator's rendered pjsip.conf and the IMS registration id in it.
+export const VOICE_PJSIP = '/var/etc/g2425g-voice/asterisk/pjsip.conf';
+export const IMS_ID = 'ims-jio';
+export function reprovision_interval(v) {
+	if (v == null || !match('' + v, /^[1-9][0-9]{2,4}$/)) return DEFAULT_INTERVAL;
+	let n = +v;
+	return (n >= 300 && n <= 86400) ? n : DEFAULT_INTERVAL;
+}
+
+// Does a rendered pjsip.conf text carry the section [id] (the IMS account)?
+export function renders_account(text, id) {
+	if (type(text) != 'string' || id == null) return false;
+	let h = `[${id}]\n`;
+	return substr(text, 0, length(h)) == h || index(text, `\n${h}`) >= 0;
+}
+
+// Should the provisioner reload g2425g-voice after writing sip.env? `s` =
+// { hash, last_hash, had_env, rendered }: hash of the env just written, hash
+// of the last env handed off (last_env.sha256, which stop does not delete),
+// whether sip.env existed before this run, whether the voice config carries
+// the IMS account. Reload when the credentials changed; also when a stop
+// removed sip.env and the voice config no longer carries the account (voice
+// may have re-rendered while sip.env was gone). An unknown hash => reload.
+export function voice_reload_needed(s) {
+	if (s.hash == null || s.hash != s.last_hash) return true;
+	return !s.had_env && !s.rendered;
 }
 
 // Provisioning status for cortex.ims. `s` = { mode, env, ok, err, now,

@@ -14,7 +14,9 @@
 //   3. P-CSCF: resolve the home domain ue.wln.ims.jio.com by NAPTR->SRV->AAAA
 //      (Asterisk can't do 3GPP discovery) and record the P-CSCF host:port.
 //   4. Write the SIP_* results to /var/run/g2425g-ims/sip.env (0600) for the
-//      g2425g-voice generator, and reload it only when they changed.
+//      g2425g-voice generator, and reload it only when they changed (compared
+//      against last_env.sha256, which survives a service stop; see
+//      ims.voice_reload_needed).
 //
 // Every Jio constant above (hosts, ACS address/path, UA, CCS query set, device
 // model) comes from ims-profiles.json, the single owner; nothing is hard-coded
@@ -34,6 +36,10 @@
 //
 // STATE (read by cortex.ims): last_ok holds the time of the last success,
 // last_error the reason of the last failure (fixed text, never a secret).
+//
+// One run at a time: the whole run holds an exclusive lock on provision.lock
+// (a manual run waits for the procd loop's run and vice versa), so the fixed
+// ccs.cfg/acs.cfg names can never be swapped under another run's curl.
 'use strict';
 
 import { cursor } from 'uci';
@@ -44,6 +50,10 @@ const RUN = '/var/run/g2425g-ims';
 const IDENTITY = '/usr/libexec/g2425g-ims/identity';
 const VOICE_INIT = '/etc/init.d/g2425g-voice';
 const ENV = `${RUN}/sip.env`;
+const LAST_HASH = `${RUN}/last_env.sha256`;
+const LOCK = `${RUN}/provision.lock`;
+const CFGS = [ 'ccs', 'acs' ];	// curl -K config names (curl(name, ...))
+let lockf = null;	// held open (locked) until the process exits
 
 // Read the box identity (serial/token/TR-069 pw) from the identity helper.
 // --reveal output is KEY=VALUE lines; held in memory, never logged.
@@ -171,6 +181,13 @@ function run() {
 		{ warn('g2425g-ims: mode=off, not provisioning\n'); return 0; }
 
 	fs.mkdir(RUN, 0o700);
+	lockf = fs.open(LOCK, 'a', 0o600);
+	if (!lockf || !lockf.lock('x'))
+		return fail(1, 'cannot lock provision.lock');
+	// A run killed mid-curl (stop/reload) can leave a config holding secrets;
+	// under the lock no other run is using them, so sweep them first.
+	for (let n in CFGS) fs.unlink(`${RUN}/${n}.cfg`);
+
 	let prof = ims.load_profiles();
 	if (!prof) return fail(1, 'ims-profiles.json missing or malformed, not provisioning');
 	let jio = prof.profiles.jio;
@@ -205,16 +222,30 @@ function run() {
 		REGISTRAR_HOST: sip.registrar, PROXY_HOST: sip.proxy,
 		DEVICE_MSISDN: msisdn, DEVICE_TOKEN: id.DEVICE_TOKEN,
 	}) env += `${k}=${v ?? ''}\n`;
-	let old = fs.readfile(ENV);
+	let had_env = fs.access(ENV) == true;
 	if (!write600(ENV, env)) return fail(1, 'cannot write sip.env');
 	write600(`${RUN}/last_ok`, `${time()}\n`);
 	fs.unlink(`${RUN}/last_error`);
 	warn('g2425g-ims: provisioned (SIP profile written 0600; secrets not logged)\n');
 
-	// Regenerate the voice config only when the credentials changed: a
-	// generator reload, never an FXS module or PPE reload, and not hourly.
-	if (env != old && fs.access(VOICE_INIT, 'x'))
+	// Regenerate the voice config only when the hand-off changed: a generator
+	// reload, never an FXS module or PPE reload, and not hourly. stop deletes
+	// sip.env but not last_env.sha256, so a g2425g-ims reload (e.g. the WAN-up
+	// trigger) with unchanged credentials does not reload voice once voice
+	// renders the ims-jio account. Until the generator renders it, the first
+	// run after a stop still reloads voice once (harmless; voice also reloads
+	// on WAN events).
+	let sha256 = null;
+	try { sha256 = require('digest').sha256; } catch (e) {}
+	let hash = sha256 ? sha256(env) : null;
+	let last = trim(fs.readfile(LAST_HASH) ?? '');
+	if (ims.voice_reload_needed({
+		hash, last_hash: last != '' ? last : null, had_env,
+		rendered: ims.renders_account(fs.readfile(ims.VOICE_PJSIP), ims.IMS_ID),
+	}) && fs.access(VOICE_INIT, 'x'))
 		system([ VOICE_INIT, 'reload' ]);
+	if (hash) write600(LAST_HASH, `${hash}\n`);
+	else fs.unlink(LAST_HASH);
 	return 0;
 }
 
