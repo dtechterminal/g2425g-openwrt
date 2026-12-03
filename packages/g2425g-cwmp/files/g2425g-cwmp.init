@@ -8,7 +8,8 @@
 #                  connection-request port, no firewall rule, no Inform
 #   voice-only     easycwmpd with the voice-only RPC policy
 #   full           easycwmpd, standard RPCs; firmware Download only with
-#                  main.allow_firmware_download=1
+#                  main.allow_firmware_download=1, configuration
+#                  Download/Upload only with main.allow_config_transfer=1
 #
 # The firewall rule (fw4 include in /usr/share/nftables.d/chain-pre/)
 # exists only while the client runs: input_wan accepts the

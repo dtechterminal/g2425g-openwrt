@@ -30,7 +30,8 @@ define Package/g2425g-cwmp/description
  with three modes: off (default: nothing runs or listens), voice-only
  (the ACS may only touch the voice service; Download, Reboot,
  FactoryReset and other writes are refused) and full (firmware
- Download still refused unless explicitly allowed).
+ Download and configuration Download/Upload still refused unless
+ explicitly allowed).
 endef
 
 define Package/g2425g-cwmp/conffiles

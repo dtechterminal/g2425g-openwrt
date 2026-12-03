@@ -38,9 +38,9 @@ const R = [
 	[ 'DeleteObject voice', { method: 'DeleteObject', parameters: [ `${IGD}Services.VoiceService.1.VoiceProfile.2.` ] }, [ 'allow', 'allow', 'allow' ] ],
 	[ 'DeleteObject other', { method: 'DeleteObject', parameters: [ `${IGD}Layer3Forwarding.Forwarding.1.` ] }, [ '9001', 'allow', 'allow' ] ],
 	[ 'Download firmware', { method: 'Download', file_type: '1 Firmware Upgrade Image' }, [ '9001', '9001', 'allow' ] ],
-	[ 'Download config', { method: 'Download', file_type: '3 Vendor Configuration File' }, [ '9001', 'allow', 'allow' ] ],
+	[ 'Download config', { method: 'Download', file_type: '3 Vendor Configuration File' }, [ '9001', '9001', '9001' ] ],
 	[ 'Download tone file', { method: 'Download', file_type: '4 Tone File' }, [ '9001', '9003', '9003' ] ],
-	[ 'Upload config', { method: 'Upload', file_type: '1 Vendor Configuration File' }, [ '9001', 'allow', 'allow' ] ],
+	[ 'Upload config', { method: 'Upload', file_type: '1 Vendor Configuration File' }, [ '9001', '9001', '9001' ] ],
 	[ 'Upload log', { method: 'Upload', file_type: '2 Vendor Log File' }, [ '9001', 'allow', 'allow' ] ],
 	[ 'Reboot', { method: 'Reboot' }, [ '9001', 'allow', 'allow' ] ],
 	[ 'FactoryReset', { method: 'FactoryReset' }, [ '9001', 'allow', 'allow' ] ],
@@ -85,6 +85,15 @@ let soft = { mode: 'voice-only', datamodel: 'igd', voice_only_mgmt: true };
 ok(cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.ConnectionRequestPassword`, VIGD ] }, soft).allow, 'voice_only_mgmt soft allowed');
 ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.URL` ] }, soft).allow, 'voice_only_mgmt URL denied');
 ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.Password` ] }, soft).allow, 'voice_only_mgmt ACS password denied');
+
+/* configuration transfers: full mode with allow_config_transfer only */
+let xfer = { mode: 'full', datamodel: 'igd', allow_config_transfer: true };
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.CONFIG_DOWNLOAD }, xfer).allow, 'allow_config_transfer: config Download allowed');
+ok(cwmp.guard({ method: 'Upload', file_type: cwmp.CONFIG_UPLOAD }, xfer).allow, 'allow_config_transfer: config Upload allowed');
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.FIRMWARE }, xfer).fault == '9001', 'allow_config_transfer does not open firmware Download');
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.CONFIG_DOWNLOAD }, { ...xfer, mode: 'voice-only' }).fault == '9001', 'allow_config_transfer ignored in voice-only');
+ok(cwmp.guard({ method: 'Upload', file_type: cwmp.CONFIG_UPLOAD }, { ...xfer, mode: 'voice-only' }).fault == '9001', 'allow_config_transfer Upload ignored in voice-only');
+ok(cwmp.guard({ method: 'Upload', file_type: '2 Vendor Log File' }, CTX[1]).allow, 'log Upload needs no allow_config_transfer');
 
 /* Device root */
 let dctx = { mode: 'voice-only', datamodel: 'device' };

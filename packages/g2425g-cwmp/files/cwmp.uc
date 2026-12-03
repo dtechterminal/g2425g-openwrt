@@ -21,8 +21,13 @@ export const MODES = [ 'off', 'voice-only', 'full' ];
 /* ---------------------------------------------------------------- policy */
 
 export const FIRMWARE = '1 Firmware Upgrade Image';
-export const DOWNLOAD_TYPES = [ FIRMWARE, '3 Vendor Configuration File' ];
-export const UPLOAD_TYPES = [ '1 Vendor Configuration File', '2 Vendor Log File' ];
+/* config restore (sysupgrade -r: the ACS may replace any overlay file,
+ * i.e. root) and config backup (sysupgrade -b: shadow, dropbear keys,
+ * Wi-Fi PSKs, SIP passwords): full mode with allow_config_transfer=1 only */
+export const CONFIG_DOWNLOAD = '3 Vendor Configuration File';
+export const CONFIG_UPLOAD = '1 Vendor Configuration File';
+export const DOWNLOAD_TYPES = [ FIRMWARE, CONFIG_DOWNLOAD ];
+export const UPLOAD_TYPES = [ CONFIG_UPLOAD, '2 Vendor Log File' ];
 export const VOICE_ONLY_MIN_SCHEDULE = 300;
 
 export function root_of(dm) {
@@ -57,7 +62,8 @@ function soft_mgmt(name, dm) {
 /*
  * guard(req, ctx) -> { allow: bool, fault: '9001'|..., faults: [[name, code]], reason }
  *   req: { method, parameters: [names], file_type, delay }
- *   ctx: { mode, datamodel, allow_firmware_download, voice_only_mgmt }
+ *   ctx: { mode, datamodel, allow_firmware_download, allow_config_transfer,
+ *          voice_only_mgmt }
  */
 export function guard(req, ctx) {
 	let mode = ctx?.mode;
@@ -108,6 +114,8 @@ export function guard(req, ctx) {
 			return deny('9001', 'Download refused in voice-only mode');
 		if (req?.file_type == FIRMWARE && !ctx?.allow_firmware_download)
 			return deny('9001', 'firmware Download refused (allow_firmware_download=0)');
+		if (req?.file_type == CONFIG_DOWNLOAD && !ctx?.allow_config_transfer)
+			return deny('9001', 'configuration Download refused (allow_config_transfer=0)');
 		if (!(req?.file_type in DOWNLOAD_TYPES))
 			return deny('9003', 'unsupported Download FileType');
 		return allow;
@@ -115,6 +123,8 @@ export function guard(req, ctx) {
 	case 'Upload':
 		if (mode != 'full')
 			return deny('9001', 'Upload refused in voice-only mode');
+		if (req?.file_type == CONFIG_UPLOAD && !ctx?.allow_config_transfer)
+			return deny('9001', 'configuration Upload refused (allow_config_transfer=0)');
 		if (!(req?.file_type in UPLOAD_TYPES))
 			return deny('9003', 'unsupported Upload FileType');
 		return allow;

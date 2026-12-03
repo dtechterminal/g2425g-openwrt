@@ -172,6 +172,16 @@
    "url": "http://127.0.0.1:7557/fw.bin"
   },
   {
+   "rpc": "Download",
+   "file_type": "3 Vendor Configuration File",
+   "url": "http://127.0.0.1:7557/cfg.tgz"
+  },
+  {
+   "rpc": "Upload",
+   "file_type": "1 Vendor Configuration File",
+   "url": "http://127.0.0.1:7557/cfg"
+  },
+  {
    "rpc": "SetParameterValues",
    "key": "sim-full-1",
    "params": [

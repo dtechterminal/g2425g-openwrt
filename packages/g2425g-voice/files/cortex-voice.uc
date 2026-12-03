@@ -240,6 +240,7 @@ function status() {
 
 		out.cwmp.mode = (m.mode in MODES) ? m.mode : 'off';
 		out.cwmp.allow_firmware_download = m.allow_firmware_download == '1';
+		out.cwmp.allow_config_transfer = m.allow_config_transfer == '1';
 		out.cwmp.voice_only_mgmt = m.voice_only_mgmt == '1';
 		out.cwmp.datamodel = m.datamodel ?? 'igd';
 		out.cwmp.interface = m.interface ?? 'wan';
