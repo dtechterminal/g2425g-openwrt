@@ -254,14 +254,11 @@ function registration(name) {
 
 		if (fs.access('/var/run/asterisk/asterisk.ctl')) {
 			let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
-
-			for (let l in split(p?.read('all') ?? '', '\n')) {
-				let m = match(l, /^ *([a-z][a-z0-9_]*)\/sips?:[^ ]+ +[^ ]+ +([A-Za-z]+)/);
-
-				if (m) reg_cache[m[1]] = lc(m[2]);
-			}
+			let text = p?.read('all');
 
 			p?.close();
+			for (let id, r in voice.parse_registrations(text))
+				reg_cache[id] = r.state;
 		}
 	}
 

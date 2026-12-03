@@ -143,6 +143,22 @@ ok(voice.field_source({}, 'user') == 'manual', 'field source fallback');
 ok(length(voice.validate_main({ rtp_start: '20000', rtp_end: '10000' }).errors) == 1, 'rtp range');
 ok(voice.validate_line({ callerid_number: '12a' }).errors.callerid_number != null, 'line callerid number');
 
+/* "pjsip show registrations" (Asterisk 23 layout, fake hosts) */
+const REGS = ' <Registration/ServerURI..............................>  <Auth....................>  <Status.......>\n' +
+	'==========================================================================================\n' +
+	'\n' +
+	' sip0/sip:sip.example.invalid:5060                       sip0-auth                   Registered        (exp. 3540s)\n' +
+	' ims-jio/sips:ims.example.invalid                        ims-jio-auth                Rejected\n' +
+	' Sip_2/sip:[2001:db8::1]:5060                            Sip_2-auth                  Unregistered\n' +
+	'\n' +
+	'Objects found: 3\n';
+let regs = voice.parse_registrations(REGS);
+ok(join(',', sort(keys(regs))) == 'Sip_2,ims-jio,sip0', `parse_registrations ids: ${keys(regs)}`);
+ok(regs.sip0?.state == 'registered' && regs.sip0?.expires == 3540 && regs.sip0?.server_uri == 'sip:sip.example.invalid:5060', 'parse_registrations: registered line');
+ok(regs['ims-jio']?.state == 'rejected' && regs['ims-jio']?.expires == null && regs['ims-jio']?.server_uri == 'sips:ims.example.invalid', 'parse_registrations: hyphenated id, no expiry');
+ok(regs.Sip_2?.state == 'unregistered', 'parse_registrations: IPv6 server');
+ok(length(voice.parse_registrations('No objects found.\n')) == 0 && length(voice.parse_registrations(null)) == 0, 'parse_registrations: empty');
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

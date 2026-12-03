@@ -2,13 +2,14 @@
 //
 // g2425g.voice: the voice configuration model of the Nokia G-2425G port.
 //
-// Pure functions only (no file, UCI or process access), so the same code
-// runs in the generator, the rpcd plugin, the TR-069 data model and the
-// host tests:
+// Pure functions only (no file, UCI or process access, except the one
+// helper registrations() at the end), so the same code runs in the
+// generator, the rpcd plugin, the TR-069 data model and the host tests:
 //
 //   validate_main(m), validate_line(l), validate_account(a), validate_softphone(s)
 //        -> { value: normalised object, errors: { field: message } }
 //   render(cfg, opts) -> { files: { name: text }, warnings: [ ... ] }
+//   parse_registrations(text) -> { id: { state, server_uri, expires } }
 //
 // cfg is the UCI package as plain objects:
 //   { main: {...}, lines: { line0: {...} }, accounts: { sip0: {...} },
@@ -678,4 +679,49 @@ export function region_to_iso(zone) {
 	if (zone == 'uk') return 'GB';
 	if (zone == 'us-old') return 'US';
 	return uc(zone ?? '');
+}
+
+/*
+ * "pjsip show registrations" output -> { <id>: { state, server_uri, expires } }
+ * One line per registration: "<id>/<server uri>  <auth>  <status>  (exp. Ns)".
+ * state is lower case (registered, unregistered, rejected, ...), expires
+ * the seconds left or null. The one parser of this output: cortex.voice,
+ * the TR-069 data model and cortex.ims use it.
+ */
+export function parse_registrations(text) {
+	let out = {};
+
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /^ *([A-Za-z0-9][A-Za-z0-9_-]*)\/(sips?:[^ ]+) +[^ ]+ +([A-Za-z]+)( +\(exp\. ([0-9]+)s\))?/);
+
+		if (m)
+			out[m[1]] = {
+				state: lc(m[3]),
+				server_uri: m[2],
+				expires: m[5] != null ? +m[5] : null
+			};
+	}
+
+	return out;
+}
+
+/* ---- impure boundary ---- */
+
+/* parse_registrations() of the running Asterisk, or null when it is not
+ * running (no control socket) or cannot be asked */
+export function registrations() {
+	let fs = require('fs');
+
+	if (!fs.access('/var/run/asterisk/asterisk.ctl'))
+		return null;
+
+	let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
+
+	if (!p) return null;
+
+	let t = p.read('all');
+
+	p.close();
+
+	return parse_registrations(t);
 }

@@ -84,18 +84,16 @@ function registrations() {
 
 	if (!p) return null;
 
-	for (let l in split(p.read('all') ?? '', '\n')) {
-		let m = match(l, /^ *([a-z][a-z0-9_]*)\/(sips?:[^ ]+) +[^ ]+ +([A-Za-z]+)( +\(exp\. ([0-9]+)s\))?/);
-
-		if (m)
-			out[m[1]] = {
-				state: lc(m[3]),
-				server: url_host(replace(m[2], /^sips?:/, 'sip://')),
-				expires: m[5] != null ? +m[5] : null
-			};
-	}
+	let text = p.read('all');
 
 	p.close();
+
+	for (let id, r in voice.parse_registrations(text))
+		out[id] = {
+			state: r.state,
+			server: url_host(replace(r.server_uri, /^sips?:/, 'sip://')),
+			expires: r.expires
+		};
 
 	return out;
 }
