@@ -19,8 +19,6 @@
 # root has no password, and would keep accepting a blank password forever.
 
 early_ssh() {
-	local key=/tmp/early_ssh_ed25519_host_key
-
 	# dead-man switch: reboots (-> stock) unless /tmp/keepalive is touched
 	# every 10 (dev) or 15 (release) minutes; only on one-shot trial boots,
 	# see /sbin/g2425g-deadman
@@ -30,14 +28,8 @@ early_ssh() {
 	[ "$(g2425g_flavour)" = dev ] || return 0
 	touch /tmp/early_ssh.enabled	# rc.local restarts it only then
 
-	[ -s "$key" ] || dropbearkey -t ed25519 -f "$key" </dev/null >/dev/null 2>&1
-	[ -s "$key" ] || dropbearkey -t rsa -s 2048 -f "$key" </dev/null >/dev/null 2>&1
-	[ -s "$key" ] || { echo "early_ssh: no host key" >/dev/kmsg; return 0; }
-	chmod 0400 "$key"
-
-	dropbear -s -p 22 -r "$key" -P /tmp/early_ssh.pid </dev/null >/dev/null 2>&1 &&
-		echo "early_ssh: dropbear listening on :22 (preinit)" >/dev/kmsg ||
-		echo "early_ssh: dropbear failed to start" >/dev/kmsg
+	# host key and dropbear command line: /lib/g2425g/flavour.sh
+	g2425g_early_ssh_start kmsg preinit
 	return 0
 }
 
