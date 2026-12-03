@@ -1,0 +1,327 @@
+From 508fda3386b991bf1eb2a624595ef31255e5acd4 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Thu, 3 Dec 2026 06:18:41 +0530
+Subject: [PATCH] econet-eth: re-arm aged PPE flows with a backdated scan time
+
+When the engine aged a bound flow out, en75_flow_lastused_locked() set
+last_scan = 0. jiffies starts at INITIAL_JIFFIES (-300 s), so a zero reads
+as a scan in the future: the flow could not bind again for the first
+5 minutes of uptime, and for half of every jiffies wrap. Use the same
+backdated value REPLACE already used, through one helper.
+
+Comments only otherwise: the TB_CFG search-miss comment described
+FORWARD and called FORWARD_BUILD harmful while the code programs
+FORWARD_BUILD; describe what FORWARD_BUILD does and why FORWARD must not
+be used. The en75_ppe comment and MODULE_PARM_DESC now say the module
+default is off and that the firmware sets it at preinit from
+/etc/econet-ppe. No register or default changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../patches/102-ppe-flowtable-offload.patch   | 102 ++++++++++--------
+ 1 file changed, 55 insertions(+), 47 deletions(-)
+
+diff --git a/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch b/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
+index c52460df77..3aa872ed5f 100644
+--- a/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
++++ b/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
+@@ -16,7 +16,8 @@ MTK special tag for the DSA egress port) that is bound into the slot the
+ engine reports on the first miss.
+ 
+ Changes against the pull request:
+-- en75_ppe defaults to off; GDM stag_en is only set with the PPE on.
++- en75_ppe module default is off (the firmware sets it at preinit); GDM
++  stag_en is only set with the PPE on.
+ - FLOW_CLS_STATS reported lastused = jiffies for every flow, so nothing
+   ever expired. It now reads the bound entry's timestamp (1 Hz FE clock)
+   and, if the engine aged the binding out, re-arms the flow so the next
+@@ -41,22 +42,24 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  #include "linux/dev_printk.h"
+  #include "linux/ioport.h"
+  #include "linux/mdio.h"
+-@@ -47,6 +48,14 @@
++@@ -47,6 +48,16 @@
+  #include "qdma_regs.h"
+  #include "econet_eth.h"
+  
+-+/* Off by default: with it on, every received frame goes through the PPE and
+-+ * the flowtable offload (nft "flags offload", fw4 flow_offloading_hw) can
+-+ * bind flows into it. Load with en75_ppe=1 to use HW NAT.
+++/* With it on, every received frame goes through the PPE and the flowtable
+++ * offload (nft "flags offload", fw4 flow_offloading_hw) can bind flows into
+++ * it. Module default off. On G-2425G firmware this is always set at boot by
+++ * /lib/preinit/05_wait_lan from /etc/econet-ppe (ROM default: on). Never load
+++ * or reload the module by hand: runtime PPE reloads wedge the box.
+ + */
+ +static bool en75_ppe;
+ +module_param(en75_ppe, bool, 0444);
+-+MODULE_PARM_DESC(en75_ppe, "Bring up the PPE for hardware flow offload (default off)");
+++MODULE_PARM_DESC(en75_ppe, "Bring up the PPE for hardware flow offload (module default off; firmware sets it from /etc/econet-ppe at preinit)");
+ +
+  /* MT7530 switch configuration */
+  #define  PMCR_FORCE_FDX			BIT(1)
+  #define  PMCR_FORCE_LNK			BIT(0)
+-@@ -97,6 +106,7 @@
++@@ -97,6 +108,7 @@ struct en75_eth_pvt {
+  	int				qdma_irq[EN75_NUM_QDMA * QDMA_NUM_IRQS];
+  	struct en75_qdma		*qdma[EN75_NUM_QDMA];
+  	struct en75_debug		*debug;
+@@ -64,7 +67,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	/* Whether our register window covers the on-die switch, see probe. */
+  	bool				has_switch_regs;
+  };
+-@@ -148,12 +158,20 @@
++@@ -148,12 +160,20 @@ static struct net_device *en75_get_sport
+  	if (sport == ETX_FPORT_GDM2) {
+  		return eth->ports[1];
+  	} else {
+@@ -86,7 +89,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  int en75_rx_before_recv(struct en75_eth *eth, struct sk_buff *skb,
+  			enum etx_fport sport)
+  {
+-@@ -290,6 +308,8 @@
++@@ -290,6 +310,8 @@ static void en75_remove(struct platform_
+  	if (!eth)
+  		return;
+  
+@@ -95,7 +98,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	en75_debugfs_exit(eth->debug);
+  
+  	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+-@@ -409,6 +429,25 @@
++@@ -409,6 +431,25 @@ static int en75_probe(struct platform_de
+  
+  	eth->debug = en75_debugfs_init(&debug_conf);
+  
+@@ -123,7 +126,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  		en75_wreg(EN75_PMCR_CONFIG, &regs->switch_regs[MT753X_PMCR_P(5) / 4]);
+ --- a/econet_eth.h
+ +++ b/econet_eth.h
+-@@ -168,6 +168,7 @@
++@@ -168,6 +168,7 @@ struct en75_eth {
+  };
+  
+  /* Called in softirq context */
+@@ -131,7 +134,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  int en75_rx_before_recv(struct en75_eth *eth, struct sk_buff *skb,
+  			enum etx_fport sport);
+  
+-@@ -209,6 +210,10 @@
++@@ -209,6 +210,10 @@ struct net_device *en75_alloc_gdm_port(s
+  				       enum etx_fport fport,
+  				       bool has_g2_stats);
+  
+@@ -142,7 +145,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  #define en75_rreg(reg) __extension__({ \
+  		BUILD_BUG_ON(sizeof(*(reg)) != sizeof(u32)); \
+  		union { typeof(*(reg)) v; u32 w; } __r = { .w = readl(reg) }; \
+---- a/econet_foe.c
++--- /dev/null
+ +++ b/econet_foe.c
+ @@ -0,0 +1,342 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+@@ -487,7 +490,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +
+ +	return hash;
+ +}
+---- a/econet_foe.h
++--- /dev/null
+ +++ b/econet_foe.h
+ @@ -0,0 +1,202 @@
+ +/* SPDX-License-Identifier: GPL-2.0-only */
+@@ -715,7 +718,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  struct en75_hw_stats {
+  	/* protect concurrent hw_stats accesses */
+  	spinlock_t lock;
+-@@ -57,6 +66,9 @@
++@@ -57,6 +66,9 @@ struct en75_hw_stats {
+  	/* Protects accesses to hardware regs */
+  	spinlock_t reg_lock;
+  
+@@ -725,7 +728,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	struct en75_hw_stats stats;
+  
+  	// DECLARE_BITMAP(qos_sq_bmap, AIROHA_NUM_QOS_CHANNELS);
+-@@ -126,6 +138,37 @@
++@@ -126,6 +138,37 @@ static void en75_set_gdm_port_fwd_cfg(st
+  	en75_wreg(fc, &port->regs->fwd_cfg);
+  }
+  
+@@ -763,7 +766,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  static int en75_dev_init(struct net_device *dev)
+  {
+  	struct en75_gdm_port *port = netdev_priv(dev);
+-@@ -145,6 +188,21 @@
++@@ -145,6 +188,21 @@ static int en75_dev_open(struct net_devi
+  
+  	netif_tx_start_all_queues(dev);
+  
+@@ -785,7 +788,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	// TODO DSA
+  	// if (netdev_uses_dsa(dev))
+  	// 	airoha_fe_set(qdma->eth, REG_GDM_INGRESS_CFG(port->id),
+-@@ -198,6 +256,16 @@
++@@ -198,6 +256,16 @@ static netdev_tx_t en75_dev_xmit(struct
+  	set_etx_queue(&msg.etx, qid % EN75_NUM_QUEUES);
+  	set_etx_fport(&msg.etx, port->fport);
+  
+@@ -802,7 +805,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	txq = netdev_get_tx_queue(dev, qid);
+  
+  	/* Non-linear skbs are unsupported, we shouldn't get them but
+-@@ -391,12 +459,88 @@
++@@ -391,12 +459,88 @@ en75_ethtool_get_rmon_stats(struct net_d
+  	} while (u64_stats_fetch_retry(&port->stats.syncp, start));
+  }
+  
+@@ -891,7 +894,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	.ndo_get_stats64        = en75_dev_get_stats64,
+  	.ndo_set_mac_address	= en75_dev_set_macaddr,
+  };
+-@@ -438,14 +582,16 @@
++@@ -438,14 +582,16 @@ struct net_device *en75_alloc_gdm_port(s
+  	 * NETIF_F_TSO | NETIF_F_TSO6:
+  	 *   - Supported in EN751627, not in EN751221, not used in forwarding.
+  	 *
+@@ -911,9 +914,9 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  
+  	ndev->features |= ndev->hw_features;
+  	ndev->vlan_features = ndev->hw_features;
+---- a/econet_ppe.c
++--- /dev/null
+ +++ b/econet_ppe.c
+-@@ -0,0 +1,286 @@
++@@ -0,0 +1,284 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +/*
+ + * Packet Processing Engine (PPE) bring-up for the EcoNet EN751221.
+@@ -1088,16 +1091,14 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +	      EN75_PPE_TB_CFG_AGE_TCP |
+ +	      EN75_PPE_TB_CFG_AGE_UDP |
+ +	      EN75_PPE_TB_CFG_AGE_TCP_FIN |
+-+	      /* FORWARD: on a search miss the engine punts the packet to the CPU
+-+	       * (crsn UN_HIT) WITHOUT auto-binding anything. We now compute the
+-+	       * engine's exact hash slot in software (en75_ppe_ipv4_hash_slot,
+-+	       * verified 30/30 on hardware) and write the BIND there, so the
+-+	       * descriptor hint is no longer needed. FORWARD_BUILD was actively
+-+	       * harmful: it auto-bound every miss to its own entry at the same
+-+	       * hash slot, racing and overwriting the driver-built BIND (observed:
+-+	       * bound>30 committed but only ~3 survived in the table, 0f never
+-+	       * settling). With FORWARD there is no auto-bind to fight, so our
+-+	       * BIND sticks and the engine hits it on the next packet.
+++	      /* FORWARD_BUILD: on a search miss the engine punts the packet to
+++	       * the CPU and learns an UNBIND entry at its own search slot (crsn
+++	       * 0x0e/0x0f on the following packets).
+++	       * en75_ppe_find_engine_slot() binds that learned entry in place.
+++	       * For IPv4 flows the engine has not learned yet, it falls back to
+++	       * en75_ppe_ipv4_hash_slot(). Do not switch to FORWARD: nothing is
+++	       * learned then, and every RX commit falls through to the search
+++	       * for a learned entry.
+ +	       */
+ +	      FIELD_PREP(EN75_PPE_TB_CFG_SEARCH_MISS,
+ +			 EN75_PPE_SEARCH_MISS_ACTION_FORWARD_BUILD) |
+@@ -1200,7 +1201,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +	ppe_w32(ppe, EN75_PPE_GLO_CFG, 0);
+ +	ppe_wait_busy(ppe);
+ +}
+---- a/econet_ppe_debug.c
++--- /dev/null
+ +++ b/econet_ppe_debug.c
+ @@ -0,0 +1,257 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+@@ -1460,9 +1461,9 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +	debugfs_create_file("foe_slot", 0644, ppe->debugfs, ppe,
+ +			    &en75_ppe_foe_slot_fops);
+ +}
+---- a/econet_ppe.h
++--- /dev/null
+ +++ b/econet_ppe.h
+-@@ -0,0 +1,268 @@
++@@ -0,0 +1,269 @@
+ +/* SPDX-License-Identifier: GPL-2.0-only */
+ +/*
+ + * Packet Processing Engine (PPE) for the EcoNet EN751221.
+@@ -1555,6 +1556,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +#define EN75_PPE_SCAN_MODE_CHECK_AGE		1
+ +#define EN75_PPE_KEEPALIVE_DISABLE		0
+ +#define EN75_PPE_SEARCH_MISS_ACTION_FORWARD_BUILD	3
+++/* Learns nothing on a miss, see en75_ppe_start(): do not use. */
+ +#define EN75_PPE_SEARCH_MISS_ACTION_FORWARD	2
+ +
+ +#define EN75_PPE_TB_USED		0x224
+@@ -1731,9 +1733,9 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +				u32 hw_slot);
+ +
+ +#endif /* ECONET_PPE_H */
+---- a/econet_ppe_offload.c
++--- /dev/null
+ +++ b/econet_ppe_offload.c
+-@@ -0,0 +1,1177 @@
++@@ -0,0 +1,1183 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +/*
+ + * nf_flowtable / TC flower offload glue for the EcoNet PPE (EN751221/EN7528).
+@@ -1851,6 +1853,18 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +	.automatic_shrinking = true,
+ +};
+ +
+++/* Let the next RX bind hint for @e try at once. Backdate last_scan rather
+++ * than zero it: jiffies starts at INITIAL_JIFFIES (-300*HZ), so a zero reads
+++ * as "scanned ~300 s in the future" and the backoff check suppresses every
+++ * commit for the first ~5 min of uptime (observed: backoff=412815, bound=0
+++ * at 3 min uptime), and again for half of every jiffies wrap. 1 s is more
+++ * than the HZ/10 backoff, whatever the jiffies sign.
+++ */
+++static void en75_flow_arm_scan(struct en75_flow_entry *e)
+++{
+++	WRITE_ONCE(e->last_scan, jiffies - HZ);
+++}
+++
+ +static void
+ +en75_flow_tuple_from_data(struct en75_flow_tuple *t, u16 addr_type,
+ +			  u8 l4proto, const struct en75_flow_data *data)
+@@ -2333,13 +2347,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +	entry->hash = ~0u;
+ +	entry->state = EN75_FLOW_PENDING;
+ +	entry->lastused = jiffies;
+-+	/* Let the first RX bind hint scan immediately. kzalloc leaves last_scan
+-+	 * = 0, but jiffies starts at INITIAL_JIFFIES (-300*HZ), so a zero reads
+-+	 * as "scanned ~300s in the future" and the backoff check suppresses every
+-+	 * commit for the first ~5 min of uptime (observed: backoff=412815,
+-+	 * bound=0 at 3 min uptime). Backdate by 1s (> the HZ/10 backoff) so the
+-+	 * first attempt always proceeds regardless of the jiffies sign. */
+-+	entry->last_scan = jiffies - HZ;
+++	en75_flow_arm_scan(entry);
+ +
+ +	/* Stage only: the entry is published into the live table later, by
+ +	 * en75_ppe_offload_rx_commit(), once the hardware tells us which slot
+@@ -2432,7 +2440,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+ +			lastused = t;
+ +	} else {
+ +		entry->state = EN75_FLOW_PENDING;
+-+		entry->last_scan = 0;
+++		en75_flow_arm_scan(entry);
+ +		ppe->diag[EN75_DIAG_HW_AGED]++;
+ +	}
+ +
+@@ -2935,7 +2943,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  
+  /* RX buffer layout. NET_SKB_PAD of headroom lets the stack push headers
+   * (bridge, VLAN, tunnels) without reallocating the skb, and the QDMA writes
+-@@ -210,9 +220,11 @@
++@@ -210,9 +220,11 @@ static void en75_qdma_rx_process_one(str
+  	struct en75_q_rx_ent *e = &q->entry[cpu_i];
+  	struct sk_buff *skb;
+  	struct page *page;
+@@ -2947,7 +2955,7 @@ CPU per 100 Mbit/s. Revert at runtime with "ethtool -K eth0 tx off".
+  	int len;
+  
+  	memcpy(&desc, &q->desc[cpu_i], sizeof(desc));
+-@@ -258,13 +270,29 @@
++@@ -258,13 +270,29 @@ static void en75_qdma_rx_process_one(str
+  		rx_csum_sw++;
+  	}
+  
+-- 
+2.56.1
+

@@ -1,0 +1,39 @@
+From 6866ba0659626045324507b71457603dfaa20d3b Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Thu, 3 Dec 2026 07:01:16 +0530
+Subject: [PATCH] econet-eth: name EN7528 in the package title
+
+The driver runs on EN7528 too (the G-2425G and the other en7528 boards).
+AUTOLOAD stays: every econet board gets kmod-econet-eth from the target's
+DEFAULT_PACKAGES and relies on it for Ethernet. The G-2425G loads it from
+preinit instead and shadows the modules.d entry in its own overlay.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/kernel/econet-eth/Makefile | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/package/kernel/econet-eth/Makefile b/package/kernel/econet-eth/Makefile
+index f3c7c37d7e..981df010a6 100644
+--- a/package/kernel/econet-eth/Makefile
++++ b/package/kernel/econet-eth/Makefile
+@@ -14,14 +14,14 @@ include $(INCLUDE_DIR)/package.mk
+ 
+ define KernelPackage/econet-eth
+   SUBMENU:=Network Devices
+-  TITLE:=EcoNet EN751221 Ethernet Driver
++  TITLE:=EcoNet EN751221/EN7528 Ethernet Driver
+   DEPENDS:=@TARGET_econet
+   FILES:=$(PKG_BUILD_DIR)/econet-eth.ko
+   AUTOLOAD:=$(call AutoLoad,90,econet-eth)
+ endef
+ 
+ define KernelPackage/econet-eth/description
+-  Out-of-tree ethernet driver for EcoNet EN751221 devices.
++  Out-of-tree ethernet driver for EcoNet EN751221/EN7528 devices.
+ endef
+ 
+ define Build/Prepare
+-- 
+2.56.1
+

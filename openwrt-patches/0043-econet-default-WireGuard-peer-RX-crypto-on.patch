@@ -1,0 +1,43 @@
+From aaf1d6211a19946eaf587047229e3fc7b02fcf07 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Thu, 3 Dec 2026 06:59:10 +0530
+Subject: [PATCH] econet: default WireGuard peer RX crypto on
+
+The peer RX crypto path is a measured win on the EN7528 (perf-round4)
+and the G-2425G turned it on with an overlay modules.d file that shadows
+kmod-wireguard's own. Make it the module default instead; peer TX crypto
+stays off. Both stay switchable at runtime through
+/sys/module/wireguard/parameters.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../731-wireguard-optional-per-peer-crypto.patch            | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+index 2edd0a9b9f..b0935c0f9c 100644
+--- a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
++++ b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+@@ -10,7 +10,9 @@ reference. Replay, lifetime and allowed-IP checks use the existing path.
+ 
+ Publish the choice in each queue entry. Switching modes while packets
+ are in flight therefore preserves the meaning of pending worker entries.
+-Both parameters default off.
++Peer RX crypto defaults on (measured win on the EN7528, perf-round4),
++peer TX crypto defaults off; both can be switched at runtime through
++/sys/module/wireguard/parameters.
+ --- a/drivers/net/wireguard/queueing.h
+ +++ b/drivers/net/wireguard/queueing.h
+ @@ -52,6 +52,7 @@
+@@ -53,7 +55,7 @@ Both parameters default off.
+  #include <linux/udp.h>
+  #include <net/ip_tunnels.h>
+  
+-+static bool peer_rx_crypt;
+++static bool peer_rx_crypt = true;
+ +module_param(peer_rx_crypt, bool, 0644);
+ +MODULE_PARM_DESC(peer_rx_crypt, "Process data in the ordered peer NAPI poll");
+ +
+-- 
+2.56.1
+
