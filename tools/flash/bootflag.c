@@ -101,7 +101,6 @@ static int lookup(const struct procmtd *pm, const char *name,
  * [0x118, total_len).  Read-only.
  */
 #define HDR2_LEN 0x118u
-#define SLOT_SIZE 0x2200000u
 static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 			     int file_mode)
 {

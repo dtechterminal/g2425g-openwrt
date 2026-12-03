@@ -131,6 +131,10 @@ check "  nothing created" "[ ! -e $C/no ]"
 run "usage: missing args" 2 $SC $C/f.bin $C/stock.bin
 run "usage: --check-stock with 2 args" 2 $SC --check-stock $C/stock.bin $C/f.bin
 run "usage: unknown option" 2 $SC --write $C/f.bin $C/stock.bin $C/x
+run "--print-layout" 0 $SC --print-layout
+check "  layout line (installer evals it)" "[ \"\$(cat $OUT)\" = 'UBI_AT=0x700000 SLOT_SIZE=0x2200000 KERNEL_MAX=0x5f0000' ]"
+check "  matches mkfixture.py's UBI_OFF/SLOT" "python3 -I -c 'import sys; sys.path.insert(0, \"$HERE\"); import mkfixture as m; sys.exit(not (m.UBI_OFF == 0x700000 and m.SLOT == 0x2200000))'"
+run "usage: --print-layout with args" 2 $SC --print-layout $C/f.bin
 check "stock fixture never modified" "cmp -s $C/stock.bin <($FX stock /dev/stdout)"
 
 echo "=== slotcompose -> slotwrite -> bootflag (file mode, fake partitions)"

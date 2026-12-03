@@ -31,10 +31,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define SLOT_SIZE   0x2200000u
 #define UBI_SIZE    0x1b00000u
-#define KREGION     0x700000u    /* UBI starts here inside image1 */
-#define BLK         0x20000u
 #define HL          0x118u
 #define LOAD_ADDR   0x80002000u
 #define BOOTRAM     0x81f00000u
@@ -58,9 +55,9 @@ static int find(const struct procmtd *pm, const char *name, uint32_t size,
 	int cnt;
 	const struct procmtd_ent *e = procmtd_by_name(pm, name, &cnt);
 
-	if (!e || e->size != size || e->erasesize != BLK) {
+	if (!e || e->size != size || e->erasesize != ERASE_BLK) {
 		fprintf(stderr, "refuse: need exactly one \"%s\" of size 0x%x / "
-			"erasesize 0x%x (found %d%s)\n", name, size, BLK, cnt,
+			"erasesize 0x%x (found %d%s)\n", name, size, ERASE_BLK, cnt,
 			e ? ", wrong geometry" : "");
 		return -1;
 	}
@@ -140,12 +137,12 @@ static uint8_t *stock_trailer(struct part *a, uint32_t *tlen_out)
 			a->name);
 		return NULL;
 	}
-	buf = malloc(BLK);
+	buf = malloc(ERASE_BLK);
 	tr = malloc(tlen);
 	if (!buf || !tr)
 		goto bad;
 	for (uint32_t off = HL; off < total; ) {
-		uint32_t n = total - off < BLK ? total - off : BLK;
+		uint32_t n = total - off < ERASE_BLK ? total - off : ERASE_BLK;
 		if (part_read(a, off, buf, n) < 0)
 			goto bad;
 		crc = crc32_update(crc, buf, n);
@@ -266,16 +263,16 @@ int main(int argc, char **argv)
 	if (!tr)
 		goto out;
 	total = st.st_size + tlen;
-	if (total > KREGION - BLK) {
+	if (total > UBI_OFF - ERASE_BLK) {
 		fprintf(stderr, "refuse: composed kernel 0x%x does not fit below the "
-			"UBI at 0x%x\n", total, KREGION);
+			"UBI at 0x%x\n", total, UBI_OFF);
 		goto out;
 	}
-	img = malloc(KREGION);
-	rb = malloc(BLK);
+	img = malloc(UBI_OFF);
+	rb = malloc(ERASE_BLK);
 	if (!img || !rb)
 		goto out;
-	memset(img, 0xff, KREGION);
+	memset(img, 0xff, UBI_OFF);
 	memcpy(img, k, st.st_size);
 	memcpy(img + st.st_size, tr, tlen);
 	put_le32(img + 8, total);
@@ -286,15 +283,15 @@ int main(int argc, char **argv)
 	       total, tlen, le32(img + 0xc), hx);
 
 	/* 4. target: our layout (UBI at 7 MiB), no bad block in the kernel region */
-	if (part_read(&pb, KREGION, rb, 4) < 0)
+	if (part_read(&pb, UBI_OFF, rb, 4) < 0)
 		goto out;
 	if (memcmp(rb, "UBI#", 4)) {
 		fprintf(stderr, "refuse: image1 has no UBI at 0x%x; this slot is not "
 			"in the OpenWrt layout (write it with slotwrite --ubi-at)\n",
-			KREGION);
+			UBI_OFF);
 		goto out;
 	}
-	for (uint32_t off = 0; off < KREGION; off += BLK) {
+	for (uint32_t off = 0; off < UBI_OFF; off += ERASE_BLK) {
 		int r = part_is_bad(&pb, off);
 		if (r) {
 			fprintf(stderr, "refuse: %s at image1+0x%x; the loader reads "
@@ -304,8 +301,8 @@ int main(int argc, char **argv)
 		}
 	}
 	printf("plan: erase and write image1 [0x0, 0x%x) (%u blocks), leave the "
-	       "UBI at 0x%x untouched, read back and verify\n", KREGION,
-	       KREGION / BLK, KREGION);
+	       "UBI at 0x%x untouched, read back and verify\n", UBI_OFF,
+	       UBI_OFF / ERASE_BLK, UBI_OFF);
 	if (!do_write) {
 		printf("DRY RUN: flash not modified. Re-run with --write.\n");
 		rc = EX_OK;
@@ -318,18 +315,18 @@ int main(int argc, char **argv)
 	signal(SIGTERM, SIG_IGN);
 	signal(SIGPIPE, SIG_IGN);
 	rc = EX_FLASH;
-	for (uint32_t off = 0; off < KREGION; off += BLK) {
-		uint32_t n = off < total ? (total - off < BLK ? total - off : BLK) : 0;
+	for (uint32_t off = 0; off < UBI_OFF; off += ERASE_BLK) {
+		uint32_t n = off < total ? (total - off < ERASE_BLK ? total - off : ERASE_BLK) : 0;
 		if (part_erase(&pb, off) < 0)
 			goto out;
 		n = (n + ws - 1) / ws * ws;
 		if (n && part_write(&pb, off, img + off, n) < 0)
 			goto out;
 	}
-	for (uint32_t off = 0; off < KREGION; off += BLK) {
-		if (part_read(&pb, off, rb, BLK) < 0)
+	for (uint32_t off = 0; off < UBI_OFF; off += ERASE_BLK) {
+		if (part_read(&pb, off, rb, ERASE_BLK) < 0)
 			goto out;
-		if (memcmp(rb, img + off, BLK)) {
+		if (memcmp(rb, img + off, ERASE_BLK)) {
 			uint32_t i = 0;
 			while (rb[i] == img[off + i])
 				i++;
@@ -337,8 +334,8 @@ int main(int argc, char **argv)
 			goto out;
 		}
 	}
-	if (part_read(&pb, KREGION, rb, 4) < 0 || memcmp(rb, "UBI#", 4)) {
-		fprintf(stderr, "VERIFY FAILED: UBI header at 0x%x changed\n", KREGION);
+	if (part_read(&pb, UBI_OFF, rb, 4) < 0 || memcmp(rb, "UBI#", 4)) {
+		fprintf(stderr, "VERIFY FAILED: UBI header at 0x%x changed\n", UBI_OFF);
 		goto out;
 	}
 	printf("DONE: kernel region written and verified\n");
