@@ -149,6 +149,22 @@ run "bootflag's slot B check accepts it (oneshot dry run)" 0 $BFC oneshot-slot1 
 grep -q "slot B check: .* OK" $OUT && ok "  slot B check OK" || bad "  slot B check OK"
 check "  flags untouched by the dry run" '[ "$(word $C/dev/mtd10 1)" = 0 ]'
 
+echo "=== bootflag state (key=value for /lib/g2425g/bootflag.sh) and show format"
+run "state on the stock fixture" 0 $BFC state $CP --dev-dir $C/dev
+check "  exact kv output" "[ \"\$(cat $OUT)\" = \"\$(printf 'commit=0\nnext_active=0\nimage0_is_valid=1\nimage1_is_valid=1\nboot_fail_num=0\nactive=0\nrecords_match=1')\" ]"
+run "state --write refused" 2 $BFC state --write $CP --dev-dir $C/dev
+run "state with an extra argument refused" 2 $BFC state x $CP --dev-dir $C/dev
+run "show on the stock fixture" 0 $BFC show $CP --dev-dir $C/dev
+# old images and older install.sh scrape these lines; keep them stable
+check "  show w-lines (pinned format)" "grep -qx '  w0 commit           = 0 (0x00000000)' $OUT && grep -qx '  w4 boot_fail_num    = 0 (0x00000000)' $OUT && grep -qx '  w5 active           = 0 (0x00000000)' $OUT"
+check "  show records line" "grep -qx 'records (0x00-0x7b): MATCH; full block 0: MATCH' $OUT"
+cp $C/dev/mtd11 $C/mtd11.orig
+printf '\002\000\000\000' | dd of=$C/dev/mtd11 bs=1 seek=16 conv=notrunc 2>/dev/null
+run "state with mismatched copies" 0 $BFC state $CP --dev-dir $C/dev
+check "  values from flag, records_match=0" "grep -qx boot_fail_num=0 $OUT && grep -qx records_match=0 $OUT"
+run "a write command still refuses mismatched copies" 1 $BFC clear-fail-count $CP --dev-dir $C/dev
+cp $C/mtd11.orig $C/dev/mtd11
+
 echo "=== slotcompose: real images (local only, never committed)"
 REALF=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
 REALS=${BK:-$TOP/backups/mtd-2026-12-01}/mtd2_linux.bin
