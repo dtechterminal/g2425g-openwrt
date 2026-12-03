@@ -24,3 +24,5 @@ mkdir -p "$mods/g2425g"
 ln -s "$root/packages/g2425g-voice/files/voice.uc" "$mods/g2425g/voice.uc"
 ln -s "$here/../files/cwmp.uc" "$mods/g2425g/cwmp.uc"
 LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" "$here/test-cwmp.uc"
+# init script: firewall include and status.json across start/reload/stop
+sh "$here/test-init.sh"
