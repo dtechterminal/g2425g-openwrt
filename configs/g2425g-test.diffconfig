@@ -71,7 +71,8 @@ CONFIG_PACKAGE_g2425g-cwmp=y
 CONFIG_PACKAGE_g2425g-fxs=y
 CONFIG_PACKAGE_g2425g-gpon=y
 # Native IMS/VoLTE (Jio provisioner + profile). =m: installed on demand, default
-# mode=off. No Rust binary. Depends on libopencore-amrnb + curl + ucode mods.
+# mode=off. No Rust binary. Depends on g2425g-voice + curl + ucode mods; the AMR
+# codec (asterisk-codec-amr) is selected separately above, not a hard dependency.
 CONFIG_PACKAGE_g2425g-ims=m
 CONFIG_PACKAGE_g2425g-voice=y
 CONFIG_PACKAGE_ip-tiny=y
