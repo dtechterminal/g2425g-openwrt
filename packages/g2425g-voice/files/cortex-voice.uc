@@ -5,7 +5,9 @@
 //
 //   status                     read-only state, never a secret
 //   set_mode   { mode, allow_firmware_download?, commit? }
-//   set_acs    { url?, username?, password?, ... , commit? }
+//   set_acs    { url?, username?, password?, ... , mode?, commit? }
+//              mode: the mode set_mode stages in the same save; it only
+//              picks the PeriodicInformInterval bounds, set_mode sets it
 //   set_account{ id?, <fields>?, sources?, commit? }
 //   del_account{ id, commit? }
 //   set_voice  { enabled?, config_source?, region?, ..., commit? }
@@ -44,6 +46,10 @@ const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
 const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]+/), (n) => n != '');
 const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
 const MODES = [ 'off', 'voice-only', 'full' ];
+/* the CWMP firewall includes; $STATE/status.json names them, these are
+ * the fallback for a g2425g-cwmp without status.json */
+const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
+	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
 
 function sections(c, conf, stype) {
 	let out = {};
@@ -229,8 +235,13 @@ function status() {
 
 	/* ---- CWMP ---- */
 	/* written by /etc/init.d/g2425g-cwmp together with the firewall
-	 * rule (firewall, port, wan_file, lan_file); no file: no rule */
+	 * rule (firewall, port, wan_file, lan_file). The include files
+	 * themselves count too: an older g2425g-cwmp, an interrupted start
+	 * or an upgrade of this package alone leaves them without it */
 	let fwst = read_json(`${STATE}/status.json`);
+	let fw_files = filter([ fwst?.wan_file, fwst?.lan_file ], (f) => type(f) == 'string' && f != '');
+	let fw_on = fwst?.firewall == true ||
+		length(filter(length(fw_files) ? fw_files : FW_FILES, (f) => access(f))) > 0;
 
 	out.cwmp.installed = c.load(CCONF) ? true : false;
 
@@ -272,8 +283,8 @@ function status() {
 	}
 
 	out.cwmp.running = pid_running('easycwmpd');
-	out.cwmp.firewall = fwst?.firewall == true;
-	out.cwmp.firewall_port = out.cwmp.firewall ? (fwst.port ?? null) : null;
+	out.cwmp.firewall = fw_on;
+	out.cwmp.firewall_port = fw_on ? (fwst?.port ?? null) : null;
 	out.cwmp.last_inform = read_json(`${STATE}/inform.json`);
 	out.cwmp.last_provisioning = read_json(`${STATE}/provisioning.json`);
 	out.cwmp.rejected = +(trim(readfile(`${STATE}/rejected`) ?? '0')) || 0;
@@ -424,7 +435,9 @@ function set_acs(req) {
 	if (!c.load(CCONF))
 		return err('package g2425g-cwmp is not installed');
 
-	let mode = c.get(CCONF, 'main', 'mode');
+	/* bounds of the mode this save ends in: set_mode in the same save
+	 * is only staged (rpcd session), which this cursor does not see */
+	let mode = (a.mode in MODES) ? a.mode : c.get(CCONF, 'main', 'mode');
 
 	for (let k, chk in ACS_FIELDS) {
 		if (a[k] == null) continue;
@@ -695,6 +708,7 @@ const methods = {
 			cr_port: 7547, cr_username: 'user', cr_password: 'pass', lan_source: 'ip',
 			datamodel: 'igd', interface: 'wan',
 			identity: {},
+			mode: 'mode',
 			commit: false
 		},
 		call: set_acs
