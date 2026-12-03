@@ -1068,8 +1068,9 @@ Corrections to the first version of this section (commit e41b659, review 2026-12
   Changes are staged as UCI changes and applied with Save & Apply, like every other Cortex setting.
 - **Tools** in `tools/test/flow-offload/`: `hp.sh` (the hairpin below), `soak.c` (cyclesoak spinner, built
   static for the box), `udpblast.c` (paced UDP sender on the PC), a `Makefile`, `ucitest.sh` (the
-  uci-defaults script against scratch uci dirs) and `fw4-check.sh` (`nft -c` of the ruleset fw4 would
-  generate with offloading on). Addresses are parameters (`PC=192.168.1.x`, `NIC=`, `OW=`).
+  uci-defaults script against scratch uci dirs), `ppe-default-test.sh` (the same for `96-g2425g-ppe`; on
+  a PC with the uci that `make host-uci` builds from OpenWrt's `dl/`) and `fw4-check.sh` (`nft -c` of the
+  ruleset fw4 would generate with offloading on). Addresses are parameters (`PC=192.168.1.x`, `NIC=`, `OW=`).
 - The box's own firewall config was not changed. The measurements below used a temporary table.
 
 ### 14.2 Method

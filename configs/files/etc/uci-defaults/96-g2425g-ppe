@@ -5,9 +5,13 @@
 # Runs once: the marker (system.@system[0].g2425g_ppe_default, kept over
 # sysupgrades, also set by any Cortex flow offloading choice) keeps a later
 # or earlier Cortex "Software" or "Off" choice. An explicit flow_offloading
-# '0' is left alone. If the PPE is not loaded on this boot (switched off, or
-# recovered), nothing is changed and the script exits 1, so it stays in
-# /etc/uci-defaults and runs again on every boot until one loads the PPE.
+# '0', or a flow_offloading_hw that is already set ('0' by hand, say), is left
+# alone. A stock LuCI "Software" choice made before the first PPE boot can't
+# be told apart from the unset default (LuCI deletes the option), so that one
+# is still switched to hardware. If the PPE is not loaded on this boot
+# (switched off, or recovered), nothing is changed and the script exits 1,
+# so it stays in /etc/uci-defaults and runs again on every boot until one
+# loads the PPE.
 #
 # Off: Settings > Internet > flow offloading "Software" (fw4 only), or
 # `echo off > /etc/econet-ppe; reboot` to load the driver without the PPE.
@@ -21,7 +25,8 @@
 section='firewall.@defaults[0]'
 uci -q get "$section" >/dev/null || exit 0
 
-if [ "$(uci -q get "$section.flow_offloading")" != 0 ]; then
+if [ "$(uci -q get "$section.flow_offloading")" != 0 ] &&
+   [ -z "$(uci -q get "$section.flow_offloading_hw")" ]; then
 	uci -q batch <<EOB
 set $section.flow_offloading=1
 set $section.flow_offloading_hw=1

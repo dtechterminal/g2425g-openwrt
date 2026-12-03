@@ -2,13 +2,18 @@
 # ppe-default-test.sh: run uci-defaults/96-g2425g-ppe against scratch config
 # and delta directories, with the en75_ppe flag read from a scratch file
 # instead of /sys/module/econet_eth. /etc/config and /tmp/.uci are never used
-# (see ucitest.sh). Runs on the box, or on a host with a uci binary:
+# (see ucitest.sh). Runs on the box (/sbin/uci), or on a host with the uci
+# that `make -C tools/test/flow-offload host-uci` builds into build/uci from
+# OpenWrt's dl/ source (or any other one given as UCI=):
 #
-#   UCI=/path/to/uci tools/test/flow-offload/ppe-default-test.sh [96-g2425g-ppe]
+#   make -C tools/test/flow-offload host-uci
+#   tools/test/flow-offload/ppe-default-test.sh [96-g2425g-ppe]
 #
 # The script must exit 1 (so boot keeps it in /etc/uci-defaults) on every
 # boot without the PPE, and apply the default once on the first boot with it.
-UCI=${UCI:-/sbin/uci}
+[ -n "$UCI" ] || [ ! -x /sbin/uci ] || UCI=/sbin/uci
+UCI=${UCI:-$(cd "$(dirname "$0")" && pwd)/build/uci}
+[ -x "$UCI" ] || { echo "SKIP: no uci at $UCI (make -C tools/test/flow-offload host-uci)"; exit 2; }
 SRC=${1:-$(dirname "$0")/../../../configs/files/etc/uci-defaults/96-g2425g-ppe}
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
@@ -62,6 +67,8 @@ t no-driver             -  ""                                   ""              
 # a Cortex choice (Software here) before the first PPE boot sets the marker: kept as chosen
 t cortex-choice-ppe-off N  "\toption flow_offloading '1'\n"     "\toption g2425g_ppe_default '1'\n"    0 1 "" 1
 t cortex-choice-ppe-on  Y  keep                                 ""                                     0 1 "" 1
+# flow_offloading_hw set by hand ('0'): neither flag touched, marker set
+t hw-explicit-off       Y  "\toption flow_offloading '1'\n\toption flow_offloading_hw '0'\n" "" 0 1 0 1
 # owner chose Off ('0'): left alone, marker set
 t owner-off             Y  "\toption flow_offloading '0'\n"     ""                                     0 0 "" 1
 # no defaults section: nothing written, no marker
