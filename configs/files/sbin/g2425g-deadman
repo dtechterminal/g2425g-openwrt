@@ -25,6 +25,9 @@
 #                             removed by g2425g-bootcount or g2425g-slot.uc keep;
 #                             g2425g-voice waits while it exists
 #   /tmp/g2425g-boot-healthy  written by g2425g-bootcount; read by g2425g-voice
+#   /tmp/g2425g-bootcount-gave-up  written by g2425g-bootcount when the boot
+#                             never got healthy in its window; read by
+#                             g2425g-voice (status text, slower polling)
 
 # LIMIT is the only setting of the window. Text that repeats the release
 # value (900 s = "15 minutes") and must follow a change: installer/install.sh

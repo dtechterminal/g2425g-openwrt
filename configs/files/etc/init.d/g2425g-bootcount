@@ -28,7 +28,8 @@
 #   /etc/g2425g-commit-pending  read and removed here
 #   /tmp/g2425g-boot-healthy    written here; read by g2425g-voice
 #   /tmp/g2425g-bootcount-gave-up  written here when the boot never got
-#                               healthy; read by g2425g-voice (status text)
+#                               healthy; read by g2425g-voice (status text,
+#                               slower polling)
 #   /tmp/deadman.pid            read here to stop the trial's dead-man
 
 START=99
