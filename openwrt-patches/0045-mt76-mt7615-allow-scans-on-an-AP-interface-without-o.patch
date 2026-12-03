@@ -1,0 +1,75 @@
+From 4323b4f748189f29cd42caf5b4bccd4ffa5361d2 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Thu, 3 Dec 2026 08:19:18 +0530
+Subject: [PATCH] mt76: mt7615: allow scans on an AP interface without offload
+ firmware
+
+mac80211 adds NL80211_FEATURE_AP_SCAN only for drivers whose ops have
+no hw_scan when ieee80211_alloc_hw() runs. mt7615 drops hw_scan later,
+in mt7615_check_offload_capability(), for firmware without scan offload,
+which is what the G-2425G's MT7663 runs (mt7663_n9_rebb.bin). Every
+scan on its beaconing AP interface then fails with -EOPNOTSUPP, so
+Cortex Channel AI could never compare channels on the 5 GHz radio.
+
+Add NL80211_FEATURE_AP_SCAN and NL80211_FEATURE_LOW_PRIORITY_SCAN where
+the driver clears hw_scan. The scan then runs in software in mac80211,
+as it already does on the MT7603 2.4 GHz radio.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...ow-AP-scans-without-offload-firmware.patch | 43 +++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/105-wifi-mt76-mt7615-allow-AP-scans-without-offload-firmware.patch
+
+diff --git a/package/kernel/mt76/patches/105-wifi-mt76-mt7615-allow-AP-scans-without-offload-firmware.patch b/package/kernel/mt76/patches/105-wifi-mt76-mt7615-allow-AP-scans-without-offload-firmware.patch
+new file mode 100644
+index 0000000000..abe978633e
+--- /dev/null
++++ b/package/kernel/mt76/patches/105-wifi-mt76-mt7615-allow-AP-scans-without-offload-firmware.patch
+@@ -0,0 +1,43 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] wifi: mt76: mt7615: allow scans on an AP interface without
++ offload firmware
++
++mt7615_ops has .hw_scan set when mt76_alloc_device() calls
++ieee80211_alloc_hw_nm(), so mac80211 does not add
++NL80211_FEATURE_AP_SCAN and NL80211_FEATURE_LOW_PRIORITY_SCAN, which it
++only sets for drivers without hw_scan. With firmware that has no scan
++offload (MT7663 with mt7663_n9_rebb.bin, and MT7615), the driver drops
++hw_scan later in mt7615_check_offload_capability(), so scans run in
++software in mac80211, but the features stay missing. ieee80211_scan()
++then refuses every scan on a beaconing AP interface with -EOPNOTSUPP,
++even with NL80211_SCAN_FLAG_AP. mt7603 and mt76x2, which have no
++hw_scan, get both features from mac80211 and scan as APs.
++
++Add the two features where hw_scan is cleared. mac80211 reads
++wiphy->features when the scan is requested, so setting them after
++registration is enough.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++ mt7615/init.c | 10 ++++++++++
++ 1 file changed, 10 insertions(+)
++
++--- a/mt7615/init.c
+++++ b/mt7615/init.c
++@@ -215,6 +215,16 @@ mt7615_check_offload_capability(struct mt7615_dev *dev)
++ 		wiphy->max_sched_scan_ssids = 0;
++ 		wiphy->max_match_sets = 0;
++ 		wiphy->max_sched_scan_reqs = 0;
+++
+++		/*
+++		 * Scans now run in software in mac80211. mac80211 only
+++		 * advertises AP scanning and low priority scans when hw_scan
+++		 * is NULL at ieee80211_alloc_hw() time, which it was not here,
+++		 * so add them now. Without NL80211_FEATURE_AP_SCAN every scan
+++		 * on a beaconing AP interface fails with -EOPNOTSUPP.
+++		 */
+++		wiphy->features |= NL80211_FEATURE_LOW_PRIORITY_SCAN |
+++				   NL80211_FEATURE_AP_SCAN;
++ 	}
++ }
++ 
+-- 
+2.56.1
+
