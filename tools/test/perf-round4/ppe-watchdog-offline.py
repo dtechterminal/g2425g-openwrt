@@ -132,14 +132,17 @@ esac''',
 
 
 def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False, ro=False,
-                failsafe=False, hang=False, lan1=True):
+                failsafe=False, hang=False, lan1=True, hostkey=False):
     vol, tmp, log = temp / "vol", temp / "tmp", temp / "markers"
     for d in (vol, tmp):
         subprocess.run(["rm", "-rf", str(d)], check=True)
         d.mkdir()
     up = vol / "upper/etc"
-    if mode is not None or latch:
+    if mode is not None or latch or hostkey:
         up.mkdir(parents=True)
+    if hostkey:
+        (up / "dropbear").mkdir()
+        (up / "dropbear/dropbear_ed25519_host_key").write_text("hostkey\n")
     if mode is not None:
         (up / "econet-ppe").write_text(mode + "\n")
     if latch:
@@ -161,6 +164,7 @@ def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False,
     log.write_text("")
     src = loader_src
     for a, b in (("cat /etc/econet-ppe", f"cat {temp}/rom-ppe"), ("/tmp/g2425g", f"{tmp}/g2425g"),
+                 ("/tmp/early_ssh", f"{tmp}/early_ssh"),
                  ("/proc/cmdline", str(temp / "cmdline")), ("/dev/kmsg", str(temp / "kmsg")),
                  ("/sys/class/net/lan1", str(temp / "lan1"))):
         assert a in src, a
@@ -171,6 +175,12 @@ def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False,
                NOMOUNT="1" if nomount else "", RO="1" if ro else "")
     subprocess.run(["sh", "-c", script], env=env, check=True, timeout=10)
     read = lambda f: f.read_text().strip() if f.exists() else None
+    copy = tmp / "early_ssh_ed25519_host_key"
+    if hostkey and not (failsafe or nomount):
+        assert read(copy) == "hostkey" and (copy.stat().st_mode & 0o777) == 0o400, "host key copy"
+        assert read(up / "dropbear/dropbear_ed25519_host_key") == "hostkey", "host key on the volume"
+    else:
+        assert not copy.exists(), "host key copied without a readable volume key"
     return (log.read_text().splitlines(), read(up / "econet-ppe"),
             (up / "econet-ppe.running").exists(), (up / "econet-ppe-recovery.log").exists(),
             (temp / "kmsg").read_text())
@@ -196,6 +206,11 @@ def preinit_cases(temp):
         ("failsafe-cmdline", dict(failsafe=True), "0", "on", False, False, False),
         ("insmod-hangs", dict(hang=True), "1", "on", True, False, True),
         ("no-lan1", dict(lan1=False), "1", "on", True, False, False),
+        # the early SSH host key is copied to tmpfs, the PPE decision is unchanged
+        ("hostkey-copied", dict(hostkey=True), "1", "on", True, False, False),
+        ("hostkey-ppe-off", dict(mode="off", hostkey=True), "0", "off", False, False, False),
+        ("hostkey-mount-fails", dict(nomount=True, hostkey=True), "0", "on", False, False, False),
+        ("hostkey-failsafe", dict(failsafe=True, hostkey=True), "0", "on", False, False, False),
     ]:
         events, state, latch, rlog, kmsg = run_preinit(temp, **opts)
         insmods = [e for e in events if e.startswith("INSMOD")]
