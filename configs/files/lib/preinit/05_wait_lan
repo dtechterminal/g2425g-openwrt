@@ -16,14 +16,25 @@
 # Safety latch. upper/etc/econet-ppe.running is created before every boot
 # that loads the PPE and removed only by a clean shutdown or reboot (the
 # g2425g-ppe-watchdog service's shutdown; a plain stop or restart of the
-# service leaves it). If it is still there, the previous
-# PPE boot ended in a hang, panic, hardware watchdog reset, forced recovery
-# reboot or power cut, so this boot writes "off" and uses plain Ethernet.
+# service leaves it). If it is still there, the previous PPE boot ended
+# without one, and pstore (ramoops, in RAM) says how:
+# - a record from the previous boot: RAM survived, so it was a hang, panic,
+#   hardware watchdog reset or forced recovery reboot. This boot writes
+#   "off" and uses plain Ethernet.
+# - no record: RAM was lost, so the router lost power. That says nothing
+#   about the PPE, which stays on; upper/etc/econet-ppe.cuts counts these.
+#   The third in a row turns the PPE off as well, in case something keeps
+#   cutting the power of a box that looks broken; the watchdog clears the
+#   count once the PPE has passed traffic for 10 minutes, and so does a
+#   clean shutdown.
+# - pstore can't be read: treated as a hang.
 # Whenever the volume can't be read or written (fresh volume, mount error,
 # failsafe requested on the kernel command line), the PPE stays off for
 # that boot.
 
 PPE_MNT=${PPE_MNT:-/tmp/.g2425g-ppe}
+PPE_PSTORE=${PPE_PSTORE:-/tmp/.g2425g-pstore}
+PPE_CUTS_MAX=3
 
 # The rootfs_data volume's device. Its volume ID can change when sysupgrade
 # recreates the volumes, so look it up by name.
@@ -40,9 +51,29 @@ g2425g_kmsg() {
 	echo "g2425g-ppe: $*" > /dev/kmsg
 }
 
+# How the previous boot ended, from pstore: "warm" (RAM kept: a record of
+# it is there), "cold" (RAM lost: power cut) or "unknown" (no pstore).
+# ramoops is built in and registered before preinit runs.
+g2425g_prev_end() {
+	local p=$PPE_PSTORE f end=cold
+
+	mkdir -p "$p"
+	if ! mount -t pstore pstore "$p" 2>/dev/null; then
+		rmdir "$p" 2>/dev/null
+		echo unknown
+		return
+	fi
+	for f in "$p"/*; do
+		[ -e "$f" ] && { end=warm; break; }
+	done
+	umount "$p" 2>/dev/null || umount -l "$p"
+	rmdir "$p" 2>/dev/null
+	echo "$end"
+}
+
 # Sets ppe_enabled=1 if the PPE may be loaded on this boot.
 g2425g_ppe_decide() {
-	local m=$PPE_MNT up mode latch=0 rw=0 k e
+	local m=$PPE_MNT up mode latch=0 rw=0 k e end cuts why
 
 	ppe_enabled=0
 	grep -q 'failsafe=' /proc/cmdline && return
@@ -91,14 +122,32 @@ g2425g_ppe_decide() {
 	fi
 
 	if [ "$mode" = on ] && [ "$latch" = 1 ]; then
-		if [ "$rw" = 1 ]; then
-			printf '%s\n' off > "$up/econet-ppe.new" && mv -f "$up/econet-ppe.new" "$up/econet-ppe"
-			printf 'boot: PPE disabled: %s\n' 'the previous PPE boot did not shut down cleanly' \
-				>> "$up/econet-ppe-recovery.log"
-			rm -f "$up/econet-ppe.running"
-			sync
+		end=$(g2425g_prev_end)
+		cuts=$(cat "$up/econet-ppe.cuts" 2>/dev/null)
+		case $cuts in ''|*[!0-9]*) cuts=0 ;; esac
+		cuts=$((cuts + 1))
+		case $end in
+		warm) why='the previous PPE boot ended in a hang, crash or forced reboot' ;;
+		cold) why="the router lost power $cuts times in a row soon after starting with the PPE" ;;
+		*) why='the previous PPE boot did not shut down cleanly' ;;
+		esac
+		if [ "$end" = cold ] && [ "$cuts" -lt "$PPE_CUTS_MAX" ]; then
+			# a power cut: keep the PPE, the latch stays set for this boot
+			if [ "$rw" = 1 ] && printf '%s\n' "$cuts" > "$up/econet-ppe.cuts" && sync; then
+				ppe_enabled=1
+				g2425g_kmsg "previous PPE boot lost power (no pstore record), PPE stays on ($cuts in a row)"
+			else
+				g2425g_kmsg "could not count the power cut, PPE off for this boot"
+			fi
+		else
+			if [ "$rw" = 1 ]; then
+				printf '%s\n' off > "$up/econet-ppe.new" && mv -f "$up/econet-ppe.new" "$up/econet-ppe"
+				printf 'boot: PPE disabled: %s\n' "$why" >> "$up/econet-ppe-recovery.log"
+				rm -f "$up/econet-ppe.running" "$up/econet-ppe.cuts"
+				sync
+			fi
+			g2425g_kmsg "$why, PPE off"
 		fi
-		g2425g_kmsg "previous PPE boot did not shut down cleanly, PPE off"
 	elif [ "$mode" = on ]; then
 		if [ "$rw" = 1 ] && : > "$up/econet-ppe.running" && sync; then
 			ppe_enabled=1
@@ -107,7 +156,7 @@ g2425g_ppe_decide() {
 		fi
 	elif [ "$latch" = 1 ] && [ "$rw" = 1 ]; then
 		# a recovery left the latch behind; clear it so switching back on works
-		rm -f "$up/econet-ppe.running"
+		rm -f "$up/econet-ppe.running" "$up/econet-ppe.cuts"
 		sync
 	fi
 

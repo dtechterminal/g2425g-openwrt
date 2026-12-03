@@ -44,6 +44,8 @@
 
 STATE=${PPE_STATE:-/etc/econet-ppe}
 LOG=${PPE_LOG:-/etc/econet-ppe-recovery.log}
+CUTS=${PPE_CUTS:-/etc/econet-ppe.cuts}  # power cuts in a row (05_wait_lan)
+CUTS_OK=${PPE_CUTS_OK:-600}             # seconds of good checks that clear it
 MODULE=${PPE_MODULE:-/sys/module/econet_eth}
 INTERVAL=${PPE_INTERVAL:-10}
 GRACE=${PPE_GRACE:-180}               # seconds to the first good check
@@ -166,6 +168,8 @@ while :; do
 		;;
 	ok)
 		[ -n "$last_ok" ] || logger -t g2425g-ppe 'gateway answers TCP with the PPE running'
+		# the PPE has passed traffic for a while: earlier power cuts were not its fault
+		[ -e "$CUTS" ] && [ $((now - start)) -ge "$CUTS_OK" ] && rm -f "$CUTS" && sync
 		last_ok=$now since=$now ref=$now gap=0 quiet=
 		;;
 	*)

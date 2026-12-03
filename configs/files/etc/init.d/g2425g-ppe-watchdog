@@ -32,7 +32,7 @@ stop_service() {
 }
 
 shutdown() {
-	rm -f /etc/econet-ppe.running
+	rm -f /etc/econet-ppe.running /etc/econet-ppe.cuts
 	sync
 	stop
 }

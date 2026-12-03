@@ -79,8 +79,11 @@ if [ "$n" -lt "$CALLS" ]; then echo "1 active calls"; else echo "0 active calls"
 
 def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", fxs_up=True,
                  arp_from=0, ping_from="", ping_seq=(), ip_from=0, ip_gone=None, noip=False,
-                 maxup="", module=True):
+                 maxup="", module=True, cuts=False):
     log, state, rlog = temp / "markers", temp / "econet-ppe", temp / "recovery.log"
+    (temp / "cuts").unlink(missing_ok=True)
+    if cuts:
+        (temp / "cuts").write_text("2\n")
     for f in (log, rlog, Path(f"{log}.calls"), Path(f"{log}.flushed")):
         f.unlink(missing_ok=True)
     log.write_text("")
@@ -102,7 +105,7 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", f
                PPE_MODULE=str(temp / "module"), ARP_FROM=str(arp_from), PING_FROM=str(ping_from),
                PSEQ=str(temp / "pseq"), IP_FROM=str(ip_from), NOIP="1" if noip else "",
                IP_GONE=str(ip_gone[0]) if ip_gone else "", IP_BACK=str(ip_gone[1]) if ip_gone else "",
-               MAXUP=str(maxup))
+               MAXUP=str(maxup), PPE_CUTS=str(temp / "cuts"), PPE_CUTS_OK="50")
     subprocess.run(["rm", "-rf", str(temp / "module")], check=True)
     if module:
         (temp / "module").mkdir()
@@ -212,6 +215,14 @@ def watchdog_cases(temp):
             assert events.count("NFLUSH") == 8, (name, events)
         print("watchdog", name, "pass")
 
+    # the power-cut count (05_wait_lan) is cleared once the PPE has passed
+    # traffic for PPE_CUTS_OK (50 s here) of uptime, not before
+    for name, seq, cleared in [("cuts-kept-early", OK * 3, False), ("cuts-cleared", OK * 8, True)]:
+        events, state, _, _ = run_watchdog(temp, seq, cuts=True)
+        assert state == "on" and "REBOOT -f" not in events, (name, events)
+        assert (temp / "cuts").exists() != cleared, name
+        print("watchdog", name, "pass")
+
 
 def initd_cases(temp):
     for name, param, module, rom, latch, persistent, want_start, want_latch in [
@@ -277,6 +288,7 @@ def names_agree():
         # name: files that must spell it exactly so
         "econet-ppe.running": ("05_wait_lan", "81_g2425g_ppe_latch", "init.d"),
         "econet-ppe-recovery.log": ("05_wait_lan", "usr/sbin"),
+        "econet-ppe.cuts": ("05_wait_lan", "init.d", "usr/sbin"),
         "/etc/econet-ppe": ("05_wait_lan", "81_g2425g_ppe_latch", "init.d", "usr/sbin", "96-g2425g-ppe"),
         "/sys/module/econet_eth/parameters/en75_ppe":
             ("81_g2425g_ppe_latch", "init.d", "96-g2425g-ppe"),
@@ -289,7 +301,8 @@ def names_agree():
     # any other spelling of the names is drift
     for f, src in files.items():
         for m in re.findall(r"econet[-_]ppe[\w.-]*", src):
-            assert m in ("econet-ppe", "econet-ppe.running", "econet-ppe-recovery.log", "econet-ppe.new"), (f, m)
+            assert m in ("econet-ppe", "econet-ppe.running", "econet-ppe-recovery.log", "econet-ppe.new",
+                         "econet-ppe.cuts"), (f, m)
         for m in re.findall(r"/sys/module/econet_eth[\w/]*", src):
             assert m in ("/sys/module/econet_eth", "/sys/module/econet_eth/parameters/en75_ppe"), (f, m)
     keep = [line for line in (root / "lib/upgrade/keep.d/g2425g-ppe").read_text().splitlines()
@@ -309,6 +322,7 @@ def preinit_stubs(temp):
         # PPE_MNT is the volume's content; mount only records what was asked
         "mount": '''case "$*" in
 *remount,rw*) echo "MOUNT rw" >> "$MARK"; [ "$RO" != 1 ];;
+*"-t pstore"*) echo "MOUNT pstore" >> "$MARK"; [ "$NOPSTORE" != 1 ];;
 *) echo "MOUNT $*" >> "$MARK"; [ "$NOMOUNT" != 1 ];;
 esac''',
         "umount": 'echo UMOUNT >> "$MARK"',
@@ -322,13 +336,15 @@ esac''',
 
 
 def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False, ro=False,
-                failsafe=False, hang=False, lan1=True, hostkey=False, tgzkey=None):
-    vol, tmp, log = temp / "vol", temp / "tmp", temp / "markers"
-    for d in (vol, tmp):
+                failsafe=False, hang=False, lan1=True, hostkey=False, tgzkey=None,
+                pstore="warm", cuts=None):
+    # pstore: "warm" (a record of the previous boot), "cold" (empty: power cut), "none" (no pstore)
+    vol, tmp, log, ps = temp / "vol", temp / "tmp", temp / "markers", temp / "pstore"
+    for d in (vol, tmp, ps):
         subprocess.run(["rm", "-rf", str(d)], check=True)
         d.mkdir()
     up = vol / "upper/etc"
-    if mode is not None or latch or hostkey:
+    if mode is not None or latch or hostkey or cuts is not None:
         up.mkdir(parents=True)
     if hostkey:
         (up / "dropbear").mkdir()
@@ -337,6 +353,10 @@ def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False,
         (up / "econet-ppe").write_text(mode + "\n")
     if latch:
         (up / "econet-ppe.running").write_text("")
+    if cuts is not None:
+        (up / "econet-ppe.cuts").write_text(cuts + "\n")
+    if pstore == "warm":
+        (ps / "console-ramoops-0").write_text("previous boot\n")
     if tgz is not None:
         with tarfile.open(vol / "sysupgrade.tgz", "w:gz") as t:
             files = {"./etc/config/system": b"x\n"}
@@ -364,6 +384,7 @@ def run_preinit(temp, mode="on", latch=False, tgz=None, rom="on", nomount=False,
     script = f'{shim(temp / "pbin")}boot_hook_add() {{ :; }}\n{src}\ng2425g_eth_load\nwait\n'
     env = dict(os.environ, PATH=f"{temp}/pbin:{os.environ['PATH']}", MARK=str(log),
                PPE_MNT=str(vol), PPE_VOL="/dev/ubi0_1", HANG="1" if hang else "",
+               PPE_PSTORE=str(ps), NOPSTORE="1" if pstore == "none" else "",
                NOMOUNT="1" if nomount else "", RO="1" if ro else "")
     subprocess.run([*SH, "-c", script], env=env, check=True, timeout=10)
     read = lambda f: f.read_text().strip() if f.exists() else None
@@ -414,6 +435,16 @@ def preinit_cases(temp):
         ("hostkey-tgz-without-key", dict(mode=None, tgz="on"), "1", None, True, False, False),
         ("hostkey-upper-wins", dict(tgz="on", tgzkey="tgzkey\n", hostkey=True), "1", "on", True, False, False),
         ("hostkey-tgz-mount-fails", dict(mode=None, tgz="on", tgzkey="tgzkey\n", nomount=True), "0", None, False, False, False),
+        # unclean end without a pstore record: the router lost power, the PPE stays on
+        ("power-cut", dict(latch=True, pstore="cold"), "1", "on", True, False, False),
+        ("power-cut-second", dict(latch=True, pstore="cold", cuts="1"), "1", "on", True, False, False),
+        ("power-cut-bad-count", dict(latch=True, pstore="cold", cuts="x"), "1", "on", True, False, False),
+        ("power-cut-third", dict(latch=True, pstore="cold", cuts="2"), "0", "off", False, True, False),
+        ("power-cut-read-only", dict(latch=True, pstore="cold", ro=True), "0", "on", True, False, False),
+        ("pstore-unreadable", dict(latch=True, pstore="none"), "0", "off", False, True, False),
+        ("warm-clears-count", dict(latch=True, cuts="1"), "0", "off", False, True, False),
+        # pstore is only looked at when the latch is set
+        ("on-ignores-pstore", dict(pstore="none"), "1", "on", True, False, False),
     ]:
         events, state, latch, rlog, kmsg = run_preinit(temp, **opts)
         insmods = [e for e in events if e.startswith("INSMOD")]
@@ -430,6 +461,23 @@ def preinit_cases(temp):
             assert events.count("SLEEP") == 10 and "lan1 did not appear" in kmsg, (name, events, kmsg)
         if name in ("mount-fails", "read-only"):
             assert "PPE off for this boot" in kmsg, (name, kmsg)
+        cutf = temp / "vol/upper/etc/econet-ppe.cuts"
+        want_cuts = {"power-cut": "1", "power-cut-second": "2", "power-cut-bad-count": "1"}.get(name)
+        assert (cutf.read_text().strip() if cutf.exists() else None) == want_cuts, (name, want_cuts)
+        looked = "MOUNT pstore" in events
+        assert looked == bool(opts.get("latch") and opts.get("mode", "on") == "on"
+                              and not opts.get("nomount") and not opts.get("failsafe")), (name, events)
+        if looked:
+            assert events.index("MOUNT pstore") < events.index(insmods[0]), (name, events)
+        if name in ("power-cut", "power-cut-second", "power-cut-bad-count"):
+            assert "lost power" in kmsg and "stays on" in kmsg, (name, kmsg)
+        rl = temp / "vol/upper/etc/econet-ppe-recovery.log"
+        if name == "power-cut-third":
+            assert "lost power 3 times" in rl.read_text(), (name, rl.read_text())
+        if name in ("on-after-unclean", "warm-clears-count"):
+            assert "hang, crash or forced reboot" in rl.read_text(), (name, rl.read_text())
+        if name == "pstore-unreadable":
+            assert "did not shut down cleanly" in rl.read_text(), (name, rl.read_text())
         print("preinit", name, "pass")
 
 
