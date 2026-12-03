@@ -609,8 +609,18 @@ export function render(cfg, opts) {
 			x += `exten => ${sp.extension},1,Dial(PJSIP/softphone,30)\n same => n,Hangup()\n`;
 
 		if (ims && name == ims.line && (l.outgoing_account == '' || l.outgoing_account == ims.account)) {
+			/* ims-out (the g2425g-ims fragment) matches _X. and adds
+			 * +91 to 10 digits; bring +91 and 91 + 10 digits down to
+			 * those 10 (cortex.ims rewrite_number()). Star/hash codes
+			 * and other +international numbers cannot go through it. */
+			x += 'exten => _[*#].,1,Hangup(28)\n';
 			x += 'exten => _[0-9*#+].,1,NoOp(out via IMS)\n';
-			x += ` same => n,Goto(ims-out,\${FILTER(0-9,\${EXTEN})},1)\n`;
+			x += ' same => n,Set(NUM=${FILTER(0-9+,${EXTEN})})\n';
+			x += ' same => n,ExecIf($["${NUM:0:3}" = "+91" & ${LEN(${NUM})} = 13]?Set(NUM=${NUM:3}))\n';
+			x += ' same => n,ExecIf($["${NUM:0:2}" = "91" & ${LEN(${NUM})} = 12]?Set(NUM=${NUM:2}))\n';
+			x += ' same => n,GotoIf($["${NUM}" = "" | "${FILTER(0-9,${NUM})}" != "${NUM}"]?bad)\n';
+			x += ' same => n,Goto(ims-out,${NUM},1)\n';
+			x += ' same => n(bad),Hangup(28)\n';
 		}
 		else if (acc) {
 			let callout = ` same => n,Set(CALLERID(num)=${acc.user})\n`;
@@ -770,6 +780,33 @@ export const IMS_ENV_FIELDS = {
 	DEVICE_MSISDN: 'msisdn', DEVICE_TOKEN: 'token', DEVICE_SERIAL: 'serial'
 };
 
+/*
+ * What each sip.env value may contain. The values come from the network
+ * (CCS, P-CSCF discovery) and the fragment builder puts them in unescaped.
+ * Identities and hosts also reach extensions.conf (public_id in the
+ * ims-out P-Preferred-Identity header), where Asterisk expands ${...} and
+ * functions such as FILE() when a call runs: an allowlist without '$',
+ * braces, parentheses, ',', '\', quotes, '<', '>' or ';'. The secrets
+ * only go into pjsip.conf (no expansion there): printable, no space, no
+ * ';' (comment) or brackets (section header).
+ *
+ * DEVICE_SERIAL: g2425g-ims does not write it to sip.env yet, so the
+ * fragment's Digest username falls back to SIP_AUTH_USER; ims.uc expects
+ * the serial there.
+ */
+const IMS_IDENT_RE = /^[A-Za-z0-9+@._:%-]{1,128}$/;
+/* length checked apart: musl caps regex repetition counts at 255 */
+const IMS_SECRET_RE = /^[\x21-\x7e]+$/;
+
+export const IMS_ENV_SECRETS = [ 'SIP_PASSWORD', 'DEVICE_TOKEN' ];
+
+export function ims_env_value_ok(key, v) {
+	if (key in IMS_ENV_SECRETS)
+		return length(v) <= 256 && match(v, IMS_SECRET_RE) != null && !match(v, /[];[]/);
+
+	return match(v, IMS_IDENT_RE) != null;
+}
+
 export function parse_sip_env(text) {
 	let o = {};
 
@@ -793,9 +830,8 @@ export function ims_handoff(mode, env_text, fragment_fn, handoff) {
 		let v = env[k] ?? '';
 
 		if (v == '') continue;
-		/* the values come from the network and go into pjsip.conf
-		 * unescaped: printable, no space, no ';' (comment) or brackets */
-		if (match(v, /[^\x21-\x7e]|[];[]/))
+		/* network data, put in unescaped: see ims_env_value_ok() */
+		if (!ims_env_value_ok(k, v))
 			return { warning: `ims: ${k} in sip.env is not usable, IMS profile not rendered` };
 		p[f] = v;
 	}
