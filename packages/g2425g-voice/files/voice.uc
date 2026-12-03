@@ -45,6 +45,20 @@ export const MAX_ACCOUNTS = 4;
 export const TEST_EXTENSIONS = [ '600', '601' ];
 export const FXS_DEVICE = '/dev/en75xx-fxs';
 
+/* TR-069 ManagementServer.PeriodicInformInterval bounds, in seconds. They
+ * live here because cortex.voice (this package) validates the interval
+ * too and cannot import g2425g.cwmp (package g2425g-cwmp, optional);
+ * g2425g.cwmp re-exports them as PERIODIC_MIN, PERIODIC_MAX,
+ * VOICE_ONLY_MIN_SCHEDULE and periodic_min(). Outside full mode the ACS
+ * gets no tight loops. */
+export const CWMP_PERIODIC_MIN = 30;
+export const CWMP_PERIODIC_MAX = 604800;
+export const CWMP_VOICE_ONLY_MIN = 300;
+
+export function cwmp_periodic_min(mode) {
+	return mode == 'full' ? CWMP_PERIODIC_MIN : CWMP_VOICE_ONLY_MIN;
+}
+
 /* Account fields whose provisioning source can be manual or tr069. */
 export const ACCOUNT_FIELDS = [
 	'enabled', 'registrar', 'registrar_port', 'proxy', 'proxy_port',

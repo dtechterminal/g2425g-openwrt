@@ -86,6 +86,10 @@ ok(cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementSer
 ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.URL` ] }, soft).allow, 'voice_only_mgmt URL denied');
 ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.Password` ] }, soft).allow, 'voice_only_mgmt ACS password denied');
 
+/* PeriodicInformInterval bounds, shared with cortex.voice through g2425g.voice */
+ok(cwmp.PERIODIC_MIN == 30 && cwmp.PERIODIC_MAX == 604800 && cwmp.VOICE_ONLY_MIN_SCHEDULE == 300, 'periodic bounds');
+ok(cwmp.periodic_min('full') == cwmp.PERIODIC_MIN && cwmp.periodic_min('voice-only') == cwmp.VOICE_ONLY_MIN_SCHEDULE && cwmp.periodic_min(null) == cwmp.VOICE_ONLY_MIN_SCHEDULE, 'periodic_min per mode');
+
 /* configuration transfers: full mode with allow_config_transfer only */
 let xfer = { mode: 'full', datamodel: 'igd', allow_config_transfer: true };
 ok(cwmp.guard({ method: 'Download', file_type: cwmp.CONFIG_DOWNLOAD }, xfer).allow, 'allow_config_transfer: config Download allowed');
@@ -229,6 +233,9 @@ for (let dm in [ 'igd', 'device' ]) {
 	ok(get(`${R0}ManagementServer.ConnectionRequestPassword`).values[0][1] == '', `${dm}: CR password reads empty`);
 	sys.mode = 'full';
 	ok(set(`${R0}ManagementServer.PeriodicInformInterval`, '120') == null && st.db.cwmp.acs.periodic_interval == '120', `${dm}: interval in full`);
+	ok(set(`${R0}ManagementServer.PeriodicInformInterval`, `${cwmp.PERIODIC_MIN}`) == null, `${dm}: interval floor in full`);
+	ok(set(`${R0}ManagementServer.PeriodicInformInterval`, `${cwmp.PERIODIC_MIN - 1}`) == '9007', `${dm}: below the floor in full`);
+	ok(set(`${R0}ManagementServer.PeriodicInformInterval`, `${cwmp.PERIODIC_MAX + 1}`) == '9007', `${dm}: above the maximum`);
 	ok(set(`${R0}ManagementServer.URL`, 'ftp://x') == '9007', `${dm}: bad URL`);
 	sys.mode = 'voice-only';
 	sys.voice_only_mgmt = true;

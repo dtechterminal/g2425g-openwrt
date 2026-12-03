@@ -14,6 +14,7 @@
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import * as ubusmod from 'ubus';
+import * as cwmp from 'g2425g.cwmp';
 
 const CCONF = 'g2425g-cwmp';
 const STATE = '/var/run/g2425g-cwmp';
@@ -96,7 +97,7 @@ let verify = g('acs', 'verify_tls', '1') != '0';
 let ca = g('acs', 'ca_bundle', '');
 let interval = g('acs', 'periodic_interval', '3600');
 
-if (!match(interval, /^[0-9]+$/) || +interval < 30) interval = '3600';
+if (!match(interval, /^[0-9]+$/) || +interval < cwmp.PERIODIC_MIN) interval = '3600';
 
 /* write the easycwmp package: a fresh 0600 file, then fill it */
 fs.mkdir(STATE, 0700);

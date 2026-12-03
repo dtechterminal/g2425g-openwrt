@@ -252,6 +252,8 @@ function status() {
 			password_set: (a.password ?? '') != '',
 			periodic_enable: (a.periodic_enable ?? '1') == '1',
 			periodic_interval: +(a.periodic_interval ?? 3600),
+			periodic_min: voice.cwmp_periodic_min(out.cwmp.mode),
+			periodic_max: voice.CWMP_PERIODIC_MAX,
 			verify_tls: (a.verify_tls ?? '1') == '1',
 			ca_bundle: a.ca_bundle ?? null,
 			dhcp_host: dhcp != '' ? url_host(dhcp) : null
@@ -377,7 +379,12 @@ const ACS_FIELDS = {
 	username: (v) => (length(v) <= 256 && !match(v, /[ \t\r\n"<>]/)) ? null : 'invalid',
 	password: (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII, up to 256 characters',
 	periodic_enable: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
-	periodic_interval: (v) => (match(v, /^[0-9]+$/) && +v >= 60 && +v <= 604800) ? null : 'must be 60-604800 seconds',
+	/* the bounds the TR-069 data model applies in the current mode */
+	periodic_interval: (v, mode) => {
+		let min = voice.cwmp_periodic_min(mode), max = voice.CWMP_PERIODIC_MAX;
+
+		return (match(v, /^[0-9]+$/) && +v >= min && +v <= max) ? null : `must be ${min}-${max} seconds`;
+	},
 	verify_tls: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
 	ca_bundle: (v) => (v == '' || match(v, /^\/[A-Za-z0-9._\/-]+$/)) ? null : 'must be an absolute file path',
 	discovery: (v) => v in [ 'manual', 'dhcp' ] ? null : 'must be manual or dhcp',
@@ -414,10 +421,12 @@ function set_acs(req) {
 	if (!c.load(CCONF))
 		return err('package g2425g-cwmp is not installed');
 
+	let mode = c.get(CCONF, 'main', 'mode');
+
 	for (let k, chk in ACS_FIELDS) {
 		if (a[k] == null) continue;
 		let v = to_str(a[k]);
-		let e = chk(v);
+		let e = chk(v, mode);
 		if (e) errors[k] = e; else acs[k] = v;
 	}
 

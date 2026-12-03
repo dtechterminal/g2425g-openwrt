@@ -28,7 +28,16 @@ export const CONFIG_DOWNLOAD = '3 Vendor Configuration File';
 export const CONFIG_UPLOAD = '1 Vendor Configuration File';
 export const DOWNLOAD_TYPES = [ FIRMWARE, CONFIG_DOWNLOAD ];
 export const UPLOAD_TYPES = [ CONFIG_UPLOAD, '2 Vendor Log File' ];
-export const VOICE_ONLY_MIN_SCHEDULE = 300;
+export const VOICE_ONLY_MIN_SCHEDULE = voice.CWMP_VOICE_ONLY_MIN;
+/* PeriodicInformInterval bounds (defined in g2425g.voice, which
+ * cortex.voice shares; see there) */
+export const PERIODIC_MIN = voice.CWMP_PERIODIC_MIN;
+export const PERIODIC_MAX = voice.CWMP_PERIODIC_MAX;
+
+/* lowest PeriodicInformInterval the ACS may set in this mode */
+export function periodic_min(mode) {
+	return voice.cwmp_periodic_min(mode);
+}
 
 export function root_of(dm) {
 	return dm == 'device' ? 'Device.' : 'InternetGatewayDevice.';
@@ -424,8 +433,7 @@ function mgmt_params(R, sys) {
 		type: T_UINT, get: () => cw('acs', 'periodic_interval') || '3600',
 		set: w('acs', 'periodic_interval', (v) => {
 			/* voice-only: no tight loops */
-			let min = sys.mode == 'full' ? 30 : VOICE_ONLY_MIN_SCHEDULE;
-			return parse_uint(v, min, 604800) != null ? '' + +v : null;
+			return parse_uint(v, periodic_min(sys.mode), PERIODIC_MAX) != null ? '' + +v : null;
 		}),
 		mgmt: true, soft: true
 	};
