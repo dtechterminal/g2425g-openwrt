@@ -3,14 +3,21 @@
 # see /lib/preinit/05_wait_lan), so point fw4's flowtable at the hardware.
 #
 # Runs once: the marker (system.@system[0].g2425g_ppe_default, kept over
-# sysupgrades) keeps a later Cortex "Software" or "Off" choice. An explicit
-# flow_offloading '0' is left alone. If the PPE is not loaded on this boot
-# (switched off, or recovered), nothing is changed and no marker is set.
+# sysupgrades, also set by any Cortex flow offloading choice) keeps a later
+# or earlier Cortex "Software" or "Off" choice. An explicit flow_offloading
+# '0' is left alone. If the PPE is not loaded on this boot (switched off, or
+# recovered), nothing is changed and the script exits 1, so it stays in
+# /etc/uci-defaults and runs again on every boot until one loads the PPE.
 #
 # Off: Settings > Internet > flow offloading "Software" (fw4 only), or
 # `echo off > /etc/econet-ppe; reboot` to load the driver without the PPE.
+#
+# Must change together with /lib/preinit/05_wait_lan,
+# /lib/preinit/81_g2425g_ppe_latch, /etc/init.d/g2425g-ppe-watchdog,
+# /usr/sbin/g2425g-ppe-watchdog and /lib/upgrade/keep.d/g2425g-ppe
+# (tools/test/perf-round4/ppe-watchdog-offline.py checks the names).
 [ "$(uci -q get system.@system[0].g2425g_ppe_default)" = 1 ] && exit 0
-[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] || exit 0
+[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] || exit 1
 section='firewall.@defaults[0]'
 uci -q get "$section" >/dev/null || exit 0
 
