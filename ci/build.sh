@@ -80,6 +80,7 @@ hdr_const() {
 	v=$(sed -n "s|^#define[[:space:]]\{1,\}$1[[:space:]]\{1,\}\([^/]*\).*|\1|p" "$TOP/tools/flash/common.h" |
 		sed 's/\([0-9a-fA-F]\)[uU]/\1/g; s/[[:space:]]*$//')
 	[ -n "$v" ] || return 0
+	[ "$(printf '%s\n' "$v" | wc -l)" = 1 ] || die "tools/flash/common.h defines $1 more than once"
 	! printf '%s' "$v" | grep -q '[^0-9a-fA-Fx()<> +*]' || die "tools/flash/common.h: cannot read $1 ($v)"
 	printf '%d' $((v))
 }
@@ -378,7 +379,7 @@ stage_lint() {
 	for f in installer/install.sh README.md; do
 		grep -q "$m minutes" "$TOP/$f" || die "$f does not say \"$m minutes\" (release LIMIT in sbin/g2425g-deadman)"
 	done
-	grep -q "^UBI_AT=$UBI_AT_HEX\$" "$TOP/installer/install.sh" ||
+	grep -Eq "^UBI_AT=$UBI_AT_HEX([[:space:]]|\$)" "$TOP/installer/install.sh" ||
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
 	check_updater_assets
 	lint_contract

@@ -39,10 +39,10 @@ expect_fail "dead-man window changed, text not" '20 minutes'
 fresh; sed -i 's/LIMIT=900/LIMIT=930/' "$tmp/t/configs/files/sbin/g2425g-deadman"
 expect_fail "dead-man window not whole minutes" 'whole minutes'
 
-fresh; printf '#define UBI_OFF\t\t(7u << 20)\n' >>"$tmp/t/tools/flash/common.h"
+fresh; sed -i 's|^#define UBI_OFF .*|#define UBI_OFF\t\t(7u << 20)|' "$tmp/t/tools/flash/common.h"
 expect_pass "UBI_OFF in common.h, same value"
 
-fresh; printf '#define UBI_OFF\t\t(8u << 20)\n' >>"$tmp/t/tools/flash/common.h"
+fresh; sed -i 's|^#define UBI_OFF .*|#define UBI_OFF\t\t(8u << 20)|' "$tmp/t/tools/flash/common.h"
 expect_fail "UBI_OFF moved, installer not" 'UBI at 0x800000'
 
 fresh; sed -i '/HDR2_MAX_KERNEL/d' "$tmp/t/tools/flash/common.h"
