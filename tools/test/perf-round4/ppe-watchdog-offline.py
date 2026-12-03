@@ -29,14 +29,27 @@ echo $(( $(cat "$UPTIME") + 3 )) > "$UPTIME"; exit 1''',
         # MAXUP ends a case in which nc is never called (nothing to check)
         "sleep": '''echo SLEEP >> "$MARK"; echo $(( $(cat "$UPTIME") + $1 )) > "$UPTIME"
 [ -z "$MAXUP" ] || [ "$(cat "$UPTIME")" -lt "$MAXUP" ] || { echo END >> "$MARK"; kill -TERM $PPID; }''',
-        # the default route appears at uptime IP_FROM (never when NOIP is set);
-        # the gateway's neighbour entry is NEIGH
-        "ip": '''case "$*" in
-*neigh*) echo "192.168.1.1 dev br-lan $NEIGH";;
-*) [ -z "$NOIP" ] && [ "$(cat "$UPTIME")" -ge "${IP_FROM:-0}" ] && echo "default via 192.168.1.1 dev br-lan";;
+        # the default route appears at uptime IP_FROM (never when NOIP is set)
+        # and is gone from IP_GONE to IP_BACK. The gateway's neighbour entry
+        # stays REACHABLE until the watchdog flushes it; after that it has an
+        # address only while the gateway answers ARP (from uptime ARP_FROM on,
+        # never when it is empty).
+        "ip": '''up=$(cat "$UPTIME")
+case "$*" in
+*"neigh flush"*) echo NFLUSH >> "$MARK"; : > "$MARK.flushed";;
+*neigh*) echo NSHOW >> "$MARK"
+  if [ ! -e "$MARK.flushed" ] || { [ -n "$ARP_FROM" ] && [ "$up" -ge "$ARP_FROM" ]; }; then
+    echo "192.168.1.1 dev br-lan lladdr gw-mac REACHABLE"
+  else echo "192.168.1.1 dev br-lan  FAILED"; fi;;
+*) [ -z "$NOIP" ] && [ "$up" -ge "${IP_FROM:-0}" ] &&
+  { [ -z "$IP_GONE" ] || [ "$up" -lt "$IP_GONE" ] || [ "$up" -ge "$IP_BACK" ]; } &&
+  echo "default via 192.168.1.1 dev br-lan";;
 esac; exit 0''',
-        # ping answers from uptime PING_FROM on (never when it is empty)
-        "ping": 'echo PING >> "$MARK"; [ -n "$PING_FROM" ] && [ "$(cat "$UPTIME")" -ge "$PING_FROM" ]',
+        # ping pops one outcome from PSEQ per call when that file is not empty;
+        # otherwise it answers from uptime PING_FROM on (never when it is empty)
+        "ping": '''echo PING >> "$MARK"
+if [ -s "$PSEQ" ]; then o=$(head -n 1 "$PSEQ"); sed -i 1d "$PSEQ"; [ "$o" = ok ]; exit; fi
+[ -n "$PING_FROM" ] && [ "$(cat "$UPTIME")" -ge "$PING_FROM" ]''',
         "pidof": 'test -n "$CALLS"',
         "asterisk": '''n=$(cat "$MARK.calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$MARK.calls"
 if [ "$n" -lt "$CALLS" ]; then echo "1 active calls"; else echo "0 active calls"; fi''',
@@ -54,15 +67,17 @@ if [ "$n" -lt "$CALLS" ]; then echo "1 active calls"; else echo "0 active calls"
 
 
 def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", fxs_up=True,
-                 neigh="REACHABLE", ping_from="", ip_from=0, noip=False, maxup="", module=True):
+                 arp_from=0, ping_from="", ping_seq=(), ip_from=0, ip_gone=None, noip=False,
+                 maxup="", module=True):
     log, state, rlog = temp / "markers", temp / "econet-ppe", temp / "recovery.log"
-    for f in (log, rlog, Path(f"{log}.calls")):
+    for f in (log, rlog, Path(f"{log}.calls"), Path(f"{log}.flushed")):
         f.unlink(missing_ok=True)
     log.write_text("")
     state.write_text("on\n")
     (temp / "uptime").write_text("0\n")
     (temp / "resolv").write_text(resolv)
     (temp / "seq").write_text("".join(o + "\n" for o in seq))
+    (temp / "pseq").write_text("".join(o + "\n" for o in ping_seq))
     (temp / "mounts").write_text(
         "/dev/ubi0_1 /overlay ubifs rw,noatime 0 0\n" if persistent else "tmpfs /overlay tmpfs rw 0 0\n")
     src = watchdog_src.replace("/proc/mounts", str(temp / "mounts"))
@@ -73,8 +88,10 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", f
                PPE_GRACE="20", PPE_LIMIT="20", PPE_UPTIME=str(temp / "uptime"), UPTIME=str(temp / "uptime"), PPE_CALL_WAIT=str(call_wait),
                PPE_RESOLV=str(temp / "resolv"), PPE_FXS_DEV=str(temp / "fxsdev"),
                PPE_FXS_ATTEMPT=str(temp / "fxs-attempt"), PPE_OUTAGE_LIMIT="300",
-               PPE_MODULE=str(temp / "module"), NEIGH=neigh, PING_FROM=str(ping_from),
-               IP_FROM=str(ip_from), NOIP="1" if noip else "", MAXUP=str(maxup))
+               PPE_MODULE=str(temp / "module"), ARP_FROM=str(arp_from), PING_FROM=str(ping_from),
+               PSEQ=str(temp / "pseq"), IP_FROM=str(ip_from), NOIP="1" if noip else "",
+               IP_GONE=str(ip_gone[0]) if ip_gone else "", IP_BACK=str(ip_gone[1]) if ip_gone else "",
+               MAXUP=str(maxup))
     subprocess.run(["rm", "-rf", str(temp / "module")], check=True)
     if module:
         (temp / "module").mkdir()
@@ -129,7 +146,8 @@ def watchdog_cases(temp):
         print("watchdog", name, "pass")
 
     # name, nc outcomes, options, expect reboot, expect state, reason, uptime bounds at the end
-    FAILED = "FAILED"
+    NEVER = ""
+    WEDGE, LOST = "ok", "fail"  # ping outcomes, one per failed check (no ARP reply in these)
     for name, seq, opts, reboot, want_state, reason, up in [
         # no gateway and no DNS server: nothing to check, no clock runs
         ("no-target", [], dict(noip=True, maxup=400), False, "on", None, (400, 410)),
@@ -139,14 +157,31 @@ def watchdog_cases(temp):
         # econet-eth did not load at all although the PPE was requested
         ("no-driver", [], dict(module=False, maxup=400), True, "off", "did not load", (20, 30)),
         # gateway gone at L2 (no ARP, no ping) for ~130 s, then back: an outage, not a wedge
-        ("outage-then-back", OK + FAIL * 7 + OK * 2, dict(neigh=FAILED), False, "on", None, (0, 300)),
+        ("outage-then-back", OK + FAIL * 7 + OK * 2, dict(arp_from=NEVER), False, "on", None, (0, 300)),
         # gateway gone at L2 past OUTAGE_LIMIT (300 s here)
-        ("outage-past-limit", OK + FAIL * 20, dict(neigh=FAILED), True, "off", "gateway unreachable", (300, 330)),
-        # no ARP entry, but the gateway answers ping and not TCP: a wedge, LIMIT applies
-        ("icmp-up-tcp-down", OK + FAIL * 2, dict(neigh=FAILED, ping_from=0), True, "off", "lost", (20, 60)),
+        ("outage-past-limit", OK + FAIL * 20, dict(arp_from=NEVER), True, "off", "gateway unreachable", (300, 330)),
+        # the gateway went away right after a good check; its old REACHABLE
+        # entry is no evidence (the watchdog flushes it): an outage, not a wedge
+        ("gone-entry-lingers", OK + FAIL * 8, dict(arp_from=NEVER), False, "on", None, (0, 300)),
+        # no ARP reply, but the gateway answers ping and not TCP: a wedge, LIMIT applies
+        ("icmp-up-tcp-down", OK + FAIL * 2, dict(arp_from=NEVER, ping_from=0), True, "off", "lost", (20, 60)),
         # an outage turns into the wedge signature at 100 s: LIMIT runs from then
-        ("outage-then-wedge", OK + FAIL * 12, dict(neigh="INCOMPLETE", ping_from=100), True, "off", "lost",
+        ("outage-then-wedge", OK + FAIL * 12, dict(arp_from=NEVER, ping_from=100), True, "off", "lost",
          (120, 160)),
+        # ARP comes back at 100 s (the gateway blocks ping): LIMIT runs from then
+        ("outage-then-arp", OK + FAIL * 12, dict(arp_from=100), True, "off", "lost", (120, 160)),
+        # wedge and outage checks alternate: one outage check keeps the wedge
+        # clock, so LIMIT still runs from the last good check
+        ("flap-one-gap", OK + FAIL * 6, dict(arp_from=NEVER, ping_seq=[WEDGE, LOST] * 3), True, "off", "lost",
+         (50, 70)),
+        # two outage checks between wedge checks clear the wedge clock each
+        # time; OUTAGE_LIMIT (300 s) still recovers
+        ("flap-two-gaps", OK + FAIL * 25, dict(arp_from=NEVER, ping_seq=[WEDGE, LOST, LOST] * 9), True, "off",
+         "gateway unreachable", (300, 330)),
+        # good, then no target for a while (the route is gone from 10 to 100 s),
+        # then a failing target: LIMIT (not GRACE) runs from the first failure
+        ("ok-gone-then-dead", OK + FAIL * 4, dict(ip_gone=(10, 100), ping_from=0), True, "off", "lost",
+         (120, 135)),
     ]:
         events, state, rlog, uptime = run_watchdog(temp, seq, **opts)
         rebooted = "REBOOT -f" in events
@@ -158,6 +193,12 @@ def watchdog_cases(temp):
             assert reason in rlog, (name, rlog)
         if name == "no-target":
             assert sum("no gateway or DNS server" in e for e in events) == 1, (name, events)
+        # the neighbour entry is flushed before the ping and the state read
+        for i, e in enumerate(events):
+            if e == "NSHOW":
+                assert events[i - 2:i] == ["NFLUSH", "PING"], (name, events[i - 3:i + 1])
+        if name == "gone-entry-lingers":
+            assert events.count("NFLUSH") == 8, (name, events)
         print("watchdog", name, "pass")
 
 

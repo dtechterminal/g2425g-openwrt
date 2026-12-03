@@ -152,11 +152,16 @@ On the first boot after a sysupgrade, fstools sees the new overlay in its
 (seen on the box). `lib/preinit/81_g2425g_ppe_latch` sets the latch again
 once the overlay is mounted.
 
-`uci-defaults/96-g2425g-ppe` sets both fw4 flow-offload flags once, when
-the PPE is loaded, and leaves an explicit `flow_offloading=0` alone; its
-marker `system.@system[0].g2425g_ppe_default` keeps a later Cortex Software
-or Off choice over sysupgrades. fw4 probes the device list and falls back to
-a software flowtable if hardware registration is unavailable.
+`uci-defaults/96-g2425g-ppe` sets both fw4 flow-offload flags once, on
+the first boot that loads the PPE; on boots without it the script changes
+nothing and exits 1, so it stays in `/etc/uci-defaults` until one does. It
+leaves an explicit `flow_offloading=0`, or a `flow_offloading_hw` that is
+already set, alone. Its marker `system.@system[0].g2425g_ppe_default`, also
+set by every Cortex flow offloading choice, keeps a Cortex Software or Off
+choice over sysupgrades, including one made before the first PPE boot. A
+stock LuCI Software choice made before then can't be told from the unset
+default and is switched to hardware. fw4 probes the device list and falls
+back to a software flowtable if hardware registration is unavailable.
 
 **Early SSH.** econet-eth now loads at ~6 s and early SSH listens at ~8.5 s.
 Stock `run_init` removed the preinit address from lan1 at ~13 s and netifd
@@ -169,22 +174,40 @@ lan1's link: it came up at 1 Gbit/s at 11.2 s, dropped, and only held once
 it fell back to 100 Mbit/s at 19.5 s (the bench cable). Release images keep
 the stock teardown.
 
-The procd service starts after netifd when PPE was requested or is active,
-including after a failed module insertion, and runs for the whole boot
-(procd respawns it). Each check needs a TCP connection on port 53, 80 or
-443 to the default gateway (br-lan's first) or an upstream DNS server, or
-192.168.1.1 when there is neither; a ping reply is not enough, because an earlier PPE
-wedge still answered ICMP but passed no TCP or UDP. With no good check
-180 s after the service starts, or none for 60 s after the last good one
-(both measured in uptime seconds), it writes `off` atomically, checks the
-persistent UBIFS copy, sets `flow_offloading_hw=0`, appends the reason to
-`/etc/econet-ppe-recovery.log` and syncs. It waits at most 10 min for a
+The procd service starts after netifd while the PPE is loaded, or when it
+was requested and econet-eth did not load at all (that is recovered 180 s
+after the start), and runs for the whole boot (procd respawns it). Each
+check needs a TCP connection on port 53, 80 or 443 to the default gateway
+(br-lan's first) or an upstream DNS server; a ping reply is not enough,
+because an earlier PPE wedge still answered ICMP but passed no TCP or UDP.
+With neither target there is nothing to check and no clock runs. A failed
+check counts as a wedge only with fresh evidence that the gateway is up:
+it answers a ping, or ARP for its neighbour entry, which the watchdog
+flushes first (an old REACHABLE entry outlives a gateway that has gone by
+up to ~45 s). Without that it counts as an outage. With no good check
+within 180 s of the first wedge check, or for 60 s after the last good one
+(uptime seconds), it recovers. One outage check between wedge checks keeps
+that clock; a second clears it, so a gateway rebooting through an L2
+outage gets 60 s once it is back. No good check for 900 s recovers too,
+outage or not. Recovery writes `off` atomically to `/etc/econet-ppe`,
+checks the persistent UBIFS copy, appends the reason to
+`/etc/econet-ppe-recovery.log` and syncs; `flow_offloading_hw` stays set
+and fw4 falls back to the software flowtable. It waits at most 10 min for a
 phone call to end, then calls `reboot -f`, with sysrq `b` as the fallback.
-It reboots even when the off switch cannot be saved.
+It reboots even when the off switch cannot be saved. `echo on >
+/etc/econet-ppe; reboot` brings hardware NAT back.
+
+Not validated on the box: the ARP and ping timing behind the wedge/outage
+split (neighbour flush, a 3 s ping covering three ARP solicitations), and
+how long real upstream routers answer ARP but not TCP while they boot. A
+gateway that answers ARP or ping but no TCP for 60 s is treated as a
+wedge.
 
 The preinit hook also keeps a latch. `/etc/econet-ppe.running` is created
 before every boot that loads the PPE and removed only by the service's
-stop on a clean shutdown (`K10`). If a boot finds the latch set with PPE
+`shutdown()` on a clean shutdown or reboot (`K10`); a plain stop or restart
+leaves it. `lib/preinit/81_g2425g_ppe_latch` and the service's start set it
+again whenever the PPE runs and it is missing. If a boot finds the latch set with PPE
 on, the previous PPE boot ended in a hang, panic, hardware watchdog reset
 (airoha-wdt, 30 s; `softlockup_panic=1`, `panic=3`), forced reboot or power
 cut, so it turns the PPE off before loading econet-eth. A latch left with
@@ -192,11 +215,16 @@ PPE off is cleared, so switching back on works. Without a persistent
 overlay the PPE is not loaded. Neither the service nor the checker
 modifies boot flags directly.
 
-`python3 tools/test/perf-round4/ppe-watchdog-offline.py` runs 13 offline
-cases: a healthy run, never up, up then lost, intermittent loss, RAM
-overlay, a call that ends, a call that never ends, and the preinit
-decision for on, unclean, RAM overlay, off, off with a stale latch and an
-invalid value.
+`python3 tools/test/perf-round4/ppe-watchdog-offline.py` runs the
+offline cases with stub commands: the watchdog (healthy, never up, lost,
+intermittent, RAM overlay, phone calls, DNS targets, no target, no driver,
+outages, a lingering neighbour entry, outage turning into a wedge,
+wedge/outage flapping, a target that vanishes and returns failing), the
+init script and latch, the preinit decision, and that the PPE file names
+agree across files. `make -C tools/test/flow-offload host-uci` builds a
+host uci from OpenWrt's `dl/`, and then
+`tools/test/flow-offload/ppe-default-test.sh` runs `96-g2425g-ppe` against
+scratch uci directories (on the box it uses `/sbin/uci`).
 
 **On the box (2026-12-02, image `dev-ppe-recover`):**
 - First boot: PPE loaded (`en75_ppe=Y`), slot B committed, DNS and the

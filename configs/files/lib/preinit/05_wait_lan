@@ -14,8 +14,9 @@
 # Off switch: echo off > /etc/econet-ppe, then reboot.
 #
 # Safety latch. upper/etc/econet-ppe.running is created before every boot
-# that loads the PPE and removed only by a clean shutdown (the
-# g2425g-ppe-watchdog service's stop). If it is still there, the previous
+# that loads the PPE and removed only by a clean shutdown or reboot (the
+# g2425g-ppe-watchdog service's shutdown; a plain stop or restart of the
+# service leaves it). If it is still there, the previous
 # PPE boot ended in a hang, panic, hardware watchdog reset, forced recovery
 # reboot or power cut, so this boot writes "off" and uses plain Ethernet.
 # Whenever the volume can't be read or written (fresh volume, mount error,
