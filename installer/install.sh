@@ -50,7 +50,7 @@ PIN_bootflag='@SHA256_bootflag@'
 PIN_factory='@SHA256_factory@'
 # ------------------------------------------------------------------------
 
-UBI_AT=0x700000
+UBI_AT=0x700000	# fallback; the release's slotcompose --print-layout wins
 YES=0
 BUNDLE=
 WORK=/tmp/g2425g
@@ -264,6 +264,11 @@ done
 chmod 755 "$WORK/slotcompose" "$WORK/slotwrite" "$WORK/bootflag"
 SC=$WORK/slotcompose SW=$WORK/slotwrite BF=$WORK/bootflag
 
+# slot geometry from the verified slotcompose (tools/flash/common.h); an
+# older binary without --print-layout keeps the literal above
+ubi=$("$SC" --print-layout 2>/dev/null | sed -n 's/^UBI_AT=\(0x[0-9a-f]\{1,8\}\) .*/\1/p')
+[ -n "$ubi" ] && UBI_AT=$ubi
+
 # ---- boot flags: stock, from slot A, nothing armed -----------------------
 step "Checking the boot flags"
 flags=$("$BF" show $BFLAGS 2>&1) || { say "$flags"; die "cannot read the boot flags."; }
@@ -364,7 +369,9 @@ say "  - click \"Keep OpenWrt\" on the dashboard (or Settings > System >"
 say "    Firmware) to make OpenWrt the default;"
 say "  - if you do nothing for 15 minutes, or the box restarts, it goes back"
 say "    to the stock firmware by itself. Stock in slot A is unchanged."
-say "  - ssh root@192.168.1.254 works too (no password until you set one)."
+say "  - until you set that password, ANY device on the LAN can log in as"
+say "    root without one, over SSH (ssh root@192.168.1.254) and HTTPS"
+say "    alike: set it right after the reboot."
 if ask "Reboot into OpenWrt now?"; then
 	sync
 	say "Rebooting..."
