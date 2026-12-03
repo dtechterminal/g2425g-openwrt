@@ -3,6 +3,7 @@
  *
  *   slotcompose <factory.bin> <stock-slot> <out.bin> [--proc-mtd FILE]
  *   slotcompose --check-stock <stock-slot> [--proc-mtd FILE]
+ *   slotcompose --print-layout
  *
  * Does exactly what tools/compose-slot.py + tools/add-bootram.py do on a PC,
  * with the same checks, so a release never has to ship Nokia code: the stock
@@ -17,6 +18,9 @@
  * ever opened read-only. Output is written to <out>.tmp and renamed.
  *
  * --check-stock only validates slot A (HDR2, CRC, LZMA bootram trailer).
+ * --print-layout prints the slot geometry from common.h as shell assignments
+ * ("UBI_AT=0x700000 SLOT_SIZE=0x2200000 KERNEL_MAX=0x5f0000") for
+ * installer/install.sh, and touches nothing.
  *
  * Exit: 0 ok, 1 refused (input fails a check; nothing written), 2 usage,
  * 3 I/O error.
@@ -35,8 +39,6 @@
 #include <unistd.h>
 
 #define HL		0x118u
-#define UBI_OFF		(7u << 20)
-#define SLOT		0x2200000u
 #define LOAD_ADDR	0x80002000u
 #define BOOTRAM_ADDR	0x81f00000u
 #define TRAILER_MAX	0x100000u	/* slotwrite's limit for the trailer */
@@ -48,6 +50,7 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: slotcompose <factory.bin> <stock-slot> <out.bin> [--proc-mtd FILE]\n"
 		"       slotcompose --check-stock <stock-slot> [--proc-mtd FILE]\n"
+		"       slotcompose --print-layout\n"
 		"  <stock-slot>: a dump of mtd2 \"linux\", or the mtd char device of\n"
 		"  the partition named \"linux\" (opened read-only)\n");
 }
@@ -215,7 +218,7 @@ static int refuse(const char *msg)
 int main(int argc, char **argv)
 {
 	const char *pos[3] = { 0 }, *proc_mtd = NULL;
-	int npos = 0, check_only = 0, rc = EX_FLASH, ffd = -1, ofd = -1, r;
+	int npos = 0, check_only = 0, print_layout = 0, rc = EX_FLASH, ffd = -1, ofd = -1, r;
 	struct stock s = { .fd = -1 };
 	struct stat st;
 	uint8_t *k = NULL, *buf = NULL, *hdr = NULL;
@@ -227,6 +230,8 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--check-stock"))
 			check_only = 1;
+		else if (!strcmp(argv[i], "--print-layout"))
+			print_layout = 1;
 		else if (!strcmp(argv[i], "--proc-mtd") && i + 1 < argc)
 			proc_mtd = argv[++i];
 		else if (argv[i][0] == '-' && argv[i][1] == '-') {
@@ -238,6 +243,15 @@ int main(int argc, char **argv)
 			usage();
 			return EX_USAGE;
 		}
+	}
+	if (print_layout) {
+		if (npos || check_only || proc_mtd) {
+			usage();
+			return EX_USAGE;
+		}
+		printf("UBI_AT=0x%x SLOT_SIZE=0x%x KERNEL_MAX=0x%x\n",
+		       UBI_OFF, SLOT_SIZE, HDR2_MAX_KERNEL);
+		return EX_OK;
 	}
 	if (npos != (check_only ? 1 : 3)) {
 		usage();
@@ -414,9 +428,9 @@ int main(int argc, char **argv)
 		rc = EX_REFUSE;
 		goto out;
 	}
-	if (fsize > SLOT) {
+	if (fsize > SLOT_SIZE) {
 		fprintf(stderr, "refuse: image 0x%llx larger than the slot 0x%x\n",
-			(unsigned long long)fsize, SLOT);
+			(unsigned long long)fsize, SLOT_SIZE);
 		rc = EX_REFUSE;
 		goto out;
 	}
@@ -529,7 +543,7 @@ int main(int argc, char **argv)
 	printf("wrote %s: kernel+bootram 0x%x, UBI 0x%llx at 0x%x, total "
 	       "0x%llx of 0x%x\n  sha256 %s\n", pos[2], total,
 	       (unsigned long long)(fsize - UBI_OFF), UBI_OFF,
-	       (unsigned long long)fsize, SLOT, hx);
+	       (unsigned long long)fsize, SLOT_SIZE, hx);
 	rc = EX_OK;
 	goto out;
 werr:

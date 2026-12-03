@@ -1,0 +1,51 @@
+# G-2425G boot-slot flag record for shell scripts (sourced by the dead-man
+# switch, g2425g-bootcount, g2425g-voice and g2425g-fxs-test).
+#
+#   g2425g_bf_load          read the record (again on every call); non-zero
+#                           if it cannot be read
+#   g2425g_bf_get NAME      print one word of the last load (loads first if
+#                           nothing was loaded yet); non-zero and no output
+#                           if unknown. Call g2425g_bf_load first when
+#                           reading several words: $(...) is a subshell, so a
+#                           load done inside it is not kept.
+#
+# NAME: commit next_active image0_is_valid image1_is_valid boot_fail_num
+# active records_match. Values come from "g2425g-bootflag state" (the "flag"
+# copy, which the bootloader reads); records_match=0 means flagback differs.
+# Callers decide what "unknown" means for them; keep each one failing safe:
+#   deadman    unknown -> armed (only commit=1 disarms it)
+#   bootcount  unknown -> never re-commits slot B
+#   voice      unknown -> boot not healthy, FXS stack not loaded
+G2425G_BF=${G2425G_BF:-/usr/sbin/g2425g-bootflag}
+
+g2425g_bf_load() {
+	local show
+
+	G2425G_BF_LOADED=1
+	G2425G_BF_STATE=$("$G2425G_BF" state 2>/dev/null) &&
+		[ -n "$G2425G_BF_STATE" ] && return 0
+	# a bootflag older than "state": the first (flag) record of "show"
+	G2425G_BF_STATE=
+	show=$("$G2425G_BF" show 2>/dev/null) || return 1
+	G2425G_BF_STATE=$(echo "$show" |
+		sed -n 's/^  w[0-5] \([a-z0-9_]*\) *= *\([0-9]*\) (.*/\1=\2/p' | head -n 6)
+	if echo "$show" | grep -q '^records (0x00-0x7b): MATCH'; then
+		G2425G_BF_STATE="$G2425G_BF_STATE
+records_match=1"
+	else
+		G2425G_BF_STATE="$G2425G_BF_STATE
+records_match=0"
+	fi
+	[ "$(echo "$G2425G_BF_STATE" | wc -l)" -eq 7 ] && return 0
+	G2425G_BF_STATE=
+	return 1
+}
+
+g2425g_bf_get() {
+	local v
+
+	[ -n "${G2425G_BF_LOADED:-}" ] || g2425g_bf_load || return 1
+	v=$(echo "${G2425G_BF_STATE:-}" | sed -n "s/^$1=\([0-9][0-9]*\)\$/\1/p")
+	[ -n "$v" ] || return 1
+	echo "$v"
+}

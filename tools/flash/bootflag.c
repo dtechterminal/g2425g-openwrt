@@ -2,6 +2,7 @@
  * bootflag - inspect / change the G-2425G boot-slot flag record.
  *
  *   bootflag show
+ *   bootflag state                                   (key=value, for scripts)
  *   bootflag oneshot-slot1 [--write --save-dir DIR]
  *   bootflag restore <saved-block-file> [--write]
  *   bootflag commit-slot1 [--write --save-dir DIR]   (from a running slot B)
@@ -11,6 +12,15 @@
  *                                                     then stock unless re-committed)
  *
  *   test/file mode: --proc-mtd FILE --dev-dir DIR [--test-inject-corrupt NAME]
+ *
+ * "state" prints the flag record as stable key=value lines, one per line:
+ *   commit= next_active= image0_is_valid= image1_is_valid= boot_fail_num=
+ *   active= (decimal, from the "flag" copy, which the bootloader reads) and
+ *   records_match=1|0 (flagback's 0x00-0x7b equal to flag's).
+ * Mismatched copies are not an error for state/show (exit 0, values from
+ * "flag", records_match=0); every write command refuses them instead.
+ * Scripts read it through /lib/g2425g/bootflag.sh. "show" is for humans and
+ * its format is not an interface.
  *
  * Operates only on the partitions named exactly "flag" and "flagback".
  * Default is a dry run; flash is only modified with --write.
@@ -43,7 +53,7 @@ static const char *wname[6] = {
 static void usage(void)
 {
 	fprintf(stderr,
-		"usage: bootflag show\n"
+		"usage: bootflag show|state\n"
 		"       bootflag oneshot-slot1 [--write --save-dir DIR]\n"
 		"       bootflag restore <saved-block-file> [--write]\n"
 		"       bootflag commit-slot1|commit-slot0 [--write --save-dir DIR]\n"
@@ -101,7 +111,6 @@ static int lookup(const struct procmtd *pm, const char *name,
  * [0x118, total_len).  Read-only.
  */
 #define HDR2_LEN 0x118u
-#define SLOT_SIZE 0x2200000u
 static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 			     int file_mode)
 {
@@ -300,6 +309,7 @@ int main(int argc, char **argv)
 		return EX_USAGE;
 	}
 	int cmd_show = !strcmp(pos[0], "show");
+	int cmd_state = !strcmp(pos[0], "state");
 	int cmd_one = !strcmp(pos[0], "oneshot-slot1");
 	int cmd_rest = !strcmp(pos[0], "restore");
 	int cmd_c1 = !strcmp(pos[0], "commit-slot1");
@@ -307,7 +317,7 @@ int main(int argc, char **argv)
 	int cmd_clr = !strcmp(pos[0], "clear-fail-count");
 	int cmd_tr = !strcmp(pos[0], "trial-slot1");
 	int needs_save = cmd_one || cmd_c1 || cmd_c0 || cmd_tr;
-	if ((!cmd_show && !cmd_one && !cmd_rest && !cmd_c1 && !cmd_c0 && !cmd_clr &&
+	if ((!cmd_show && !cmd_state && !cmd_one && !cmd_rest && !cmd_c1 && !cmd_c0 && !cmd_clr &&
 	     !cmd_tr) ||
 	    (cmd_rest ? npos != 2 : npos != 1)) {
 		usage();
@@ -322,8 +332,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "refuse: test hooks require file mode\n");
 		return EX_USAGE;
 	}
-	if (cmd_show && do_write) {
-		fprintf(stderr, "refuse: show never writes\n");
+	if ((cmd_show || cmd_state) && do_write) {
+		fprintf(stderr, "refuse: %s never writes\n", pos[0]);
 		return EX_USAGE;
 	}
 	if (needs_save && do_write && !save_dir) {
@@ -391,6 +401,13 @@ int main(int argc, char **argv)
 		print_record("flagback", &pb, bb);
 		printf("records (0x00-0x7b): %s; full block 0: %s\n",
 		       rec_same ? "MATCH" : "DIFFER", blk_same ? "MATCH" : "DIFFER");
+		rc = EX_OK;
+		goto out;
+	}
+	if (cmd_state) {
+		for (int i = 0; i < 6; i++)
+			printf("%s=%u\n", wname[i], le32(bf + 4 * i));
+		printf("records_match=%d\n", rec_same);
 		rc = EX_OK;
 		goto out;
 	}

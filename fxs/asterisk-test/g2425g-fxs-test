@@ -23,7 +23,9 @@ start)
 		echo "g2425g-voice owns the line; run /etc/init.d/g2425g-voice stop first" >&2
 		exit 1
 	fi
-	if ! /usr/sbin/g2425g-bootflag show 2>/dev/null | grep -qE "^  w0 commit +=  ?1 \("; then
+	# unknown (unreadable record or no helper) counts as not committed
+	[ -r /lib/g2425g/bootflag.sh ] && . /lib/g2425g/bootflag.sh
+	if [ "$(g2425g_bf_get commit 2>/dev/null)" != 1 ]; then
 		echo "running slot is not committed yet; try again once boot is healthy" >&2
 		exit 1
 	fi

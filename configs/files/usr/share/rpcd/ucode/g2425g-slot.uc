@@ -35,7 +35,32 @@ function run(cmd) {
 	return { rc, out: trim(out ?? '') };
 }
 
-function record() {
+// "bootflag state": key=value lines from the flag copy (the one the
+// bootloader reads) plus records_match=0|1. ci/build.sh images always ship
+// the bootflag built with this file; a hand-built image may carry an older
+// one without "state" (usage, non-zero exit): then parse the first (flag)
+// record of "show", like /lib/g2425g/bootflag.sh does.
+function record_state() {
+	const r = run(BF + ' state');
+	const w = {};
+
+	if (r.rc != 0)
+		return null;
+
+	for (let line in split(r.out, '\n')) {
+		const m = match(line, /^([a-z0-9_]+)=(\d+)$/);
+
+		if (m && (m[1] in WORDS || m[1] == 'records_match'))
+			w[m[1]] = +m[2];
+	}
+
+	if (w.records_match != null)
+		w.records_match = (w.records_match == 1);
+
+	return length(w) == 7 ? w : null;
+}
+
+function record_show() {
 	const r = run(BF + ' show');
 	const w = {};
 
@@ -53,6 +78,10 @@ function record() {
 	w.records_match = !!match(r.out, /records \(0x00-0x7b\): MATCH/);
 
 	return length(w) == 7 ? w : null;
+}
+
+function record() {
+	return record_state() ?? record_show();
 }
 
 function deadman() {

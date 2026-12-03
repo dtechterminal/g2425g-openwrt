@@ -131,6 +131,10 @@ check "  nothing created" "[ ! -e $C/no ]"
 run "usage: missing args" 2 $SC $C/f.bin $C/stock.bin
 run "usage: --check-stock with 2 args" 2 $SC --check-stock $C/stock.bin $C/f.bin
 run "usage: unknown option" 2 $SC --write $C/f.bin $C/stock.bin $C/x
+run "--print-layout" 0 $SC --print-layout
+check "  layout line (installer evals it)" "[ \"\$(cat $OUT)\" = 'UBI_AT=0x700000 SLOT_SIZE=0x2200000 KERNEL_MAX=0x5f0000' ]"
+check "  matches mkfixture.py's UBI_OFF/SLOT" "python3 -I -c 'import sys; sys.path.insert(0, \"$HERE\"); import mkfixture as m; sys.exit(not (m.UBI_OFF == 0x700000 and m.SLOT == 0x2200000))'"
+run "usage: --print-layout with args" 2 $SC --print-layout $C/f.bin
 check "stock fixture never modified" "cmp -s $C/stock.bin <($FX stock /dev/stdout)"
 
 echo "=== slotcompose -> slotwrite -> bootflag (file mode, fake partitions)"
@@ -144,6 +148,41 @@ grep -q "VERIFY OK" $OUT && ok "  VERIFY OK" || bad "  VERIFY OK"
 run "bootflag's slot B check accepts it (oneshot dry run)" 0 $BFC oneshot-slot1 $CP --dev-dir $C/dev
 grep -q "slot B check: .* OK" $OUT && ok "  slot B check OK" || bad "  slot B check OK"
 check "  flags untouched by the dry run" '[ "$(word $C/dev/mtd10 1)" = 0 ]'
+
+echo "=== bootflag state (key=value for /lib/g2425g/bootflag.sh) and show format"
+run "state on the stock fixture" 0 $BFC state $CP --dev-dir $C/dev
+check "  exact kv output" "[ \"\$(cat $OUT)\" = \"\$(printf 'commit=0\nnext_active=0\nimage0_is_valid=1\nimage1_is_valid=1\nboot_fail_num=0\nactive=0\nrecords_match=1')\" ]"
+run "state --write refused" 2 $BFC state --write $CP --dev-dir $C/dev
+run "state with an extra argument refused" 2 $BFC state x $CP --dev-dir $C/dev
+run "show on the stock fixture" 0 $BFC show $CP --dev-dir $C/dev
+# old images and older install.sh scrape these lines; keep them stable
+check "  show w-lines (pinned format)" "grep -qx '  w0 commit           = 0 (0x00000000)' $OUT && grep -qx '  w4 boot_fail_num    = 0 (0x00000000)' $OUT && grep -qx '  w5 active           = 0 (0x00000000)' $OUT"
+check "  show records line" "grep -qx 'records (0x00-0x7b): MATCH; full block 0: MATCH' $OUT"
+cp $C/dev/mtd11 $C/mtd11.orig
+printf '\002\000\000\000' | dd of=$C/dev/mtd11 bs=1 seek=16 conv=notrunc 2>/dev/null
+run "state with mismatched copies" 0 $BFC state $CP --dev-dir $C/dev
+check "  values from flag, records_match=0" "grep -qx boot_fail_num=0 $OUT && grep -qx records_match=0 $OUT"
+run "a write command still refuses mismatched copies" 1 $BFC clear-fail-count $CP --dev-dir $C/dev
+cp $C/mtd11.orig $C/dev/mtd11
+
+echo "=== /lib/g2425g/bootflag.sh (shell helper over state, show fallback)"
+BFSH=$TOP/configs/files/lib/g2425g/bootflag.sh
+printf '#!/bin/sh\nexec %s "$@" %s --dev-dir %s\n' "$BFC" "$CP" "$C/dev" > $C/bf-new
+printf '#!/bin/sh\n[ "$1" = state ] && exit 2\nexec %s "$@" %s --dev-dir %s\n' "$BFC" "$CP" "$C/dev" > $C/bf-old
+chmod 755 $C/bf-new $C/bf-old
+bfsh() {	# bfsh BOOTFLAG -> "load-rc k=v ..." for every word
+	G2425G_BF=$1 ${BOXSH:-sh} -uc '. "$0"; g2425g_bf_load; r=$?
+		for k in commit next_active image0_is_valid image1_is_valid boot_fail_num active records_match bogus; do
+			v=$(g2425g_bf_get $k) || v=-; r="$r $k=$v"; done; echo "$r"' "$BFSH"
+}
+WANT="0 commit=0 next_active=0 image0_is_valid=1 image1_is_valid=1 boot_fail_num=0 active=0 records_match=1 bogus=-"
+check "helper over state" "[ \"\$(bfsh $C/bf-new)\" = \"$WANT\" ]"
+check "helper falls back to show (older bootflag)" "[ \"\$(bfsh $C/bf-old)\" = \"$WANT\" ]"
+check "helper: no bootflag -> every word unknown" "[ \"\$(bfsh $C/nonexistent)\" = '1 commit=- next_active=- image0_is_valid=- image1_is_valid=- boot_fail_num=- active=- records_match=- bogus=-' ]"
+printf '\002\000\000\000' | dd of=$C/dev/mtd11 bs=1 seek=16 conv=notrunc 2>/dev/null
+check "helper: mismatched copies -> records_match=0 (state)" "bfsh $C/bf-new | grep -q ' records_match=0 '"
+check "helper: mismatched copies -> records_match=0 (show)" "bfsh $C/bf-old | grep -q ' records_match=0 '"
+cp $C/mtd11.orig $C/dev/mtd11
 
 echo "=== slotcompose: real images (local only, never committed)"
 REALF=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin

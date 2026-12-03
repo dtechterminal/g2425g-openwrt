@@ -24,19 +24,38 @@ set_state() {
 #    cleared (w4 = 0; the bootloader adds 1 on every boot), and
 #  - no /etc/g2425g-commit-pending (trial boot after a sysupgrade).
 #  - Without bootcount/bootflag (other images): 5 minutes of uptime.
-boot_healthy() {
+# bootcount waits its SETTLE window (60 s after S99) before it writes the
+# marker, so the FXS load starts about a minute after S99 on purpose.
+# The record is read through /lib/g2425g/bootflag.sh (G-2425G base files).
+# An older image without that helper gets the old "bootflag show" check
+# (first, i.e. flag, record), so this package also works there. Either way,
+# a record that cannot be read counts as not healthy.
+flag_committed_clean() {
 	local rec
 
+	if [ -r /lib/g2425g/bootflag.sh ]; then
+		. /lib/g2425g/bootflag.sh
+		g2425g_bf_load || return 1
+		[ "$(g2425g_bf_get commit)" = 1 ] && [ "$(g2425g_bf_get boot_fail_num)" = 0 ]
+		return
+	fi
+	rec="$(/usr/sbin/g2425g-bootflag show 2>/dev/null)" || return 1
+	rec="$(echo "$rec" | sed -n '/^  w[0-5] /p' | head -n 6)"
+	echo "$rec" | grep -qE "^  w0 commit +=  ?1 \(" &&
+		echo "$rec" | grep -qE "^  w4 boot_fail_num +=  ?0 \("
+}
+
+boot_healthy() {
 	[ -e /etc/g2425g-commit-pending ] && return 1
 	[ -e /tmp/g2425g-boot-healthy ] && return 0
 	if [ -x /usr/sbin/g2425g-bootflag ] && [ -x /etc/init.d/g2425g-bootcount ]; then
-		rec="$(/usr/sbin/g2425g-bootflag show 2>/dev/null)" || return 1
-		echo "$rec" | grep -qE "^  w0 commit +=  ?1 \(" &&
-			echo "$rec" | grep -qE "^  w4 boot_fail_num +=  ?0 \("
+		flag_committed_clean
 		return
 	fi
 	[ "$(cut -d. -f1 /proc/uptime)" -ge 300 ]
 }
+
+uptime_s() { cut -d. -f1 /proc/uptime; }
 
 mkdir -p "$STATE_DIR"
 
@@ -44,7 +63,20 @@ if [ ! -c "$DEV" ] && ! boot_healthy; then
 	set_state waiting-for-healthy-boot "the FXS stack loads once bootcount has marked this boot healthy"
 	logger -t g2425g-voice "waiting for the boot to be marked healthy before loading the FXS stack"
 	while ! boot_healthy; do
-		sleep 10
+		# bootcount marks a boot that never got healthy with
+		# /tmp/g2425g-bootcount-gave-up (after its SETTLE + 30 x 10 s);
+		# from then on a healthy mark only comes from a manual commit or
+		# clear: poll less often. The uptime test is only a backstop for
+		# images whose bootcount does not write that marker; 900 s is
+		# well past bootcount's window (S99 + SETTLE 60 + 300 s).
+		if [ -e /tmp/g2425g-bootcount-gave-up ]; then
+			set_state waiting-for-healthy-boot "bootcount gave up on this boot; keep/commit slot B or clear boot_fail_num, the FXS stack then loads"
+			sleep 60
+		elif [ "$(uptime_s)" -ge 900 ]; then
+			sleep 60
+		else
+			sleep 10
+		fi
 	done
 	logger -t g2425g-voice "boot is healthy"
 fi

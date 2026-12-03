@@ -14,7 +14,11 @@
 #   DHCP server on (dnsmasq stays quiet if it sees another DHCP server on
 #   the LAN), IPv6 RA/DHCPv6 as stock OpenWrt, Wi-Fi configured but off,
 #   the normal dropbear on :22 with password logins. Root has no password
-#   until one is set (LuCI asks for one).
+#   until one is set (LuCI asks for one). This is stock OpenWrt behaviour,
+#   kept on purpose (release users have no SSH key to fall back on): until
+#   a password is set, any host on the LAN gets root, over SSH and HTTPS
+#   alike. installer/install.sh tells the user to set it right after the
+#   reboot. The dev flavour's preinit early SSH is not affected.
 #
 # Applied once: uci-defaults also run after every sysupgrade, after the kept
 # config is restored, and must not undo what the owner changed since.
