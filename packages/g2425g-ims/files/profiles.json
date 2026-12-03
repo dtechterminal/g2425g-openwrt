@@ -12,7 +12,11 @@
     "upstream is Jio. When the upstream is unknown or non-Jio, the `standard`",
     "profile is used: ordinary pjsip/RFC SIP via the existing g2425g-voice /",
     "TR-069 / manual-SIP path, with NONE of these headers and NO Jio provisioner.",
-    "AMR-NB is available in both paths."
+    "AMR-NB is available in both paths.",
+    "",
+    "This file is the single owner of these values: ims.uc load_profiles() reads",
+    "it at runtime (detector: jio_asns; provisioner: provisioning, sip_invite,",
+    "device, home_domain) and tests/test-ims.uc runs against it."
   ],
 
   "profiles": {
@@ -41,11 +45,14 @@
         "ccs_query_const": {
           "terminal_vendor": "FX",
           "client_version": "HGWVoice-3.0",
+          "SMS_port": "0",
           "rcs_version": "5.1B",
           "client_vendor": "WITS",
           "rcs_profile": "joyn_blackbird",
           "sim_mode": "2",
-          "SMS_port": "0"
+          "vers": "0",
+          "token": "",
+          "sub_version": "0"
         },
         "acs_host": "acs.oss.jio.com",
         "acs_address": "49.40.134.113:8443",

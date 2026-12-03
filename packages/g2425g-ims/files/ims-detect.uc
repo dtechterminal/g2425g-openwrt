@@ -21,6 +21,7 @@
 
 import { cursor } from 'uci';
 import { popen } from 'fs';
+import { connect } from 'ubus';
 import * as ims from 'cortex.ims';
 
 // Reverse an IPv4 for Team Cymru origin.asn.cymru.com.
@@ -33,8 +34,10 @@ function cymru_name_v4(ip) {
 // first ASN as a string, or null. Reveals the IP to Cymru's DNS by design;
 // only called when the owner set asn_source=cymru.
 function cymru_asn(ip) {
+	// only digits and dots ever reach the shell
+	if (!ims.valid_ipv4(ip)) return null;	// v6 omitted until GPON gives a real addr
 	let name = cymru_name_v4(ip);
-	if (!name) return null;	// v6 nibble form omitted until GPON gives a real addr
+	if (!name) return null;
 	let p = popen(`nslookup -type=TXT ${name} 2>/dev/null`);
 	let out = p ? p.read('all') : ''; p?.close();
 	// TXT reply looks like: "55836 | 49.44.0.0/16 | IN | apnic | ..."
@@ -43,14 +46,12 @@ function cymru_asn(ip) {
 }
 
 function wan_ip(uci) {
-	// Read the WAN interface address from ubus network.interface when up.
-	// (Stubbed read via UCI/ifstatus; returns null while GPON is dark.)
+	// Read the WAN interface address from netifd over ubus (no shell); returns
+	// null while GPON is dark or when the UCI name is not a valid ifname.
 	let iface = uci.get('g2425g-ims', 'main', 'wan_interface') ?? 'wan';
-	let p = popen(`ubus call network.interface.${iface} status 2>/dev/null`);
-	let out = p ? p.read('all') : ''; p?.close();
-	let j; try { j = json(out); } catch (e) { return null; }
-	let a = j?.['ipv4-address']?.[0]?.address;
-	return a;
+	if (!ims.valid_ifname(iface)) return null;
+	let j = connect()?.call(`network.interface.${iface}`, 'status');
+	return j?.['ipv4-address']?.[0]?.address;
 }
 
 function detect() {
@@ -59,12 +60,24 @@ function detect() {
 	let forced = uci.get('g2425g-ims', 'main', 'profile') ?? 'standard';
 	let src = uci.get('g2425g-ims', 'main', 'asn_source') ?? 'none';
 
+	// The Jio ASN list is owned by ims-profiles.json; auto mode cannot decide
+	// without it, so a missing/malformed file is reported, not papered over.
+	let asns = null;
+	if (mode == 'auto') {
+		asns = ims.load_profiles()?.jio_asns;
+		if (!asns) {
+			warn('g2425g-ims: ims-profiles.json missing or malformed\n');
+			return { mode, profile: 'standard', is_jio: false, detection: src,
+				asn_masked: '(not detected)', error: 'ims-profiles.json missing or malformed' };
+		}
+	}
+
 	let asn = null;
 	if (mode == 'auto' && src == 'cymru') {
 		let ip = wan_ip(uci);
 		if (ip) asn = cymru_asn(ip);
 	}
-	let profile = ims.select_profile(mode, asn, forced);
+	let profile = ims.select_profile(mode, asn, forced, asns);
 	return {
 		mode, profile,
 		asn_masked: asn ? `AS${substr(asn, 0, 2)}***` : (mode == 'auto' ? '(not detected)' : '(n/a)'),
@@ -73,4 +86,6 @@ function detect() {
 	};
 }
 
-printf('%J\n', detect());
+let res = detect();
+printf('%J\n', res);
+exit(res.error ? 1 : 0);

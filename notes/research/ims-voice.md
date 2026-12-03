@@ -187,6 +187,9 @@ pipe.
 
 - `g2425g-ims.main.mode = off | manual | auto` (mirrors the TR-069 design).
   **Default `off`:** nothing provisions, registers or listens.
+  **`manual` and `auto` are provisioning only, with no registration**, until
+  g2425g-voice renders the `ims-jio` account from `sip.env` (§8). Until then
+  `cortex.ims` reports `staged`, not `ok`.
 - `manual`: the owner forces `profile = jio | standard`. No network.
 - `auto`: map the upstream ASN → `jio|standard`. Unknown ASN ⇒ **standard, never
   jio**. Only the explicit Jio ASN set selects jio.
@@ -202,7 +205,8 @@ pipe.
   The owner can always just pick the ISP manually (`manual`) and never leak the
   IP. Trade-off documented; auto+external is opt-in and off by default.
 - **Blocked on GPON:** there is no WAN, so live detection can't run. The mapping
-  is unit-tested with fixtures (`is_jio`, `select_profile` — 11 cases pass).
+  is unit-tested with fixtures (`is_jio`, `select_profile`), using the ASN list
+  loaded from `profiles.json`, which is the single owner of the Jio constants.
 
 ## 8. Integration with g2425g-voice (loose coupling)
 
@@ -237,12 +241,20 @@ ubus call cortex.ims status
      isp: "Reliance Jio" | "standard/other",
      identity: { serial_masked, token_present, acs_password: "(set)"|"(unset ...)",
                  ri_readable, source },
-     provisioning: idle|ok|waiting|failed,
-     registration: registered|unregistered|unknown,   // from pjsip show registrations
+     provisioning: idle|waiting|failed|stale|staged|ok,
+     registration: registered|unregistered|unknown,   // the ims-jio registration only
      codec: "AMR-NB (IMS) <-> G.711 (FXS)" | "G.711",
-     blocked: "GPON dark (no WAN): ..."
+     blocked: "GPON dark (no WAN): ...",
+     note: "provisioning only, no registration: ..." | null
    }
 ```
+
+`provisioning` is `ok` only when `sip.env` is newer than the last failure
+(`last_error` vs `last_ok`), less than 2x the re-provision interval old, and the
+voice generator has rendered the `ims-jio` account. Fresh credentials that no
+voice account uses yet read `staged`, and old ones read `stale`. `registration`
+uses the shared `parse_registrations()` from `g2425g.voice`. It is `unknown`
+until that parser exists or when Asterisk gives no answer.
 
 ## 10. Conformance reference — "how Jio expects the call" (masked)
 
@@ -251,7 +263,8 @@ Captured from the authoritative Rust source (`src/`) with **FAKE** identity
 reference the native Asterisk output must match. The local AMR qualification
 in §3 covers SDP and media. The full Jio profile still needs a SIP capture
 against a local mock P-CSCF and user agent with fake identity.
-The `ims.jio_pjsip_fragment()` host suite passed all 38 assertions.
+The `ims.jio_pjsip_fragment()` conformance assertions pass in the host suite
+(`packages/g2425g-ims/tests/run.sh`).
 
 REGISTER Contact (what pjsip must emit via `contact_header_params`):
 ```
@@ -303,6 +316,8 @@ On re-INVITE/answer the `o=` version increments (`o=JioCall 1 2 …`).
 3. Choose the mode: `uci set g2425g-ims.main.mode='manual'` +
    `g2425g-ims.main.profile='jio'` (or `auto` + `asn_source='cymru'` to opt into
    ASN detection). `uci commit g2425g-ims; /etc/init.d/g2425g-ims start`.
+   Until g2425g-voice renders the `ims-jio` account (§8), this step only
+   provisions credentials. Nothing registers, and `cortex.ims` reports `staged`.
 4. Confirm `codec_amr.so` is running (`module show like amr`). See §3 for
    the dev image and standalone APK.
 5. Verify: `ubus call cortex.ims status`; on the box, `pjsip show registrations`
