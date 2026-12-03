@@ -39,7 +39,10 @@ const STATE = '/var/run/g2425g-cwmp';
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const VSTATE = '/var/run/g2425g-voice';
 const DXS_FW_DIR = '/lib/firmware/airoha-voice';
-const DXS_FW = [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
+/* installed by g2425g-fxs; the literals are the fallback */
+const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
+const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]+/), (n) => n != '');
+const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
 const MODES = [ 'off', 'voice-only', 'full' ];
 
 function sections(c, conf, stype) {

@@ -55,5 +55,12 @@ else
 	echo "FAIL: 'load voice' must not be gated" >&2
 fi
 
+# firmware list: the shipped file, else the built-in names
+FW_LIST=$here/../files/firmware.list
+want="DXS_FW.bin DXS_BBD_IBB12.bin"
+if [ "$(echo $(fw_files))" = "$want" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: fw_files from firmware.list" >&2; fi
+FW_LIST=$tmp/no-such-list
+if [ "$(echo $(fw_files))" = "$want" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: fw_files fallback" >&2; fi
+
 echo "g2425g-fxs: $passed passed, $failed failed"
 [ "$failed" = 0 ]

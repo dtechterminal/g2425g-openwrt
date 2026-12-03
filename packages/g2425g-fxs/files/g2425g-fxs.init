@@ -35,6 +35,9 @@ EXTRA_HELP="	info	Show DT node status, firmware, loaded modules and DXS log line
 	unload	Unload the stack (same as stop)"
 
 FW_DIR=/lib/firmware/airoha-voice
+# the DXS blobs the full stack needs, one name per line (also read by
+# g2425g-voice and the cortex.hw rpcd plugin)
+FW_LIST=/usr/share/g2425g-fxs/firmware.list
 DT=/proc/device-tree
 DT_PCM=$DT/pcm@1fbd0000
 DT_CSI=$DT/spi@1fbd1000
@@ -59,6 +62,10 @@ dt_status() {
 	[ -d "$1" ] || { echo absent; return; }
 	[ -f "$1/status" ] || { echo okay; return; }
 	tr -d '\0' < "$1/status"
+}
+
+fw_files() {
+	[ -s "$FW_LIST" ] && cat "$FW_LIST" || echo "DXS_FW.bin DXS_BBD_IBB12.bin"
 }
 
 module_loaded() {
@@ -138,13 +145,13 @@ do_load() {
 		fi
 	done
 
-	if [ "$mode" != identify ] && [ ! -f "$FW_DIR/DXS_FW.bin" ]; then
+	if [ "$mode" != identify ] && [ ! -s "$FW_DIR/DXS_FW.bin" ]; then
 		log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_FW.bin. Extract it from the stock image with fxs/tools/extract-dxs-firmware.sh (README, Phone port); only 'identify' works without it."
 		return 1
 	fi
 	case "$mode" in
 	bbd|calibrate|voice)
-		if [ ! -f "$FW_DIR/DXS_BBD_IBB12.bin" ]; then
+		if [ ! -s "$FW_DIR/DXS_BBD_IBB12.bin" ]; then
 			log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_BBD_IBB12.bin (README, Phone port)"
 			return 1
 		fi
@@ -239,8 +246,8 @@ info() {
 	else
 		echo "dt: slic@0 has no reset-gpios"
 	fi
-	for f in DXS_FW.bin DXS_BBD_IBB12.bin; do
-		if [ -f "$FW_DIR/$f" ]; then
+	for f in $(fw_files); do
+		if [ -s "$FW_DIR/$f" ]; then
 			echo "fw: $f $(sha256sum "$FW_DIR/$f" | cut -d' ' -f1)"
 		else
 			echo "fw: $f missing"

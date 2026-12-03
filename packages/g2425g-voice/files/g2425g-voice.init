@@ -30,7 +30,9 @@ RUN=/usr/libexec/g2425g-voice/run
 ETCDIR=/var/etc/g2425g-voice/asterisk
 STATE_DIR=/var/run/g2425g-voice
 FW_DIR=/lib/firmware/airoha-voice
-FW_FILES="DXS_FW.bin DXS_BBD_IBB12.bin"
+# installed by g2425g-fxs; the literals are the fallback
+FW_LIST=/usr/share/g2425g-fxs/firmware.list
+FW_FILES="$( [ -s "$FW_LIST" ] && cat "$FW_LIST" || echo "DXS_FW.bin DXS_BBD_IBB12.bin")"
 FXS_DEV=/dev/en75xx-fxs0
 
 EXTRA_COMMANDS="show retry"
