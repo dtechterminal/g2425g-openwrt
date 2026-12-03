@@ -1,22 +1,38 @@
 #!/bin/sh /etc/rc.common
+# Must change together with /lib/preinit/05_wait_lan,
+# /lib/preinit/81_g2425g_ppe_latch, /usr/sbin/g2425g-ppe-watchdog,
+# /etc/uci-defaults/96-g2425g-ppe and /lib/upgrade/keep.d/g2425g-ppe
+# (tools/test/perf-round4/ppe-watchdog-offline.py checks the names).
 START=25
 STOP=10
 USE_PROCD=1
 
 start_service() {
-	# Recover a failed module load as well as a loaded PPE with no LAN.
-	[ "$(cat /etc/econet-ppe 2>/dev/null)" = on ] ||
-		[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] ||
+	# Runs while the PPE is loaded, or when it was requested and econet-eth
+	# did not load at all. Not when the driver is loaded without the PPE.
+	if [ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ]; then
+		# Same as 81_g2425g_ppe_latch: keep the latch set while the PPE runs.
+		[ -e /etc/econet-ppe.running ] ||
+			! grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts ||
+			{ : > /etc/econet-ppe.running && sync; }
+	elif [ -d /sys/module/econet_eth ] || [ "$(cat /etc/econet-ppe 2>/dev/null)" != on ]; then
 		return 0
+	fi
 	procd_open_instance
 	procd_set_param command /usr/sbin/g2425g-ppe-watchdog
 	procd_set_param respawn 3600 5 0
 	procd_close_instance
 }
 
-# A clean shutdown or reboot clears the preinit latch; a hang, panic,
-# watchdog reset or forced recovery reboot leaves it set.
+# Only a clean shutdown or reboot clears the preinit latch; a hang, panic,
+# watchdog reset or forced recovery reboot leaves it set. A plain stop or
+# restart of the service leaves it alone.
 stop_service() {
+	:
+}
+
+shutdown() {
 	rm -f /etc/econet-ppe.running
 	sync
+	stop
 }

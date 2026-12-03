@@ -5,6 +5,11 @@
 # overlay is still in fstools' "pending" state, and mount_root deletes its
 # contents, latch included. Set it again here, so a hang later in that boot
 # still turns the PPE off on the next one.
+#
+# Must change together with /lib/preinit/05_wait_lan,
+# /etc/init.d/g2425g-ppe-watchdog, /usr/sbin/g2425g-ppe-watchdog,
+# /etc/uci-defaults/96-g2425g-ppe and /lib/upgrade/keep.d/g2425g-ppe
+# (tools/test/perf-round4/ppe-watchdog-offline.py checks the names).
 ppe_rearm_latch() {
 	[ "$(cat /sys/module/econet_eth/parameters/en75_ppe 2>/dev/null)" = Y ] || return 0
 	[ -e /etc/econet-ppe.running ] && return 0

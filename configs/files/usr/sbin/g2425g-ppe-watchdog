@@ -1,45 +1,89 @@
 #!/bin/sh
-# PPE (hardware NAT) watchdog. Runs for the whole boot while the PPE was
-# requested or is loaded. A ping reply is not enough: an earlier PPE wedge
-# still answered ICMP but passed no TCP or UDP. Each check needs a TCP
-# connection (port 53, 80 or 443) to the default gateway (the one on br-lan
-# first) or an upstream DNS server, or 192.168.1.1 when there is neither. No
-# good check within GRACE seconds of the start, or no good check
-# for LIMIT seconds later, turns the PPE off and reboots. Limits are measured
-# in seconds of uptime, because a failed check itself takes ~9 s. The reboot
-# always happens, even when the off switch could not be saved: the preinit
-# latch then turns the PPE off on the next boot.
+# PPE (hardware NAT) watchdog. Runs for the whole boot while the PPE is
+# loaded, or was requested and econet-eth did not load at all (that is
+# recovered GRACE seconds after the start). A ping reply is not enough: an
+# earlier PPE wedge still answered ICMP but passed no TCP or UDP. Each check
+# needs a TCP connection (port 53, 80 or 443) to the default gateway (the one
+# on br-lan first) or an upstream DNS server. With neither there is nothing to
+# check, and no routed traffic for the PPE to break: that is logged once and
+# no clock runs until a target appears (GRACE starts with the first check
+# that has one).
+#
+# A failed check is sorted by the gateway's neighbour entry and a ping:
+# - wedge: the gateway still answers ARP (REACHABLE, STALE, DELAY) or ping,
+#   but not TCP. No good check within GRACE seconds of the first check, or
+#   for LIMIT seconds after a good one, turns the PPE off and reboots.
+# - outage: no ARP and no ping reply either, so the gateway is down or
+#   unplugged. These checks do not count against GRACE or LIMIT; if the wedge
+#   signature appears later, its clock starts at that moment. No good check
+#   for OUTAGE_LIMIT seconds still turns the PPE off and reboots, because a
+#   wedge that also stops ARP looks the same.
+# Limits are measured in seconds of uptime, because a failed check itself
+# takes ~9 s. The reboot always happens, even when the off switch could not
+# be saved: the preinit latch then turns the PPE off on the next boot.
+#
+# Recovery writes only /etc/econet-ppe; flow_offloading_hw stays set and fw4
+# falls back to the software flowtable. `echo on > /etc/econet-ppe; reboot`
+# brings hardware NAT back. Tunables: PPE_INTERVAL, PPE_GRACE, PPE_LIMIT,
+# PPE_OUTAGE_LIMIT, PPE_CALL_WAIT.
+#
+# Must change together with /lib/preinit/05_wait_lan,
+# /lib/preinit/81_g2425g_ppe_latch, /etc/init.d/g2425g-ppe-watchdog,
+# /etc/uci-defaults/96-g2425g-ppe and /lib/upgrade/keep.d/g2425g-ppe
+# (tools/test/perf-round4/ppe-watchdog-offline.py checks the names).
 
 STATE=${PPE_STATE:-/etc/econet-ppe}
 LOG=${PPE_LOG:-/etc/econet-ppe-recovery.log}
-INTERVAL=${PPE_INTERVAL:-5}
-GRACE=${PPE_GRACE:-180}        # seconds to the first good check
-LIMIT=${PPE_LIMIT:-60}         # seconds without a good check afterwards
-CALL_WAIT=${PPE_CALL_WAIT:-120} # wait at most 10 min for a phone call to end
+MODULE=${PPE_MODULE:-/sys/module/econet_eth}
+INTERVAL=${PPE_INTERVAL:-10}
+GRACE=${PPE_GRACE:-180}               # seconds to the first good check
+LIMIT=${PPE_LIMIT:-60}                # seconds without a good check afterwards
+OUTAGE_LIMIT=${PPE_OUTAGE_LIMIT:-900} # seconds while the gateway is down too
+CALL_WAIT=${PPE_CALL_WAIT:-60}        # wait at most 10 min for a phone call to end
 
-now() {
-	cut -d. -f1 "${PPE_UPTIME:-/proc/uptime}"
+# Sets now to the uptime in whole seconds, without a fork.
+uptime_now() {
+	read -r now _ < "${PPE_UPTIME:-/proc/uptime}"
+	now=${now%%.*}
 }
 
-targets() {
+gateways() {
 	{
 		ip -4 route show default dev br-lan 2>/dev/null
 		ip -4 route show default 2>/dev/null
 	} | awk '$1=="default" && $2=="via" {print $3}'
+}
+
+targets() {
+	gateways
 	sed -n 's/^nameserver \([0-9.]*\)$/\1/p' \
 		"${PPE_RESOLV:-/tmp/resolv.conf.d/resolv.conf.auto}" 2>/dev/null
 }
 
-lan_ok() {
-	local t port list
+tcp_ok() {
+	local t port
 
-	list=$(targets | grep -v '^127\.' | awk '!seen[$0]++' | head -n 3)
-	for t in ${list:-192.168.1.1}; do
+	for t; do
 		for port in 53 80 443; do
 			timeout 3 nc "$t" "$port" </dev/null >/dev/null 2>&1 && return 0
 		done
 	done
 	return 1
+}
+
+# A failed check looks like a PPE wedge when the gateway still answers ARP
+# or ping (or, with no gateway, the first target answers ping).
+wedged() {
+	local gw n
+
+	gw=$(gateways | head -n 1)
+	if [ -n "$gw" ]; then
+		n=$(ip -4 neigh show "$gw" 2>/dev/null)
+		case " $n " in
+		*" REACHABLE "*|*" STALE "*|*" DELAY "*) return 0 ;;
+		esac
+	fi
+	ping -c 1 -W 1 "${gw:-$1}" >/dev/null 2>&1
 }
 
 phone_idle() {
@@ -51,7 +95,6 @@ switch_ppe_off() {
 	grep -Eq ' /overlay ubifs rw[, ]' /proc/mounts || return 1
 	printf '%s\n' off > "$STATE.new" && mv -f "$STATE.new" "$STATE" || return 1
 	[ "$(cat "$STATE")" = off ] || return 1
-	uci -q set 'firewall.@defaults[0].flow_offloading_hw=0' && uci -q commit firewall
 	printf 'watchdog: PPE disabled: %s\n' "$1" >> "$LOG"
 	sync
 }
@@ -75,18 +118,60 @@ recover() {
 	echo b > /proc/sysrq-trigger
 }
 
-start=$(now)
-last_ok=
+uptime_now
+start=$now
+last_ok=    # uptime of the last good check
+since=      # start of the outage clock: last good check or first failure
+ref=        # start of the wedge clock; empty while it looks like an outage
+quiet=      # "nothing to check" already logged
 while :; do
-	if lan_ok; then
+	uptime_now
+	t0=$now
+	if [ ! -d "$MODULE" ]; then
+		check=no-driver
+	else
+		list=$(targets | awk '!/^127\./ && !seen[$0]++ && n++ < 3')
+		if [ -z "$list" ]; then
+			check=no-target
+		elif tcp_ok $list; then
+			check=ok
+		elif wedged $list; then
+			check=wedge
+		else
+			check=outage
+		fi
+	fi
+	uptime_now
+	case $check in
+	no-driver)
+		[ $((now - start)) -ge "$GRACE" ] && recover 'econet-eth did not load with the PPE'
+		;;
+	no-target)
+		# Nothing to check: not a failed check, and no clock runs.
+		[ -n "$quiet" ] || logger -t g2425g-ppe 'no gateway or DNS server to check; waiting for one'
+		quiet=1 since= ref=
+		;;
+	ok)
 		[ -n "$last_ok" ] || logger -t g2425g-ppe 'gateway answers TCP with the PPE running'
-		last_ok=$(now)
-	fi
-	t=$(now)
-	if [ -z "$last_ok" ] && [ $((t - start)) -ge "$GRACE" ]; then
-		recover 'no TCP to the gateway within the boot grace period'
-	elif [ -n "$last_ok" ] && [ $((t - last_ok)) -ge "$LIMIT" ]; then
-		recover 'TCP to the gateway lost'
-	fi
+		last_ok=$now since=$now ref=$now quiet=
+		;;
+	*)
+		quiet=
+		[ -n "$since" ] || since=$t0 ref=$t0
+		if [ "$check" = outage ]; then
+			ref=
+		elif [ -z "$ref" ]; then
+			ref=$now
+		fi
+		if [ -n "$ref" ] && [ -z "$last_ok" ]; then
+			[ $((now - ref)) -ge "$GRACE" ] &&
+				recover 'no TCP to the gateway within the boot grace period'
+		elif [ -n "$ref" ]; then
+			[ $((now - ref)) -ge "$LIMIT" ] && recover 'TCP to the gateway lost'
+		fi
+		[ $((now - since)) -ge "$OUTAGE_LIMIT" ] &&
+			recover "gateway unreachable (no TCP, ARP or ping reply) for $OUTAGE_LIMIT s"
+		;;
+	esac
 	sleep "$INTERVAL"
 done

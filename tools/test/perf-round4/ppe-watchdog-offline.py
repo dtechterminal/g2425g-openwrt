@@ -1,8 +1,10 @@
-"""Exercise the PPE preinit loader, latch and watchdog with fake LAN, phone and reboot commands."""
+"""Exercise the PPE preinit loader, latch, watchdog and its init script with fake LAN, phone and
+reboot commands, and check that the PPE file names agree across the files that use them."""
 
 from pathlib import Path
 import io
 import os
+import re
 import tarfile
 import subprocess
 import tempfile
@@ -11,6 +13,7 @@ root = Path(__file__).resolve().parents[3] / "configs/files"
 watchdog_src = (root / "usr/sbin/g2425g-ppe-watchdog").read_text()
 loader_src = (root / "lib/preinit/05_wait_lan").read_text()
 rearm_src = (root / "lib/preinit/81_g2425g_ppe_latch").read_text()
+initd_src = (root / "etc/init.d/g2425g-ppe-watchdog").read_text()
 
 OK, FAIL = ["ok"], ["fail"] * 3  # lan_ok stops at the first port that connects
 
@@ -23,8 +26,17 @@ def stubs(temp):
 [ "$o" = ok ] && exit 0
 echo $(( $(cat "$UPTIME") + 3 )) > "$UPTIME"; exit 1''',
         "timeout": 'shift; exec "$@"',
-        "sleep": 'echo SLEEP >> "$MARK"; echo $(( $(cat "$UPTIME") + $1 )) > "$UPTIME"',
-        "ip": 'echo "default via 192.168.1.1 dev br-lan"',
+        # MAXUP ends a case in which nc is never called (nothing to check)
+        "sleep": '''echo SLEEP >> "$MARK"; echo $(( $(cat "$UPTIME") + $1 )) > "$UPTIME"
+[ -z "$MAXUP" ] || [ "$(cat "$UPTIME")" -lt "$MAXUP" ] || { echo END >> "$MARK"; kill -TERM $PPID; }''',
+        # the default route appears at uptime IP_FROM (never when NOIP is set);
+        # the gateway's neighbour entry is NEIGH
+        "ip": '''case "$*" in
+*neigh*) echo "192.168.1.1 dev br-lan $NEIGH";;
+*) [ -z "$NOIP" ] && [ "$(cat "$UPTIME")" -ge "${IP_FROM:-0}" ] && echo "default via 192.168.1.1 dev br-lan";;
+esac; exit 0''',
+        # ping answers from uptime PING_FROM on (never when it is empty)
+        "ping": 'echo PING >> "$MARK"; [ -n "$PING_FROM" ] && [ "$(cat "$UPTIME")" -ge "$PING_FROM" ]',
         "pidof": 'test -n "$CALLS"',
         "asterisk": '''n=$(cat "$MARK.calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$MARK.calls"
 if [ "$n" -lt "$CALLS" ]; then echo "1 active calls"; else echo "0 active calls"; fi''',
@@ -41,7 +53,8 @@ if [ "$n" -lt "$CALLS" ]; then echo "1 active calls"; else echo "0 active calls"
         exe.chmod(0o755)
 
 
-def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", fxs_up=True):
+def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", fxs_up=True,
+                 neigh="REACHABLE", ping_from="", ip_from=0, noip=False, maxup="", module=True):
     log, state, rlog = temp / "markers", temp / "econet-ppe", temp / "recovery.log"
     for f in (log, rlog, Path(f"{log}.calls")):
         f.unlink(missing_ok=True)
@@ -59,7 +72,12 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", f
                SEQ=str(temp / "seq"), CALLS=calls, PPE_STATE=str(state), PPE_LOG=str(rlog),
                PPE_GRACE="20", PPE_LIMIT="20", PPE_UPTIME=str(temp / "uptime"), UPTIME=str(temp / "uptime"), PPE_CALL_WAIT=str(call_wait),
                PPE_RESOLV=str(temp / "resolv"), PPE_FXS_DEV=str(temp / "fxsdev"),
-               PPE_FXS_ATTEMPT=str(temp / "fxs-attempt"))
+               PPE_FXS_ATTEMPT=str(temp / "fxs-attempt"), PPE_OUTAGE_LIMIT="300",
+               PPE_MODULE=str(temp / "module"), NEIGH=neigh, PING_FROM=str(ping_from),
+               IP_FROM=str(ip_from), NOIP="1" if noip else "", MAXUP=str(maxup))
+    subprocess.run(["rm", "-rf", str(temp / "module")], check=True)
+    if module:
+        (temp / "module").mkdir()
     (temp / "fxs-attempt").write_text("")  # voice loaded the FXS stack < 60 s ago
     (temp / "fxsdev").unlink(missing_ok=True)
     if fxs_up:
@@ -69,12 +87,13 @@ def run_watchdog(temp, seq, persistent=True, calls="", call_wait=4, resolv="", f
         assert (temp / "fxs-attempt").exists() != fxs_up, "FXS marker handling"
     assert not (temp / "sysrq").exists(), "sysrq fallback ran although reboot -f was called"
     return log.read_text().splitlines(), state.read_text().strip(), \
-        rlog.read_text() if rlog.exists() else ""
+        rlog.read_text() if rlog.exists() else "", int((temp / "uptime").read_text())
 
 
 def watchdog_cases(temp):
     cases = [
         # name, nc outcomes, persistent, calls, call_wait, expect reboot, expect state, reason
+        # (the gateway answers ARP in these, so every failed check looks like a wedge)
         ("healthy", OK * 8, True, "", 4, False, "on", None),
         ("never-up", FAIL * 2, True, "", 4, True, "off", "boot grace"),
         ("up-then-icmp-only", OK * 2 + FAIL * 2, True, "", 4, True, "off", "lost"),
@@ -89,17 +108,18 @@ def watchdog_cases(temp):
     ]
     resolv = "nameserver 127.0.0.1\nnameserver 192.0.2.53\n"
     for name, seq, persistent, calls, call_wait, reboot, want_state, reason in cases:
-        events, state, rlog = run_watchdog(temp, seq, persistent, calls, call_wait,
-                                           resolv if name.startswith("dns") else "",
-                                           fxs_up=name != "lost-fxs-not-loaded")
+        events, state, rlog, _ = run_watchdog(temp, seq, persistent, calls, call_wait,
+                                              resolv if name.startswith("dns") else "",
+                                              fxs_up=name != "lost-fxs-not-loaded")
         rebooted = "REBOOT -f" in events
         assert rebooted == reboot, (name, events)
         assert ("END" in events) == (not reboot), (name, events)
         assert state == want_state, (name, state)
         if reason:
             assert reason in rlog, (name, rlog)
-            assert "UCI -q set firewall.@defaults[0].flow_offloading_hw=0" in events, (name, events)
             assert events.index("SYNC") < events.index("REBOOT -f"), (name, events)
+        # /etc/econet-ppe is the only switch: recovery leaves flow_offloading_hw alone
+        assert not any(e.startswith("UCI") for e in events), (name, events)
         if name == "call-ends":
             tail = events[events.index("SYNC") + 1:]
             assert tail == ["SLEEP", "SLEEP", "SYNC", "REBOOT -f"], (name, tail)
@@ -107,6 +127,124 @@ def watchdog_cases(temp):
             tail = events[events.index("SYNC") + 1:]
             assert tail == ["SLEEP"] * 4 + ["SYNC", "REBOOT -f"], (name, tail)
         print("watchdog", name, "pass")
+
+    # name, nc outcomes, options, expect reboot, expect state, reason, uptime bounds at the end
+    FAILED = "FAILED"
+    for name, seq, opts, reboot, want_state, reason, up in [
+        # no gateway and no DNS server: nothing to check, no clock runs
+        ("no-target", [], dict(noip=True, maxup=400), False, "on", None, (400, 410)),
+        # the gateway appears at 200 s, long after GRACE, then never answers TCP:
+        # GRACE runs from the first check that had a target
+        ("no-target-then-gateway-dead", FAIL * 2, dict(ip_from=200), True, "off", "boot grace", (220, 240)),
+        # econet-eth did not load at all although the PPE was requested
+        ("no-driver", [], dict(module=False, maxup=400), True, "off", "did not load", (20, 30)),
+        # gateway gone at L2 (no ARP, no ping) for ~130 s, then back: an outage, not a wedge
+        ("outage-then-back", OK + FAIL * 7 + OK * 2, dict(neigh=FAILED), False, "on", None, (0, 300)),
+        # gateway gone at L2 past OUTAGE_LIMIT (300 s here)
+        ("outage-past-limit", OK + FAIL * 20, dict(neigh=FAILED), True, "off", "gateway unreachable", (300, 330)),
+        # no ARP entry, but the gateway answers ping and not TCP: a wedge, LIMIT applies
+        ("icmp-up-tcp-down", OK + FAIL * 2, dict(neigh=FAILED, ping_from=0), True, "off", "lost", (20, 60)),
+        # an outage turns into the wedge signature at 100 s: LIMIT runs from then
+        ("outage-then-wedge", OK + FAIL * 12, dict(neigh="INCOMPLETE", ping_from=100), True, "off", "lost",
+         (120, 160)),
+    ]:
+        events, state, rlog, uptime = run_watchdog(temp, seq, **opts)
+        rebooted = "REBOOT -f" in events
+        assert rebooted == reboot, (name, events)
+        assert ("END" in events) == (not reboot), (name, events)
+        assert state == want_state, (name, state)
+        assert up[0] <= uptime <= up[1], (name, uptime)
+        if reason:
+            assert reason in rlog, (name, rlog)
+        if name == "no-target":
+            assert sum("no gateway or DNS server" in e for e in events) == 1, (name, events)
+        print("watchdog", name, "pass")
+
+
+def initd_cases(temp):
+    for name, param, module, rom, latch, persistent, want_start, want_latch in [
+        ("initd-ppe-loaded", "Y", True, "on", True, True, True, True),
+        ("initd-ppe-loaded-rearm", "Y", True, "on", False, True, True, True),
+        ("initd-ppe-loaded-ram-overlay", "Y", True, "on", False, False, True, False),
+        ("initd-driver-without-ppe", "N", True, "on", False, True, False, False),
+        ("initd-driver-missing-rom-on", None, False, "on", False, True, True, False),
+        ("initd-driver-missing-off", None, False, "off", False, True, False, False),
+    ]:
+        etc, mod, log = temp / "ietc", temp / "imod", temp / "markers"
+        for d in (etc, mod):
+            subprocess.run(["rm", "-rf", str(d)], check=True)
+        etc.mkdir()
+        if module:
+            (mod / "parameters").mkdir(parents=True)
+            (mod / "parameters/en75_ppe").write_text(param + "\n")
+        (etc / "econet-ppe").write_text(rom + "\n")
+        if latch:
+            (etc / "econet-ppe.running").write_text("")
+        (temp / "mounts").write_text(
+            "/dev/ubi0_1 /overlay ubifs rw,noatime 0 0\n" if persistent else "tmpfs /overlay tmpfs rw 0 0\n")
+        log.write_text("")
+        src = initd_src
+        for a, b in (("/sys/module/econet_eth", str(mod)), ("/etc/econet-ppe", f"{etc}/econet-ppe"),
+                     ("/proc/mounts", str(temp / "mounts"))):
+            assert a in src, a
+            src = src.replace(a, b)
+        script = ('procd_open_instance() { echo START >> "$MARK"; }\n'
+                  'procd_set_param() { :; }\nprocd_close_instance() { :; }\n'
+                  'stop() { echo STOP >> "$MARK"; }\n' + src + "\nstart_service\n")
+        env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MARK=str(log))
+        subprocess.run(["sh", "-c", script], env=env, check=True)
+        assert ("START" in log.read_text()) == want_start, (name, log.read_text())
+        assert (etc / "econet-ppe.running").exists() == want_latch, name
+        print("initd", name, "pass")
+
+    # only a shutdown clears the latch; a plain stop or restart leaves it set
+    etc = temp / "ietc"
+    for action, want in (("stop_service", True), ("shutdown", False)):
+        (etc / "econet-ppe.running").write_text("")
+        (temp / "markers").write_text("")
+        src = initd_src.replace("/etc/econet-ppe", f"{etc}/econet-ppe")
+        subprocess.run(["sh", "-c", 'stop() { echo STOP >> "$MARK"; }\n' + src + f"\n{action}\n"],
+                       env=dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}",
+                                MARK=str(temp / "markers")), check=True)
+        assert (etc / "econet-ppe.running").exists() == want, action
+        if action == "shutdown":
+            assert "STOP" in (temp / "markers").read_text(), action
+        print("initd", action, "latch" if want else "no latch", "pass")
+
+
+def names_agree():
+    """The PPE switch, latch, log and sysfs flag are literals in several files; they must agree."""
+    files = {
+        "05_wait_lan": loader_src,
+        "81_g2425g_ppe_latch": rearm_src,
+        "init.d": initd_src,
+        "usr/sbin": watchdog_src,
+        "96-g2425g-ppe": (root / "etc/uci-defaults/96-g2425g-ppe").read_text(),
+    }
+    names = {
+        # name: files that must spell it exactly so
+        "econet-ppe.running": ("05_wait_lan", "81_g2425g_ppe_latch", "init.d"),
+        "econet-ppe-recovery.log": ("05_wait_lan", "usr/sbin"),
+        "/etc/econet-ppe": ("05_wait_lan", "81_g2425g_ppe_latch", "init.d", "usr/sbin", "96-g2425g-ppe"),
+        "/sys/module/econet_eth/parameters/en75_ppe":
+            ("81_g2425g_ppe_latch", "init.d", "96-g2425g-ppe"),
+    }
+    for name, where in names.items():
+        for f in where:
+            assert name in files[f], (name, f)
+    # 05_wait_lan reads the switch on the mounted volume, not through /etc
+    assert "$up/econet-ppe\"" in loader_src and "$up/econet-ppe.running\"" in loader_src
+    # any other spelling of the names is drift
+    for f, src in files.items():
+        for m in re.findall(r"econet[-_]ppe[\w.-]*", src):
+            assert m in ("econet-ppe", "econet-ppe.running", "econet-ppe-recovery.log", "econet-ppe.new"), (f, m)
+        for m in re.findall(r"/sys/module/econet_eth[\w/]*", src):
+            assert m in ("/sys/module/econet_eth", "/sys/module/econet_eth/parameters/en75_ppe"), (f, m)
+    keep = [line for line in (root / "lib/upgrade/keep.d/g2425g-ppe").read_text().splitlines()
+            if line and not line.startswith("#")]
+    # the latch is deliberately not kept across a sysupgrade (81_g2425g_ppe_latch sets it again)
+    assert keep == ["/etc/econet-ppe", "/etc/econet-ppe-recovery.log"], keep
+    print("names agree pass")
 
 
 def preinit_stubs(temp):
@@ -256,6 +394,8 @@ with tempfile.TemporaryDirectory() as directory:
     temp = Path(directory)
     stubs(temp)
     watchdog_cases(temp)
+    initd_cases(temp)
     preinit_cases(temp)
     rearm_cases(temp)
     volume_lookup(temp)
+names_agree()
