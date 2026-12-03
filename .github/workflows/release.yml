@@ -80,8 +80,9 @@ jobs:
             unzip zlib1g-dev file wget busybox-static
           python3 -c 'import lzma' # tools/flash/mkfixture.py
 
-      - name: Host tests (flash tools, installer)
+      - name: Host tests (flash tools, installer, drift checks)
         run: |
+          ci/test-lint.sh
           make -C tools/flash host
           tools/flash/test-compose.sh
           BUSYBOX=/bin/busybox installer/test.sh
