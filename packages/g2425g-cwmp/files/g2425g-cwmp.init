@@ -8,12 +8,17 @@
 #                  connection-request port, no firewall rule, no Inform
 #   voice-only     easycwmpd with the voice-only RPC policy
 #   full           easycwmpd, standard RPCs; firmware Download only with
-#                  main.allow_firmware_download=1
+#                  main.allow_firmware_download=1, configuration
+#                  Download/Upload only with main.allow_config_transfer=1
 #
 # The firewall rule (fw4 include in /usr/share/nftables.d/chain-pre/)
 # exists only while the client runs: input_wan accepts the
 # connection-request port, input_lan drops it except for
 # connreq.lan_source. Switching to off removes both and reloads fw4.
+# A reload (config change, WAN up) keeps the rule across its stop/start
+# and only rewrites it when it changed, so a steady-state reload does no
+# fw4 reload. $STATE/status.json tells cortex.voice whether the rule is
+# installed and for which port (no file: no rule).
 
 START=96
 STOP=10
@@ -50,6 +55,19 @@ fw_put() {
 	return 0
 }
 
+# $STATE/status.json: firewall (rule installed), port (the one it
+# opens, $1), wan_file, lan_file. Removed with the rule.
+fw_status() {
+	if [ ! -e "$FW_WAN" ] && [ ! -e "$FW_LAN" ]; then
+		rm -f "$STATE/status.json"
+		return 0
+	fi
+	mkdir -p "$STATE"
+	printf '{"firewall":true,"port":%s,"wan_file":"%s","lan_file":"%s"}\n' \
+		"${1:-null}" "$FW_WAN" "$FW_LAN" > "$STATE/status.json.tmp" &&
+		mv "$STATE/status.json.tmp" "$STATE/status.json"
+}
+
 fw_remove() {
 	local changed=0
 
@@ -57,6 +75,7 @@ fw_remove() {
 	fw_put "$FW_LAN" "" && changed=1
 	rmdir "${FW_WAN%/*}" "${FW_LAN%/*}" 2>/dev/null
 	[ "$changed" = 1 ] && { fw_reload; log "firewall rule for the connection-request port removed"; }
+	fw_status
 	return 0
 }
 
@@ -67,7 +86,7 @@ render() {
 }
 
 start_service() {
-	local out run reason wan lan changed=0 boot_arg
+	local out run reason wan lan port changed=0 boot_arg
 
 	out="$(render)"
 	run="$(echo "$out" | jsonfilter -e '@.run')"
@@ -82,9 +101,11 @@ start_service() {
 
 	wan="$(echo "$out" | jsonfilter -e '@.wan_rule')"
 	lan="$(echo "$out" | jsonfilter -e '@.lan_rule')"
+	port="$(echo "$out" | jsonfilter -e '@.port')"
 	fw_put "$FW_WAN" "$wan" && changed=1
 	fw_put "$FW_LAN" "$lan" && changed=1
 	[ "$changed" = 1 ] && { fw_reload; log "firewall rule for the connection-request port installed"; }
+	fw_status "$port"
 
 	[ -f "$STATE/booted" ] || { boot_arg=--boot; touch "$STATE/booted"; }
 
@@ -103,13 +124,19 @@ start_service() {
 }
 
 service_stopped() {
-	# runs after "stop" and when the instance is gone: close the port
-	fw_remove
+	# runs after "stop": close the port, unless this stop is the first
+	# half of a reload (start_service puts the rule back only if it
+	# changed, or removes it when the client no longer runs)
+	[ -n "$CWMP_RELOADING" ] || fw_remove
 	rm -rf "$STATE/uci" /tmp/easycwmp_cookies
 }
 
+# stop + start, so easycwmpd sends a fresh Inform (WAN up, new ACS URL),
+# without two fw4 reloads in between
 reload_service() {
+	CWMP_RELOADING=1
 	stop
+	CWMP_RELOADING=
 	start
 }
 

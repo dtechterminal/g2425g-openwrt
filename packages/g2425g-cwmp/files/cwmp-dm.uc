@@ -254,14 +254,11 @@ function registration(name) {
 
 		if (fs.access('/var/run/asterisk/asterisk.ctl')) {
 			let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
-
-			for (let l in split(p?.read('all') ?? '', '\n')) {
-				let m = match(l, /^ *([a-z][a-z0-9_]*)\/sips?:[^ ]+ +[^ ]+ +([A-Za-z]+)/);
-
-				if (m) reg_cache[m[1]] = lc(m[2]);
-			}
+			let text = p?.read('all');
 
 			p?.close();
+			for (let id, r in voice.parse_registrations(text))
+				reg_cache[id] = r.state;
 		}
 	}
 
@@ -275,8 +272,19 @@ function context() {
 		mode: (m.mode in cwmp.MODES) ? m.mode : 'off',
 		datamodel: m.datamodel == 'device' ? 'device' : 'igd',
 		allow_firmware_download: m.allow_firmware_download == '1',
+		allow_config_transfer: m.allow_config_transfer == '1',
 		voice_only_mgmt: m.voice_only_mgmt == '1'
 	};
+}
+
+/* the guard's Download/Upload policy, checked again at transfer time
+ * (the mode may have changed since): anything that is not firmware is
+ * restored with sysupgrade -r, so it needs allow_config_transfer */
+function download_allowed(c2, file_type) {
+	if (c2.mode != 'full')
+		return false;
+
+	return (file_type == cwmp.FIRMWARE) ? c2.allow_firmware_download : c2.allow_config_transfer;
 }
 
 function asterisk_running() {
@@ -542,7 +550,7 @@ function handle(cmd) {
 
 			if (!f) { out({ fault_code: '9010' }); return; }
 
-			if (c2.mode != 'full' || (cmd.argument == cwmp.FIRMWARE && !c2.allow_firmware_download)) {
+			if (!download_allowed(c2, cmd.argument)) {
 				fs.unlink(`${DLDIR}/${f}`);
 				out({ fault_code: '9001' });
 				logmsg('downloaded file discarded: policy changed');
@@ -603,7 +611,7 @@ function handle(cmd) {
 	case 'download': {
 		let c2 = context();
 
-		if (c2.mode != 'full' || (cmd.file_type == cwmp.FIRMWARE && !c2.allow_firmware_download)) {
+		if (!download_allowed(c2, cmd.file_type)) {
 			out({ fault_code: '9001' });
 			return;
 		}
@@ -638,8 +646,15 @@ function handle(cmd) {
 
 		if (index(cmd.file_type ?? '', 'Vendor Log File') >= 0)
 			rc = system(`logread > ${file}`);
-		else if (index(cmd.file_type ?? '', 'Vendor Configuration File') >= 0)
+		else if (index(cmd.file_type ?? '', 'Vendor Configuration File') >= 0) {
+			/* a full backup: shadow, dropbear keys, PSKs, SIP passwords */
+			if (!c2.allow_config_transfer) {
+				out({ fault_code: '9001' });
+				logmsg('configuration Upload refused: allow_config_transfer=0');
+				return;
+			}
 			rc = system([ '/sbin/sysupgrade', '-b', file ]);
+		}
 		else {
 			out({ fault_code: '9003' });
 			return;

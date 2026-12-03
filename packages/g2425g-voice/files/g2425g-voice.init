@@ -30,7 +30,9 @@ RUN=/usr/libexec/g2425g-voice/run
 ETCDIR=/var/etc/g2425g-voice/asterisk
 STATE_DIR=/var/run/g2425g-voice
 FW_DIR=/lib/firmware/airoha-voice
-FW_FILES="DXS_FW.bin DXS_BBD_IBB12.bin"
+# installed by g2425g-fxs; the literals are the fallback
+FW_LIST=/usr/share/g2425g-fxs/firmware.list
+FW_FILES="$( [ -s "$FW_LIST" ] && cat "$FW_LIST" || echo "DXS_FW.bin DXS_BBD_IBB12.bin")"
 FXS_DEV=/dev/en75xx-fxs0
 
 EXTRA_COMMANDS="show retry"
@@ -230,6 +232,9 @@ service_triggers() {
 	local lan wan
 
 	procd_add_reload_trigger g2425g-voice
+	# IMS handoff: a g2425g-ims change re-renders the config (a generator
+	# reload; the FXS stack and the PPE are never reloaded for it)
+	procd_add_reload_trigger g2425g-ims
 	lan="$(uci -q get g2425g-voice.main.lan_interface)"
 	wan="$(uci -q get g2425g-voice.main.wan_interface)"
 	procd_add_interface_trigger "interface.*" "${lan:-lan}" /etc/init.d/g2425g-voice reload

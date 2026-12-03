@@ -5,7 +5,9 @@
 //
 //   status                     read-only state, never a secret
 //   set_mode   { mode, allow_firmware_download?, commit? }
-//   set_acs    { url?, username?, password?, ... , commit? }
+//   set_acs    { url?, username?, password?, ... , mode?, commit? }
+//              mode: the mode set_mode stages in the same save; it only
+//              picks the PeriodicInformInterval bounds, set_mode sets it
 //   set_account{ id?, <fields>?, sources?, commit? }
 //   del_account{ id, commit? }
 //   set_voice  { enabled?, config_source?, region?, ..., commit? }
@@ -39,8 +41,13 @@ const STATE = '/var/run/g2425g-cwmp';
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const VSTATE = '/var/run/g2425g-voice';
 const DXS_FW_DIR = '/lib/firmware/airoha-voice';
-const DXS_FW = [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
+/* installed by g2425g-fxs; the literals are the fallback */
+const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
+const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]+/), (n) => n != '');
+const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
 const MODES = [ 'off', 'voice-only', 'full' ];
+/* the CWMP firewall includes; $STATE/status.json names them, these are
+ * the fallback for a g2425g-cwmp without status.json */
 const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
 	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
 
@@ -84,18 +91,16 @@ function registrations() {
 
 	if (!p) return null;
 
-	for (let l in split(p.read('all') ?? '', '\n')) {
-		let m = match(l, /^ *([a-z][a-z0-9_]*)\/(sips?:[^ ]+) +[^ ]+ +([A-Za-z]+)( +\(exp\. ([0-9]+)s\))?/);
-
-		if (m)
-			out[m[1]] = {
-				state: lc(m[3]),
-				server: url_host(replace(m[2], /^sips?:/, 'sip://')),
-				expires: m[5] != null ? +m[5] : null
-			};
-	}
+	let text = p.read('all');
 
 	p.close();
+
+	for (let id, r in voice.parse_registrations(text))
+		out[id] = {
+			state: r.state,
+			server: url_host(replace(r.server_uri, /^sips?:/, 'sip://')),
+			expires: r.expires
+		};
 
 	return out;
 }
@@ -229,6 +234,15 @@ function status() {
 	}
 
 	/* ---- CWMP ---- */
+	/* written by /etc/init.d/g2425g-cwmp together with the firewall
+	 * rule (firewall, port, wan_file, lan_file). The include files
+	 * themselves count too: an older g2425g-cwmp, an interrupted start
+	 * or an upgrade of this package alone leaves them without it */
+	let fwst = read_json(`${STATE}/status.json`);
+	let fw_files = filter([ fwst?.wan_file, fwst?.lan_file ], (f) => type(f) == 'string' && f != '');
+	let fw_on = fwst?.firewall == true ||
+		length(filter(length(fw_files) ? fw_files : FW_FILES, (f) => access(f))) > 0;
+
 	out.cwmp.installed = c.load(CCONF) ? true : false;
 
 	if (out.cwmp.installed) {
@@ -240,6 +254,7 @@ function status() {
 
 		out.cwmp.mode = (m.mode in MODES) ? m.mode : 'off';
 		out.cwmp.allow_firmware_download = m.allow_firmware_download == '1';
+		out.cwmp.allow_config_transfer = m.allow_config_transfer == '1';
 		out.cwmp.voice_only_mgmt = m.voice_only_mgmt == '1';
 		out.cwmp.datamodel = m.datamodel ?? 'igd';
 		out.cwmp.interface = m.interface ?? 'wan';
@@ -251,12 +266,15 @@ function status() {
 			password_set: (a.password ?? '') != '',
 			periodic_enable: (a.periodic_enable ?? '1') == '1',
 			periodic_interval: +(a.periodic_interval ?? 3600),
+			periodic_min: voice.cwmp_periodic_min(out.cwmp.mode),
+			periodic_max: voice.CWMP_PERIODIC_MAX,
 			verify_tls: (a.verify_tls ?? '1') == '1',
 			ca_bundle: a.ca_bundle ?? null,
 			dhcp_host: dhcp != '' ? url_host(dhcp) : null
 		};
 		out.cwmp.connreq = {
-			port: +(r.port ?? 7547),
+			/* configured port, else the one the running client opened */
+			port: r.port != null ? +r.port : (fwst?.port ?? null),
 			username_set: (r.username ?? '') != '',
 			password_set: (r.password ?? '') != '',
 			lan_source: r.lan_source ?? ''
@@ -265,7 +283,8 @@ function status() {
 	}
 
 	out.cwmp.running = pid_running('easycwmpd');
-	out.cwmp.firewall = length(filter(FW_FILES, (f) => access(f))) > 0;
+	out.cwmp.firewall = fw_on;
+	out.cwmp.firewall_port = fw_on ? (fwst?.port ?? null) : null;
 	out.cwmp.last_inform = read_json(`${STATE}/inform.json`);
 	out.cwmp.last_provisioning = read_json(`${STATE}/provisioning.json`);
 	out.cwmp.rejected = +(trim(readfile(`${STATE}/rejected`) ?? '0')) || 0;
@@ -374,7 +393,12 @@ const ACS_FIELDS = {
 	username: (v) => (length(v) <= 256 && !match(v, /[ \t\r\n"<>]/)) ? null : 'invalid',
 	password: (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII, up to 256 characters',
 	periodic_enable: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
-	periodic_interval: (v) => (match(v, /^[0-9]+$/) && +v >= 60 && +v <= 604800) ? null : 'must be 60-604800 seconds',
+	/* the bounds the TR-069 data model applies in the current mode */
+	periodic_interval: (v, mode) => {
+		let min = voice.cwmp_periodic_min(mode), max = voice.CWMP_PERIODIC_MAX;
+
+		return (match(v, /^[0-9]+$/) && +v >= min && +v <= max) ? null : `must be ${min}-${max} seconds`;
+	},
 	verify_tls: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
 	ca_bundle: (v) => (v == '' || match(v, /^\/[A-Za-z0-9._\/-]+$/)) ? null : 'must be an absolute file path',
 	discovery: (v) => v in [ 'manual', 'dhcp' ] ? null : 'must be manual or dhcp',
@@ -411,10 +435,14 @@ function set_acs(req) {
 	if (!c.load(CCONF))
 		return err('package g2425g-cwmp is not installed');
 
+	/* bounds of the mode this save ends in: set_mode in the same save
+	 * is only staged (rpcd session), which this cursor does not see */
+	let mode = (a.mode in MODES) ? a.mode : c.get(CCONF, 'main', 'mode');
+
 	for (let k, chk in ACS_FIELDS) {
 		if (a[k] == null) continue;
 		let v = to_str(a[k]);
-		let e = chk(v);
+		let e = chk(v, mode);
 		if (e) errors[k] = e; else acs[k] = v;
 	}
 
@@ -680,6 +708,7 @@ const methods = {
 			cr_port: 7547, cr_username: 'user', cr_password: 'pass', lan_source: 'ip',
 			datamodel: 'igd', interface: 'wan',
 			identity: {},
+			mode: 'mode',
 			commit: false
 		},
 		call: set_acs

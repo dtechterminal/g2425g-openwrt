@@ -2,18 +2,22 @@
 //
 // g2425g.voice: the voice configuration model of the Nokia G-2425G port.
 //
-// Pure functions only (no file, UCI or process access), so the same code
-// runs in the generator, the rpcd plugin, the TR-069 data model and the
-// host tests:
+// Pure functions only (no file, UCI or process access, except the one
+// helper registrations() at the end), so the same code runs in the
+// generator, the rpcd plugin, the TR-069 data model and the host tests:
 //
 //   validate_main(m), validate_line(l), validate_account(a), validate_softphone(s)
 //        -> { value: normalised object, errors: { field: message } }
 //   render(cfg, opts) -> { files: { name: text }, warnings: [ ... ] }
+//   parse_registrations(text) -> { id: { state, server_uri, expires } }
+//   ims_handoff(mode, sip_env_text, fragment_fn, handoff) -> opts.ims | null
 //
 // cfg is the UCI package as plain objects:
 //   { main: {...}, lines: { line0: {...} }, accounts: { sip0: {...} },
 //     softphone: {...} (section lan_softphone) }
 // opts.lan / opts.wan: { ip, cidr } of the LAN / WAN interface, or null
+// opts.ims: the IMS profile from ims_handoff(), or null/absent (IMS off:
+//   the output is then exactly what it is without the option)
 //
 // Secrets: render() is the only function that puts a password into its
 // output (pjsip.conf). Nothing here logs; callers must not log that file.
@@ -43,6 +47,20 @@ export const SOURCES = [ 'manual', 'tr069' ];
 export const MAX_ACCOUNTS = 4;
 export const TEST_EXTENSIONS = [ '600', '601' ];
 export const FXS_DEVICE = '/dev/en75xx-fxs';
+
+/* TR-069 ManagementServer.PeriodicInformInterval bounds, in seconds. They
+ * live here because cortex.voice (this package) validates the interval
+ * too and cannot import g2425g.cwmp (package g2425g-cwmp, optional);
+ * g2425g.cwmp re-exports them as PERIODIC_MIN, PERIODIC_MAX,
+ * VOICE_ONLY_MIN_SCHEDULE and periodic_min(). Outside full mode the ACS
+ * gets no tight loops. */
+export const CWMP_PERIODIC_MIN = 30;
+export const CWMP_PERIODIC_MAX = 604800;
+export const CWMP_VOICE_ONLY_MIN = 300;
+
+export function cwmp_periodic_min(mode) {
+	return mode == 'full' ? CWMP_PERIODIC_MIN : CWMP_VOICE_ONLY_MIN;
+}
 
 /* Account fields whose provisioning source can be manual or tr069. */
 export const ACCOUNT_FIELDS = [
@@ -355,12 +373,16 @@ function custom_include(name) {
  *   opts.stock_indications: text of the stock indications.conf, or null
  *   opts.stock_asterisk:    text of the stock asterisk.conf, or null
  *   opts.etcdir:            directory the files are written to
+ *   opts.ims:               { fragment, account, line } from ims_handoff(),
+ *                           or null: the IMS profile takes the place of
+ *                           account `account` and serves line `line`
  */
 export function render(cfg, opts) {
 	let warnings = [];
 	let main = validate_main(cfg?.main ?? {});
 	let M = main.value;
 	let accounts = [], lines = {};
+	let ims = opts?.ims?.fragment ? opts.ims : null;
 
 	for (let k, e in main.errors)
 		push(warnings, `main.${k}: ${e}`);
@@ -388,6 +410,10 @@ export function render(cfg, opts) {
 		}
 		if (r.value.enabled != '1')
 			continue;
+		if (ims && name == ims.account) {
+			push(warnings, `account ${name}: replaced by the IMS profile (g2425g-ims)`);
+			continue;
+		}
 		if (length(r.errors)) {
 			/* field names only, never values */
 			push(warnings, `account ${name}: invalid (${join(', ', sort(keys(r.errors)))}), skipped`);
@@ -453,7 +479,7 @@ export function render(cfg, opts) {
 	}
 
 	/* LAN-only setups: refuse SIP from anywhere but the LAN */
-	if (!length(accounts) && !any && opts?.lan?.cidr)
+	if (!length(accounts) && !ims && !any && opts?.lan?.cidr)
 		p += `\n[lan-only]\ntype=acl\ndeny=0.0.0.0/0.0.0.0\npermit=${opts.lan.cidr}\n`;
 
 	let media = (ip) => ip ? `media_address=${ip}\nbind_rtp_to_media_address=yes\n` : '';
@@ -522,6 +548,13 @@ export function render(cfg, opts) {
 		}
 	}
 
+	if (ims) {
+		let f = ims.fragment;
+
+		p += `\n; IMS profile (g2425g-ims, in place of account ${ims.account})\n`;
+		p += `${f.transport}\n${f.endpoint}\n${f.aor}\n${f.auth}\n${f.registration}`;
+	}
+
 	p += custom_include('pjsip.conf');
 
 	/* ---- extensions.conf ---- */
@@ -575,7 +608,21 @@ export function render(cfg, opts) {
 		if (sp && sp.extension != '' && (sp.line == name))
 			x += `exten => ${sp.extension},1,Dial(PJSIP/softphone,30)\n same => n,Hangup()\n`;
 
-		if (acc) {
+		if (ims && name == ims.line && (l.outgoing_account == '' || l.outgoing_account == ims.account)) {
+			/* ims-out (the g2425g-ims fragment) matches _X. and adds
+			 * +91 to 10 digits; bring +91 and 91 + 10 digits down to
+			 * those 10 (cortex.ims rewrite_number()). Star/hash codes
+			 * and other +international numbers cannot go through it. */
+			x += 'exten => _[*#].,1,Hangup(28)\n';
+			x += 'exten => _[0-9*#+].,1,NoOp(out via IMS)\n';
+			x += ' same => n,Set(NUM=${FILTER(0-9+,${EXTEN})})\n';
+			x += ' same => n,ExecIf($["${NUM:0:3}" = "+91" & ${LEN(${NUM})} = 13]?Set(NUM=${NUM:3}))\n';
+			x += ' same => n,ExecIf($["${NUM:0:2}" = "91" & ${LEN(${NUM})} = 12]?Set(NUM=${NUM:2}))\n';
+			x += ' same => n,GotoIf($["${NUM}" = "" | "${FILTER(0-9,${NUM})}" != "${NUM}"]?bad)\n';
+			x += ' same => n,Goto(ims-out,${NUM},1)\n';
+			x += ' same => n(bad),Hangup(28)\n';
+		}
+		else if (acc) {
 			let callout = ` same => n,Set(CALLERID(num)=${acc.user})\n`;
 
 			if (acc.display_name != '')
@@ -589,6 +636,19 @@ export function render(cfg, opts) {
 		 * context (so 600 works as a no-digits handset test) */
 		if (l.hotline != '')
 			x += `exten => s,1,NoOp(hotline)\n same => n,Goto(${l.hotline},1)\n`;
+	}
+
+	if (ims) {
+		let ring = ring_line(ims.line);
+
+		x += '\n; calls from the IMS profile\n[ims-in]\n';
+		if (ring) {
+			x += `exten => _[0-9a-zA-Z*#+].,1,Dial(${ring},60)\n same => n,Hangup()\n`;
+			x += `exten => s,1,Dial(${ring},60)\n same => n,Hangup()\n`;
+		}
+		else
+			x += 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
+		x += `\n${ims.fragment.dialplan}`;
 	}
 
 	x += custom_include('extensions.conf');
@@ -619,7 +679,7 @@ export function render(cfg, opts) {
 	for (let m in [ 'res_hep.so', 'res_hep_pjsip.so', 'res_hep_rtcp.so', 'res_pjsip_phoneprov_provider.so',
 	                'res_http_websocket.so', 'res_pjsip_transport_websocket.so', 'res_ari.so', 'res_stasis.so' ])
 		mo += `noload=${m}\n`;
-	if (!length(accounts))
+	if (!length(accounts) && !ims)
 		mo += 'noload=res_pjsip_outbound_registration.so\n';
 	mo += custom_include('modules.conf');
 
@@ -662,7 +722,7 @@ export function render(cfg, opts) {
 		files['asterisk.conf'] = s;
 	}
 
-	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null };
+	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null, ims: ims != null };
 }
 
 /* TR-104 POTS.Region (ISO 3166-1 alpha-2, upper case) <-> Asterisk zone */
@@ -678,4 +738,141 @@ export function region_to_iso(zone) {
 	if (zone == 'uk') return 'GB';
 	if (zone == 'us-old') return 'US';
 	return uc(zone ?? '');
+}
+
+/*
+ * "pjsip show registrations" output -> { <id>: { state, server_uri, expires } }
+ * One line per registration: "<id>/<server uri>  <auth>  <status>  (exp. Ns)".
+ * state is lower case (registered, unregistered, rejected, ...), expires
+ * the seconds left or null. The one parser of this output: cortex.voice,
+ * the TR-069 data model and cortex.ims use it.
+ */
+export function parse_registrations(text) {
+	let out = {};
+
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /^ *([A-Za-z0-9][A-Za-z0-9_-]*)\/(sips?:[^ ]+) +[^ ]+ +([A-Za-z]+)( +\(exp\. ([0-9]+)s\))?/);
+
+		if (m)
+			out[m[1]] = {
+				state: lc(m[3]),
+				server_uri: m[2],
+				expires: m[5] != null ? +m[5] : null
+			};
+	}
+
+	return out;
+}
+
+/*
+ * The IMS handoff (g2425g-ims writes /var/run/g2425g-ims/sip.env, KEY=VALUE
+ * lines, 0600). Pure: the caller reads the file, the g2425g-ims UCI and
+ * passes cortex.ims's jio_pjsip_fragment. Returns
+ *   null                              IMS off, nothing provisioned, or no
+ *                                     fragment builder: render as without
+ *   { warning }                       on but unusable (field names only)
+ *   { fragment, account, line }       opts.ims for render()
+ * Values are never put into a warning.
+ */
+export const IMS_ENV_FIELDS = {
+	SIP_AUTH_USER: 'auth_user', SIP_PASSWORD: 'password', SIP_REALM: 'realm',
+	PUBLIC_ID: 'public_id', REGISTRAR_HOST: 'registrar', PROXY_HOST: 'proxy',
+	DEVICE_MSISDN: 'msisdn', DEVICE_TOKEN: 'token', DEVICE_SERIAL: 'serial'
+};
+
+/*
+ * What each sip.env value may contain. The values come from the network
+ * (CCS, P-CSCF discovery) and the fragment builder puts them in unescaped.
+ * Identities and hosts also reach extensions.conf (public_id in the
+ * ims-out P-Preferred-Identity header), where Asterisk expands ${...} and
+ * functions such as FILE() when a call runs: an allowlist without '$',
+ * braces, parentheses, ',', '\', quotes, '<', '>' or ';'. The secrets
+ * only go into pjsip.conf (no expansion there): printable, no space, no
+ * ';' (comment) or brackets (section header).
+ *
+ * DEVICE_SERIAL: g2425g-ims does not write it to sip.env yet, so the
+ * fragment's Digest username falls back to SIP_AUTH_USER; ims.uc expects
+ * the serial there.
+ */
+const IMS_IDENT_RE = /^[A-Za-z0-9+@._:%-]{1,128}$/;
+/* length checked apart: musl caps regex repetition counts at 255 */
+const IMS_SECRET_RE = /^[\x21-\x7e]+$/;
+
+export const IMS_ENV_SECRETS = [ 'SIP_PASSWORD', 'DEVICE_TOKEN' ];
+
+export function ims_env_value_ok(key, v) {
+	if (key in IMS_ENV_SECRETS)
+		return length(v) <= 256 && match(v, IMS_SECRET_RE) != null && !match(v, /[];[]/);
+
+	return match(v, IMS_IDENT_RE) != null;
+}
+
+export function parse_sip_env(text) {
+	let o = {};
+
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /^([A-Z_][A-Z0-9_]*)=(.*)$/);
+
+		if (m) o[m[1]] = m[2];
+	}
+
+	return o;
+}
+
+export function ims_handoff(mode, env_text, fragment_fn, handoff) {
+	if (!(mode in [ 'manual', 'auto' ]) || env_text == null || type(fragment_fn) != 'function')
+		return null;
+
+	let env = parse_sip_env(env_text);
+	let p = {};
+
+	for (let k, f in IMS_ENV_FIELDS) {
+		let v = env[k] ?? '';
+
+		if (v == '') continue;
+		/* network data, put in unescaped: see ims_env_value_ok() */
+		if (!ims_env_value_ok(k, v))
+			return { warning: `ims: ${k} in sip.env is not usable, IMS profile not rendered` };
+		p[f] = v;
+	}
+
+	let account = handoff?.account ?? 'sip0';
+	let line = handoff?.line ?? 'line0';
+
+	if (!valid_section_name(account) || !match(line, /^line[0-9]$/))
+		return { warning: 'ims: invalid g2425g-ims.handoff section, IMS profile not rendered' };
+
+	let f;
+
+	try { f = fragment_fn(p); } catch (e) { f = { error: 'fragment builder failed' }; }
+
+	if (type(f) != 'object' || f.error)
+		return { warning: `ims: ${f?.error ?? 'no fragment'}, IMS profile not rendered` };
+
+	for (let k in [ 'transport', 'endpoint', 'aor', 'auth', 'registration', 'dialplan' ])
+		if (type(f[k]) != 'string')
+			return { warning: `ims: fragment has no ${k}, IMS profile not rendered` };
+
+	return { fragment: f, account, line };
+}
+
+/* ---- impure boundary ---- */
+
+/* parse_registrations() of the running Asterisk, or null when it is not
+ * running (no control socket) or cannot be asked */
+export function registrations() {
+	let fs = require('fs');
+
+	if (!fs.access('/var/run/asterisk/asterisk.ctl'))
+		return null;
+
+	let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
+
+	if (!p) return null;
+
+	let t = p.read('all');
+
+	p.close();
+
+	return parse_registrations(t);
 }

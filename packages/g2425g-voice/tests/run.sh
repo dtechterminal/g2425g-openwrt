@@ -15,5 +15,8 @@ if grep -nE '\[[^]]*\\[sdwSDW]' "$here"/../files/*.uc; then
 fi
 mkdir -p "$mods/g2425g"
 ln -s "$here/../files/voice.uc" "$mods/g2425g/voice.uc"
+# the IMS handoff tests use the real fragment builder of g2425g-ims
+mkdir -p "$mods/cortex"
+ln -s "$root/packages/g2425g-ims/files/ims.uc" "$mods/cortex/ims.uc"
 LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" \
 	"$here/test-voice.uc" "$here" ${UPDATE:+update}

@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-cwmp
 PKG_VERSION:=1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -30,7 +30,8 @@ define Package/g2425g-cwmp/description
  with three modes: off (default: nothing runs or listens), voice-only
  (the ACS may only touch the voice service; Download, Reboot,
  FactoryReset and other writes are refused) and full (firmware
- Download still refused unless explicitly allowed).
+ Download and configuration Download/Upload still refused unless
+ explicitly allowed).
 endef
 
 define Package/g2425g-cwmp/conffiles

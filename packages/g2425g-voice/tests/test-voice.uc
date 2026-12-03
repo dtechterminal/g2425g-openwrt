@@ -143,6 +143,92 @@ ok(voice.field_source({}, 'user') == 'manual', 'field source fallback');
 ok(length(voice.validate_main({ rtp_start: '20000', rtp_end: '10000' }).errors) == 1, 'rtp range');
 ok(voice.validate_line({ callerid_number: '12a' }).errors.callerid_number != null, 'line callerid number');
 
+/* "pjsip show registrations" (Asterisk 23 layout, fake hosts) */
+const REGS = ' <Registration/ServerURI..............................>  <Auth....................>  <Status.......>\n' +
+	'==========================================================================================\n' +
+	'\n' +
+	' sip0/sip:sip.example.invalid:5060                       sip0-auth                   Registered        (exp. 3540s)\n' +
+	' ims-jio/sips:ims.example.invalid                        ims-jio-auth                Rejected\n' +
+	' Sip_2/sip:[2001:db8::1]:5060                            Sip_2-auth                  Unregistered\n' +
+	'\n' +
+	'Objects found: 3\n';
+let regs = voice.parse_registrations(REGS);
+ok(join(',', sort(keys(regs))) == 'Sip_2,ims-jio,sip0', `parse_registrations ids: ${keys(regs)}`);
+ok(regs.sip0?.state == 'registered' && regs.sip0?.expires == 3540 && regs.sip0?.server_uri == 'sip:sip.example.invalid:5060', 'parse_registrations: registered line');
+ok(regs['ims-jio']?.state == 'rejected' && regs['ims-jio']?.expires == null && regs['ims-jio']?.server_uri == 'sips:ims.example.invalid', 'parse_registrations: hyphenated id, no expiry');
+ok(regs.Sip_2?.state == 'unregistered', 'parse_registrations: IPv6 server');
+ok(length(voice.parse_registrations('No objects found.\n')) == 0 && length(voice.parse_registrations(null)) == 0, 'parse_registrations: empty');
+
+/* IMS handoff (g2425g-ims sip.env -> cortex.ims fragment); fake data only */
+const ENV = 'SIP_AUTH_USER=fakeuser\nSIP_PASSWORD=fake-ims-pw\nSIP_REALM=ims.example.invalid\n' +
+	'PUBLIC_ID=fakeuser@ims.example.invalid\nREGISTRAR_HOST=ims.example.invalid\n' +
+	'PROXY_HOST=pcscf.example.invalid:5068\nDEVICE_MSISDN=\nDEVICE_TOKEN=<urn:uuid:00000000-0000-0000-0000-000000000000>\n';
+let ims_mod = null;
+try { ims_mod = loadstring("import * as m from 'cortex.ims'; return m;", { raw_mode: true })(); } catch (e) {}
+ok(ims_mod != null, 'cortex.ims loads (run.sh links packages/g2425g-ims/files/ims.uc)');
+let frag = ims_mod?.jio_pjsip_fragment;
+
+/* IMS off: render() output is byte-identical to a render without the option */
+for (let n in [ 'basic', 'advanced', 'softphone-only', 'bind-any' ]) {
+	let cfg = json(fs.readfile(`${dir}/fixtures/${n}.json`));
+	let o = { ...stock, ...(cfg._opts ?? {}) };
+	let plain = voice.render(cfg, o);
+	let off = voice.render(cfg, { ...o, ims: voice.ims_handoff('off', ENV, frag, null) });
+
+	ok(sprintf('%J', plain.files) == sprintf('%J', off.files) && sprintf('%J', plain.warnings) == sprintf('%J', off.warnings), `${n}: IMS off leaves the output unchanged`);
+}
+ok(voice.ims_handoff('off', ENV, frag) == null, 'ims_handoff: mode off');
+ok(voice.ims_handoff('auto', null, frag) == null, 'ims_handoff: no sip.env');
+ok(voice.ims_handoff('manual', ENV, null) == null, 'ims_handoff: no fragment builder');
+ok(voice.parse_sip_env(ENV).SIP_REALM == 'ims.example.invalid' && voice.parse_sip_env(ENV).DEVICE_MSISDN == '', 'parse_sip_env');
+
+let bad = voice.ims_handoff('auto', replace(ENV, 'SIP_PASSWORD=fake-ims-pw', 'SIP_PASSWORD=fake;pw'), frag);
+ok(bad?.warning != null && index(bad.warning, 'fake') < 0, 'ims_handoff: unsafe value refused, no value in the warning');
+/* identities and hosts also reach extensions.conf, where Asterisk expands
+ * ${...} and FILE() at call time: allowlist, per field */
+for (let inj in [ 'PUBLIC_ID=x@y>${FILE(/etc/passwd)}<', 'PUBLIC_ID=fakeuser@ims.example.invalid${FILE(/etc/passwd)}',
+                  'PUBLIC_ID=a,b@ims.example.invalid', 'PUBLIC_ID="a"@ims.example.invalid' ]) {
+	let r = voice.ims_handoff('auto', replace(ENV, 'PUBLIC_ID=fakeuser@ims.example.invalid', inj), frag);
+
+	ok(r?.warning != null && r?.fragment == null && index(r.warning, 'PUBLIC_ID') >= 0 && index(r.warning, 'FILE') < 0 && index(r.warning, 'passwd') < 0,
+		`ims_handoff: dialplan metacharacters in PUBLIC_ID refused (${inj})`);
+}
+for (let k in [ 'SIP_AUTH_USER', 'SIP_REALM', 'REGISTRAR_HOST', 'PROXY_HOST', 'DEVICE_MSISDN', 'DEVICE_SERIAL' ])
+	ok(!voice.ims_env_value_ok(k, '${FILE(/etc/passwd)}') && !voice.ims_env_value_ok(k, 'a b') && !voice.ims_env_value_ok(k, 'a;b'),
+		`ims_env_value_ok: ${k} allowlist`);
+ok(voice.ims_env_value_ok('PUBLIC_ID', '+919876543210@ims.mnc000.mcc000.3gppnetwork.example') && voice.ims_env_value_ok('PROXY_HOST', 'pcscf.example.invalid:5068'),
+	'ims_env_value_ok: real-looking identities and host:port pass');
+ok(voice.ims_env_value_ok('DEVICE_TOKEN', '<urn:uuid:00000000-0000-0000-0000-000000000000>') && voice.ims_env_value_ok('SIP_PASSWORD', 'p@ss${x}(y)'),
+	'ims_env_value_ok: secrets (pjsip.conf only) keep the printable rule');
+ok(!voice.ims_env_value_ok('SIP_PASSWORD', 'a;b') && !voice.ims_env_value_ok('SIP_PASSWORD', 'a b') && !voice.ims_env_value_ok('DEVICE_TOKEN', '[x]'),
+	'ims_env_value_ok: secrets without space, ; or brackets');
+ok(voice.ims_env_value_ok('SIP_PASSWORD', sprintf('%256s', 'x')) == false && voice.ims_env_value_ok('SIP_PASSWORD', replace(sprintf('%256s', ''), / /g, 'x')) && !voice.ims_env_value_ok('SIP_PASSWORD', replace(sprintf('%257s', ''), / /g, 'x')),
+	'ims_env_value_ok: secrets up to 256 characters');
+ok(voice.ims_env_value_ok('PUBLIC_ID', replace(sprintf('%128s', ''), / /g, 'a')) && !voice.ims_env_value_ok('PUBLIC_ID', replace(sprintf('%129s', ''), / /g, 'a')),
+	'ims_env_value_ok: identities up to 128 characters');
+let missing = voice.ims_handoff('auto', replace(ENV, 'REGISTRAR_HOST=ims.example.invalid\n', ''), frag);
+ok(missing?.warning != null && index(missing.warning, 'registrar') >= 0, 'ims_handoff: missing field named');
+ok(voice.ims_handoff('auto', ENV, frag, { account: 'Bad-Name', line: 'line0' })?.warning != null, 'ims_handoff: invalid handoff section');
+
+let h = voice.ims_handoff('manual', ENV, frag, { account: 'sip0', line: 'line0' });
+ok(h?.fragment != null && h.account == 'sip0' && h.line == 'line0', 'ims_handoff: fragment');
+if (h?.fragment) {
+	let ir = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' }, ims: h });
+	let pj = ir.files['pjsip.conf'], ex = ir.files['extensions.conf'];
+
+	ok(ir.ims == true && length(ir.accounts) == 0, 'IMS replaces account sip0');
+	ok(index(pj, '[ims-jio]\ntype=registration\n') >= 0 && index(pj, '[transport-ims-tls]') >= 0, 'IMS: pjsip registration and transport');
+	ok(index(pj, 'password=fake-ims-pw\n') >= 0 && index(ex, 'fake-ims-pw') < 0, 'IMS: password only in pjsip.conf');
+	ok(index(pj, '[sip0]') < 0 && index(pj, 'fake;pass') < 0, 'IMS: the replaced account is not rendered');
+	ok(index(ex, '[ims-in]\nexten => _[0-9a-zA-Z*#+].,1,Dial(EN75XX/0,60)') >= 0, 'IMS: inbound rings the line');
+	ok(index(ex, '[line0-out]') >= 0 && index(ex, 'Goto(ims-out,${NUM},1)') >= 0 && index(ex, '[ims-out]') >= 0, 'IMS: line dials out through ims-out');
+	ok(index(ex, 'Set(NUM=${FILTER(0-9+,${EXTEN})})') >= 0 && index(ex, 'FILTER(0-9,${EXTEN})') < 0, 'IMS: dial-out keeps the + of +91 numbers');
+	ok(index(ex, 'exten => _[*#].,1,Hangup(28)') >= 0 && index(ex, 'n(bad),Hangup(28)') >= 0, 'IMS: star/hash-only and unroutable input hang up');
+	ok(index(ex, '?Set(NUM=${NUM:3})') >= 0 && index(ex, '?Set(NUM=${NUM:2})') >= 0, 'IMS: +91 and 91 + 10 digits become the 10 digits ims-out rewrites');
+	ok(index(ir.files['modules.conf'], 'noload=res_pjsip_outbound_registration.so') < 0, 'IMS: outbound registration loaded');
+	ok(index(join('\n', ir.warnings), 'fake') < 0 && length(filter(ir.warnings, (w) => match(w, /replaced by the IMS profile/))) == 1, 'IMS: warning names the account only');
+}
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

@@ -21,6 +21,12 @@
 // never prints file contents or field values.
 //
 // --check validates and prints the summary without writing anything.
+//
+// IMS (package g2425g-ims, optional): with g2425g-ims.main.mode != off and
+// a provisioned /var/run/g2425g-ims/sip.env, the Jio profile from
+// cortex.ims (loaded at run time, not a package dependency) takes the
+// place of account handoff.voice_account and serves handoff.line. With
+// IMS off the output is the same as without g2425g-ims.
 'use strict';
 
 import * as fs from 'fs';
@@ -33,6 +39,7 @@ const STOCK = '/etc/asterisk';
 const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'indications.conf', 'asterisk.conf' ];
 const CONF = 'g2425g-voice';
 const DELTA = '/var/run/g2425g-voice/uci-delta';
+const IMS_ENV = '/var/run/g2425g-ims/sip.env';
 
 function load() {
 	let c = cursor();
@@ -57,6 +64,46 @@ function load() {
 	});
 
 	return cfg;
+}
+
+/* opts.ims for voice.render(), or null; pushes warnings (no values) */
+function ims_opts(warnings) {
+	let c = cursor();
+
+	if (!c.load('g2425g-ims'))
+		return null;
+
+	let mode = c.get('g2425g-ims', 'main', 'mode') ?? 'off';
+
+	if (mode == 'off')
+		return null;
+
+	let env = fs.readfile(IMS_ENV);
+
+	if (env == null)
+		return null;
+
+	let fn = null;
+
+	try {
+		fn = loadstring("import { jio_pjsip_fragment } from 'cortex.ims'; return jio_pjsip_fragment;", { raw_mode: true })();
+	}
+	catch (e) {
+		push(warnings, 'ims: module cortex.ims not available, IMS profile not rendered');
+		return null;
+	}
+
+	let r = voice.ims_handoff(mode, env, fn, {
+		account: c.get('g2425g-ims', 'handoff', 'voice_account'),
+		line: c.get('g2425g-ims', 'handoff', 'line')
+	});
+
+	if (r?.warning) {
+		push(warnings, r.warning);
+		return null;
+	}
+
+	return r;
 }
 
 function asterisk_ids() {
@@ -168,11 +215,14 @@ let wan = iface_addr(conn, main.value.wan_interface);
 
 conn?.disconnect();
 
+let ims_warnings = [];
+let ims = ims_opts(ims_warnings);
 let r = voice.render(cfg, {
 	lan, wan,
 	stock_indications: fs.readfile(`${STOCK}/indications.conf`),
 	stock_asterisk: fs.readfile(`${STOCK}/asterisk.conf`),
-	etcdir: ETCDIR
+	etcdir: ETCDIR,
+	ims
 });
 
 out.state = 'generated';
@@ -180,7 +230,8 @@ out.accounts = r.accounts;
 out.softphone = r.softphone;
 out.lan_ip = lan?.ip;
 out.wan_ip = wan?.ip;
-out.warnings = r.warnings;
+out.warnings = [ ...r.warnings, ...ims_warnings ];
+out.ims = r.ims;
 
 if (check) {
 	print(out, '\n');
