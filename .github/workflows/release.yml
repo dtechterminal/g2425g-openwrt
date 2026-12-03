@@ -1,6 +1,9 @@
 # Build the G-2425G OpenWrt release.
 #   tag v*             -> build, test and publish a GitHub release, marked
 #                         as the latest release (the one boxes update to)
+#                         The build job only reads the repo; the publish job
+#                         (contents: write) gets the checked bundle and
+#                         uploads it.
 #   workflow_dispatch  -> build and test; the bundle is a workflow artifact
 #   workflow_dispatch with promote=TAG -> no build: mark that existing
 #                         release as the latest (and not a pre-release)
@@ -28,8 +31,6 @@ env:
   OPENWRT_DIR: ${{ github.workspace }}/openwrt
   FLAVOUR: release
   CCACHE: '1'
-  # keep in step with OPENWRT_BASE in ci/build.sh (cache keys only)
-  OPENWRT_BASE: 43276866f7fd98951943de8110351b317e382f82
 
 jobs:
   promote:
@@ -53,7 +54,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     permissions:
-      contents: write   # gh release create (tags only)
+      contents: read    # hours of third-party build code: no write token
     steps:
       - name: Free disk space
         run: |
@@ -69,6 +70,7 @@ jobs:
           # the previous v* tag (ci/build.sh changelog)
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
@@ -95,6 +97,8 @@ jobs:
             # host tools + toolchain: only what they are built from, so a
             # package or kernel-patch change reuses them (ci/build.sh tckey)
             echo "tc=$(ci/build.sh tckey)"
+            # the pinned OpenWrt base, set only in ci/build.sh
+            echo "base=$(ci/build.sh base)"
             echo "run=${{ github.run_id }}"
           } >> "$GITHUB_OUTPUT"
 
@@ -103,9 +107,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
-          key: dl-${{ env.OPENWRT_BASE }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
+          key: dl-${{ steps.keys.outputs.base }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
           restore-keys: |
-            dl-${{ env.OPENWRT_BASE }}-
+            dl-${{ steps.keys.outputs.base }}-
             dl-
 
       - name: Restore host tools and toolchain
@@ -142,7 +146,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: openwrt/dl
-          key: dl-${{ env.OPENWRT_BASE }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
+          key: dl-${{ steps.keys.outputs.base }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
 
       - name: Save host tools and toolchain
         if: steps.tc.outputs.cache-hit != 'true'
@@ -185,29 +189,47 @@ jobs:
           path: openwrt/logs/
           if-no-files-found: ignore
 
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # gh release create, README commit on main
+    steps:
+      # main, for the README update; the only checkout with a push token
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: g2425g-${{ github.ref_name }}
+          path: dist/
+
       - name: Publish the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          gh release create "$TAG" --verify-tag --latest --title "OpenWrt for the Nokia G-2425G $TAG" \
+          sha256sum -c SHA256SUMS
+          # upload exactly what SHA256SUMS lists (ci/build.sh bundle made
+          # it and checked the updater's asset names against update.uc)
+          files=$(cut -d' ' -f3 SHA256SUMS)
+          # shellcheck disable=SC2086
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "OpenWrt for the Nokia G-2425G $TAG" \
             --notes-file release-notes.md \
-            install.sh install-from-pc.sh slotcompose slotwrite bootflag SHA256SUMS \
-            openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin \
-            openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin
+            $files SHA256SUMS
 
       # Point the README's install one-liner at the release just published.
       # It must be the install.sh that was uploaded, so the pinned SHA-256 matches.
       - name: Update the README one-liner on main
-        if: github.ref_type == 'tag'
         continue-on-error: true   # the release is already out; don't mark it failed
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          git fetch --depth=1 origin main
-          git checkout -B readme-update origin/main
           ci/build.sh readme
           if git diff --quiet README.md; then echo "README already current"; exit 0; fi
           git config user.name "github-actions[bot]"
