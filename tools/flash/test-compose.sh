@@ -165,6 +165,25 @@ check "  values from flag, records_match=0" "grep -qx boot_fail_num=0 $OUT && gr
 run "a write command still refuses mismatched copies" 1 $BFC clear-fail-count $CP --dev-dir $C/dev
 cp $C/mtd11.orig $C/dev/mtd11
 
+echo "=== /lib/g2425g/bootflag.sh (shell helper over state, show fallback)"
+BFSH=$TOP/configs/files/lib/g2425g/bootflag.sh
+printf '#!/bin/sh\nexec %s "$@" %s --dev-dir %s\n' "$BFC" "$CP" "$C/dev" > $C/bf-new
+printf '#!/bin/sh\n[ "$1" = state ] && exit 2\nexec %s "$@" %s --dev-dir %s\n' "$BFC" "$CP" "$C/dev" > $C/bf-old
+chmod 755 $C/bf-new $C/bf-old
+bfsh() {	# bfsh BOOTFLAG -> "load-rc k=v ..." for every word
+	G2425G_BF=$1 ${BOXSH:-sh} -uc '. "$0"; g2425g_bf_load; r=$?
+		for k in commit next_active image0_is_valid image1_is_valid boot_fail_num active records_match bogus; do
+			v=$(g2425g_bf_get $k) || v=-; r="$r $k=$v"; done; echo "$r"' "$BFSH"
+}
+WANT="0 commit=0 next_active=0 image0_is_valid=1 image1_is_valid=1 boot_fail_num=0 active=0 records_match=1 bogus=-"
+check "helper over state" "[ \"\$(bfsh $C/bf-new)\" = \"$WANT\" ]"
+check "helper falls back to show (older bootflag)" "[ \"\$(bfsh $C/bf-old)\" = \"$WANT\" ]"
+check "helper: no bootflag -> every word unknown" "[ \"\$(bfsh $C/nonexistent)\" = '1 commit=- next_active=- image0_is_valid=- image1_is_valid=- boot_fail_num=- active=- records_match=- bogus=-' ]"
+printf '\002\000\000\000' | dd of=$C/dev/mtd11 bs=1 seek=16 conv=notrunc 2>/dev/null
+check "helper: mismatched copies -> records_match=0 (state)" "bfsh $C/bf-new | grep -q ' records_match=0 '"
+check "helper: mismatched copies -> records_match=0 (show)" "bfsh $C/bf-old | grep -q ' records_match=0 '"
+cp $C/mtd11.orig $C/dev/mtd11
+
 echo "=== slotcompose: real images (local only, never committed)"
 REALF=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
 REALS=${BK:-$TOP/backups/mtd-2026-12-01}/mtd2_linux.bin
