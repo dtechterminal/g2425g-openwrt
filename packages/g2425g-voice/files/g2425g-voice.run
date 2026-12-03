@@ -24,19 +24,24 @@ set_state() {
 #    cleared (w4 = 0; the bootloader adds 1 on every boot), and
 #  - no /etc/g2425g-commit-pending (trial boot after a sysupgrade).
 #  - Without bootcount/bootflag (other images): 5 minutes of uptime.
+# bootcount waits its SETTLE window (60 s after S99) before it writes the
+# marker, so the FXS load starts about a minute after S99 on purpose.
+# The record is read through /lib/g2425g/bootflag.sh (G-2425G base files);
+# without it, or when it cannot be read, the boot counts as not healthy.
 boot_healthy() {
-	local rec
-
 	[ -e /etc/g2425g-commit-pending ] && return 1
 	[ -e /tmp/g2425g-boot-healthy ] && return 0
 	if [ -x /usr/sbin/g2425g-bootflag ] && [ -x /etc/init.d/g2425g-bootcount ]; then
-		rec="$(/usr/sbin/g2425g-bootflag show 2>/dev/null)" || return 1
-		echo "$rec" | grep -qE "^  w0 commit +=  ?1 \(" &&
-			echo "$rec" | grep -qE "^  w4 boot_fail_num +=  ?0 \("
+		[ -r /lib/g2425g/bootflag.sh ] || return 1
+		. /lib/g2425g/bootflag.sh
+		g2425g_bf_load || return 1
+		[ "$(g2425g_bf_get commit)" = 1 ] && [ "$(g2425g_bf_get boot_fail_num)" = 0 ]
 		return
 	fi
 	[ "$(cut -d. -f1 /proc/uptime)" -ge 300 ]
 }
+
+uptime_s() { cut -d. -f1 /proc/uptime; }
 
 mkdir -p "$STATE_DIR"
 
@@ -44,7 +49,15 @@ if [ ! -c "$DEV" ] && ! boot_healthy; then
 	set_state waiting-for-healthy-boot "the FXS stack loads once bootcount has marked this boot healthy"
 	logger -t g2425g-voice "waiting for the boot to be marked healthy before loading the FXS stack"
 	while ! boot_healthy; do
-		sleep 10
+		# past bootcount's window (SETTLE + 30 x 10 s) a healthy mark
+		# only comes from a manual commit or clear: poll less often
+		if [ "$(uptime_s)" -ge 420 ]; then
+			[ -e /tmp/g2425g-bootcount-gave-up ] &&
+				set_state waiting-for-healthy-boot "bootcount gave up on this boot; keep/commit slot B or clear boot_fail_num, the FXS stack then loads"
+			sleep 60
+		else
+			sleep 10
+		fi
 	done
 	logger -t g2425g-voice "boot is healthy"
 fi
