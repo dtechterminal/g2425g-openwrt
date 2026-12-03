@@ -232,6 +232,9 @@ service_triggers() {
 	local lan wan
 
 	procd_add_reload_trigger g2425g-voice
+	# IMS handoff: a g2425g-ims change re-renders the config (a generator
+	# reload; the FXS stack and the PPE are never reloaded for it)
+	procd_add_reload_trigger g2425g-ims
 	lan="$(uci -q get g2425g-voice.main.lan_interface)"
 	wan="$(uci -q get g2425g-voice.main.wan_interface)"
 	procd_add_interface_trigger "interface.*" "${lan:-lan}" /etc/init.d/g2425g-voice reload
