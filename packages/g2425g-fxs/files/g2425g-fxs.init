@@ -11,14 +11,16 @@
 #    it is not linked into /etc/rc.d unless that option is set
 #    (/etc/uci-defaults/90-g2425g-fxs).
 #
-# "start" (boot) also stands back when g2425g-voice.main.enabled = 1:
-# the phone service owns the stack then and loads it itself ("load
-# voice") with its boot-health and crash-loop guards. And like that
-# service, "start" loads nothing until the boot is marked healthy
-# (/tmp/g2425g-boot-healthy, no /etc/g2425g-commit-pending): a kernel
-# crash in the stack before that counts as a failed boot. It never
-# waits for it; run "start" again later. The manual load, unload and
-# info verbs are not gated.
+# "start" also stands back when g2425g-voice.main.enabled = 1: the
+# phone service owns the stack then and loads it itself ("load voice")
+# with its boot-health and crash-loop guards. And like that service,
+# "start" loads nothing until the boot is marked healthy
+# (/tmp/g2425g-boot-healthy, no /etc/g2425g-commit-pending; on an image
+# without g2425g-bootcount, 5 minutes of uptime): a kernel crash in the
+# stack before that counts as a failed boot. It never waits for it, so
+# at boot (START=94, before bootcount marks the boot) it normally loads
+# nothing; run "start" again later, or let g2425g-voice own the stack.
+# The manual load, unload and info verbs are not gated.
 #
 # Procedure and risks: notes/research/fxs.md §8 in the port repository.
 # If the DT gives the DXS a reset-gpios property (GPIO2, shared with
@@ -52,6 +54,11 @@ STATE=/var/run/g2425g-fxs.state
 # boot-health markers (g2425g-bootcount, sysupgrade trial boot)
 BOOT_HEALTHY=/tmp/g2425g-boot-healthy
 COMMIT_PENDING=/etc/g2425g-commit-pending
+BOOTCOUNT=/etc/init.d/g2425g-bootcount
+UPTIME=/proc/uptime
+# for messages: under rc.common $0 is /etc/rc.common, and $initscript
+# is /etc/rc.d/S94... at boot
+SELF=/etc/init.d/g2425g-fxs
 DRV_DXS=/sys/bus/platform/drivers/en75xx-dxs-fxs
 
 log() {
@@ -66,6 +73,16 @@ dt_status() {
 
 fw_files() {
 	[ -s "$FW_LIST" ] && cat "$FW_LIST" || echo "DXS_FW.bin DXS_BBD_IBB12.bin"
+}
+
+# The same test as g2425g-voice's run wrapper, minus its bootflag record
+# check: no trial boot pending, and bootcount's marker, or 5 minutes of
+# uptime on an image without g2425g-bootcount.
+boot_healthy() {
+	[ -e "$COMMIT_PENDING" ] && return 1
+	[ -e "$BOOT_HEALTHY" ] && return 0
+	[ -x "$BOOTCOUNT" ] && return 1
+	[ "$(cut -d. -f1 "$UPTIME" 2>/dev/null)" -ge 300 ] 2>/dev/null
 }
 
 module_loaded() {
@@ -87,8 +104,8 @@ start() {
 		log "g2425g-voice is enabled and owns the FXS stack; not loading it here"
 		return 0
 	fi
-	if [ -e "$COMMIT_PENDING" ] || [ ! -e "$BOOT_HEALTHY" ]; then
-		log "boot not marked healthy yet (trial boot or bootcount pending); not loading the FXS stack. Run '$0 start' once it is, or '$0 load' by hand."
+	if ! boot_healthy; then
+		log "boot not marked healthy yet (trial boot or bootcount pending); not loading the FXS stack. Run '$SELF start' once it is, or '$SELF load' by hand."
 		return 0
 	fi
 	do_load "$mode"
@@ -185,7 +202,7 @@ do_load() {
 		log "stage '$mode' passed: $(dxs_log | grep -e 'test passed' -e 'DXS ROM' -e 'firmware running' | tail -n 1 | sed 's/^\[[^]]*\] *//')"
 	else
 		write_state "$mode" failed
-		log "stage '$mode' FAILED; see 'dmesg | grep -i -e dxs -e en75xx'. Unload with '$0 unload' before retrying."
+		log "stage '$mode' FAILED; see 'dmesg | grep -i -e dxs -e en75xx'. Unload with '$SELF unload' before retrying."
 		return 1
 	fi
 }
