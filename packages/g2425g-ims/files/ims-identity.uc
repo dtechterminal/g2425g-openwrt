@@ -20,7 +20,7 @@
 
 import { open, readfile } from 'fs';
 import { cursor } from 'uci';
-import { md5 } from 'digest';
+import * as ims from 'cortex.ims';
 
 const RI_YPSERIAL = [ 0x16, 16 ];	// unit serial (sticker) = TR-069 SerialNumber
 const RI_VENDOR   = [ 0x02, 4 ];	// MfrID (GPON vendor id)
@@ -59,14 +59,6 @@ function hex(buf, f) {
 	return s;
 }
 
-function token_from_serial(serial) {
-	if (!serial) return null;
-	let h = uc(md5(serial));
-	return sprintf('<urn:uuid:%s-%s-%s-%s-%s>',
-		substr(h, 0, 8), substr(h, 8, 4), substr(h, 12, 4),
-		substr(h, 16, 4), substr(h, 20, 12));
-}
-
 function mask_serial(s) {
 	if (!s) return '(not found)';
 	return length(s) <= 4 ? '****' : substr(s, 0, 2) + replace(substr(s, 2, length(s) - 4), /./g, '*') + substr(s, -2);
@@ -83,7 +75,7 @@ function gather() {
 	let serial = (cfg_serial && cfg_serial != '') ? cfg_serial : ri_serial;
 	return {
 		serial, gpon_serial, acs_password: acs_pw,
-		token: token_from_serial(serial),
+		token: ims.device_token(serial),	// the one tested derivation
 		ri_readable: buf != null,
 	};
 }

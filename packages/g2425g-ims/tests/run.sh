@@ -38,3 +38,13 @@ mkdir -p "$mods/cortex"
 ln -s "$here/../files/ims.uc" "$mods/cortex/ims.uc"
 LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" \
 	"$here/test-ims.uc" "$here"
+
+# The identity helper must use the same (tested) token derivation as ims.uc:
+# run it with stub uci/digest modules and the FAKE serial 'test'.
+tok=$(LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" \
+	-L "$here/stubs" "$here/../files/ims-identity.uc" --reveal | sed -n 's/^DEVICE_TOKEN=//p')
+if [ "$tok" != '<urn:uuid:098F6BCD-4621-D373-CADE-4E832627B4F6>' ]; then
+	echo "NOT OK  identity helper token differs from ims.device_token ($tok)" >&2
+	exit 1
+fi
+echo "identity helper token matches ims.device_token"
