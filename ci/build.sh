@@ -17,6 +17,10 @@
 #   notes    (only when named) print the changelog section
 #   readme   (only when named) put this release's one-liners in README.md
 #   tckey    (only when named) print the host-tools/toolchain cache key
+#   base     (only when named) print the pinned OpenWrt base commit
+#   lint     (also run by prepare) drift checks that need no OpenWrt tree:
+#            slot geometry, the dead-man window text, the slot contract
+#            file names
 #
 # Environment
 #   OPENWRT_DIR  OpenWrt tree (default ./openwrt). Cloned if missing; an
@@ -24,6 +28,8 @@
 #                these patches.
 #   FLAVOUR      release (default) or dev. dev keeps the owner's files
 #                overlay (authorized_keys -> early SSH); release ships none.
+#                dev needs configs/files/etc/dropbear/authorized_keys: the
+#                image's flavour at runtime is "has a key" (flavour.sh).
 #   RELEASE      release name (default: the tag, else dev-<commit>)
 #   REPO         owner/name on GitHub (default: GITHUB_REPOSITORY or
 #                dtechterminal/g2425g-openwrt), for the download URLs
@@ -45,7 +51,6 @@ OPENWRT_BASE=43276866f7fd98951943de8110351b317e382f82
 DEVICE=nokia_g-2425g
 TARGET=econet/en7528
 IMG_PREFIX=openwrt-econet-en7528-$DEVICE
-KERNEL_MAX=$((0x5f0000))		# what the stock bootram copies
 
 OPENWRT_DIR=$(realpath -m "${OPENWRT_DIR:-$TOP/openwrt}")
 FLAVOUR=${FLAVOUR:-release}
@@ -65,6 +70,24 @@ BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
 log() { printf '\n### %s\n' "$*"; }
 die() { printf 'ci/build.sh: %s\n' "$*" >&2; exit 1; }
 owmake() { $MAKE_WRAP make -C "$OPENWRT_DIR" "$@"; }
+
+# Slot geometry: tools/flash/common.h is the one place it is set.
+# hdr_const NAME -> the value of "#define NAME ..." in decimal, or nothing
+# when common.h has no such define
+hdr_const() {
+	local v
+	v=$(sed -n "s|^#define[[:space:]]\{1,\}$1[[:space:]]\{1,\}\([^/]*\).*|\1|p" "$TOP/tools/flash/common.h" |
+		sed 's/\([0-9a-fA-F]\)[uU]/\1/g; s/[[:space:]]*$//')
+	[ -n "$v" ] || return 0
+	! printf '%s' "$v" | grep -q '[^0-9a-fA-Fx()<> +*]' || die "tools/flash/common.h: cannot read $1 ($v)"
+	printf '%d' $((v))
+}
+KERNEL_MAX=$(hdr_const HDR2_MAX_KERNEL)	# what the stock bootram copies
+[ -n "$KERNEL_MAX" ] || die "tools/flash/common.h has no HDR2_MAX_KERNEL"
+UBI_AT=$(hdr_const UBI_OFF)		# UBI inside the slot (factory image too)
+UBI_AT=${UBI_AT:-$((0x700000))}		# common.h without UBI_OFF yet
+KERNEL_MAX_HEX=$(printf 0x%x "$KERNEL_MAX")
+UBI_AT_HEX=$(printf 0x%x "$UBI_AT")
 
 case "$FLAVOUR" in release|dev) ;; *) die "FLAVOUR must be release or dev";; esac
 case "$RELEASE" in *[!A-Za-z0-9._+-]*|'') die "bad RELEASE name: $RELEASE";; esac
@@ -135,6 +158,10 @@ prepare_files() {
 		fi
 	fi
 	if [ "$FLAVOUR" = dev ]; then
+		# without a key the box decides "release" at runtime (flavour.sh):
+		# no early SSH on :22, although the stamp below says dev
+		[ -s "$TOP/configs/files/etc/dropbear/authorized_keys" ] ||
+			die "FLAVOUR=dev needs configs/files/etc/dropbear/authorized_keys (else the image boots as release)"
 		ln -s ../configs/files "$f"
 	else
 		mkdir "$f"
@@ -176,6 +203,7 @@ prepare_config() {
 }
 
 stage_prepare() {
+	stage_lint
 	prepare_tree
 	prepare_feeds
 	prepare_files
@@ -226,7 +254,7 @@ check_image() {
 	kl=$(u32le "$fac" $((0x50)))
 	[ "$kl" -le "$KERNEL_MAX" ] || die "kernel_len $(printf 0x%x "$kl") > $(printf 0x%x $KERNEL_MAX): the stock bootram cannot load it"
 	printf 'HDR2 kernel_len 0x%x (max 0x%x)\n' "$kl" "$KERNEL_MAX"
-	[ "$(dd if="$fac" bs=1 skip=$((0x700000)) count=4 2>/dev/null)" = "UBI#" ] || die "no UBI at 7 MiB in the factory image"
+	[ "$(dd if="$fac" bs=1 skip="$UBI_AT" count=4 2>/dev/null)" = "UBI#" ] || die "no UBI at $UBI_AT_HEX in the factory image"
 
 	tmp=$(mktemp -d)
 	tar -xOf "$sup" "sysupgrade-$DEVICE/root" > "$tmp/root"
@@ -235,6 +263,9 @@ check_image() {
 	if [ "$FLAVOUR" = release ]; then
 		[ ! -e "$tmp/r/etc/dropbear/authorized_keys" ] || [ ! -s "$tmp/r/etc/dropbear/authorized_keys" ] ||
 			die "release image contains etc/dropbear/authorized_keys"
+	else
+		[ -s "$tmp/r/etc/dropbear/authorized_keys" ] ||
+			die "dev image has no etc/dropbear/authorized_keys (it would boot as release)"
 	fi
 	grep -qx "RELEASE=$RELEASE" "$tmp/r/etc/g2425g-release" && grep -qx "FLAVOUR=$FLAVOUR" "$tmp/r/etc/g2425g-release" ||
 		die "the image's /etc/g2425g-release is not $RELEASE ($FLAVOUR)"
@@ -270,10 +301,71 @@ stage_bundle() {
 		pin=$(sed -n "s/^PIN_$name='\([0-9a-f]\{64\}\)'$/\1/p" "$DIST/install.sh")
 		grep -q "^$pin  " "$DIST/SHA256SUMS" || die "install.sh pin for $name is not in SHA256SUMS"
 	done
+	# the updater downloads $sup and finds its hash in SHA256SUMS
+	check_updater_assets
+	grep -q "  $sup\$" "$DIST/SHA256SUMS" || die "SHA256SUMS does not list $sup"
 	write_notes "$fac" "$sup"
 	sed -n "/^## What's new/,/^## About/p" "$DIST/release-notes.md" | head -n 40
 	sed -n '/^## Install/,/^## Manual/p' "$DIST/release-notes.md" | head -n 20
 	ls -l "$DIST"
+}
+
+# The release dead-man window in minutes. LIMIT in sbin/g2425g-deadman is
+# the only place it is set (the last LIMIT= there is the release one).
+deadman_minutes() {
+	local l
+	l=$(grep -o 'LIMIT=[0-9]*' "$TOP/configs/files/sbin/g2425g-deadman" | tail -n 1)
+	l=${l#LIMIT=}
+	[ -n "$l" ] && [ $((l % 60)) = 0 ] || die "sbin/g2425g-deadman: no release LIMIT in whole minutes ($l)"
+	echo $((l / 60))
+}
+
+# The updater (cortex-update) looks for these asset names in the release;
+# lib/cortex/update.uc owns them, this build has to produce them.
+check_updater_assets() {
+	local u=$TOP/packages/cortex-update/files/lib/cortex/update.uc asset sums
+	asset=$(sed -n "s/^export const ASSET = '\([^']*\)';.*/\1/p" "$u")
+	sums=$(sed -n "s/^export const SUMS = '\([^']*\)';.*/\1/p" "$u")
+	[ "$asset" = "$IMG_PREFIX-squashfs-sysupgrade.bin" ] ||
+		die "update.uc ASSET '$asset' is not the sysupgrade image this build makes ($IMG_PREFIX-squashfs-sysupgrade.bin)"
+	[ "$sums" = SHA256SUMS ] || die "update.uc SUMS '$sums' is not SHA256SUMS"
+}
+
+# Names shared by the slot-B trial machinery: each must appear verbatim in
+# every file that writes or reads it (a glob needs one matching file).
+lint_contract() {
+	local name files f
+	while read -r name files; do
+		set -f
+		for f in $files; do
+			set +f
+			# a glob expands here: grep -q succeeds if any file matches
+			# shellcheck disable=SC2086
+			grep -qsF -- "$name" "$TOP"/$f || die "slot contract: $f does not mention $name"
+			set -f
+		done
+		set +f
+	done <<'EOF'
+/tmp/keepalive configs/files/sbin/g2425g-deadman configs/files/usr/share/rpcd/ucode/g2425g-slot.uc
+/tmp/deadman.pid configs/files/sbin/g2425g-deadman configs/files/etc/rc.local configs/files/etc/init.d/g2425g-bootcount configs/files/usr/share/rpcd/ucode/g2425g-slot.uc
+/tmp/deadman.state configs/files/sbin/g2425g-deadman configs/files/usr/share/rpcd/ucode/g2425g-slot.uc
+/etc/g2425g-commit-pending configs/files/etc/init.d/g2425g-bootcount configs/files/usr/share/rpcd/ucode/g2425g-slot.uc packages/g2425g-voice/files/g2425g-voice.run openwrt-patches/*.patch
+/tmp/g2425g-boot-healthy configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
+EOF
+}
+
+# Drift checks that need no OpenWrt tree (run by prepare, and on their own)
+stage_lint() {
+	local m f
+	m=$(deadman_minutes)
+	for f in installer/install.sh README.md; do
+		grep -q "$m minutes" "$TOP/$f" || die "$f does not say \"$m minutes\" (release LIMIT in sbin/g2425g-deadman)"
+	done
+	grep -q "^UBI_AT=$UBI_AT_HEX\$" "$TOP/installer/install.sh" ||
+		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
+	check_updater_assets
+	lint_contract
+	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, updater assets, slot contract"
 }
 
 # "## What's new in RELEASE": the commit subjects since the previous v* tag,
@@ -308,8 +400,9 @@ changelog() {
 }
 
 write_notes() {
-	local fac=$1 sup=$2 kl
+	local fac=$1 sup=$2 kl mins
 	kl=$(u32le "$DIST/$fac" $((0x50)))
+	mins=$(deadman_minutes)
 	changelog > "$DIST/release-notes.md"
 	cat >> "$DIST/release-notes.md" <<EOF
 ## About
@@ -317,7 +410,7 @@ write_notes() {
 OpenWrt for the Nokia G-2425G (EcoNet EN7528), installed into the second
 firmware slot. The stock firmware in slot A is never touched, and the first
 boot is a one-shot trial: if you do not click **Keep OpenWrt** in the web UI
-within 15 minutes, or the box restarts, it goes back to stock by itself.
+within $mins minutes, or the box restarts, it goes back to stock by itself.
 
 Read the [README](https://github.com/$REPO#readme) before installing.
 
@@ -356,8 +449,8 @@ chmod +x slotcompose slotwrite bootflag
 ./bootflag show                              # commit=0 next_active=0 active=0
 ./slotcompose --check-stock /dev/mtd2
 ./slotcompose $fac /dev/mtd2 slotb.bin
-./slotwrite /dev/mtd4 image1 slotb.bin --ubi-at 0x700000           # dry run
-./slotwrite /dev/mtd4 image1 slotb.bin --ubi-at 0x700000 --write
+./slotwrite /dev/mtd4 image1 slotb.bin --ubi-at $UBI_AT_HEX           # dry run
+./slotwrite /dev/mtd4 image1 slotb.bin --ubi-at $UBI_AT_HEX --write
 mkdir -p /tmp/flag-save
 ./bootflag oneshot-slot1 --write --save-dir /tmp/flag-save
 reboot
@@ -383,7 +476,7 @@ Firmware, and a popup) and install it with one click. By hand: use
 | $sup | sysupgrade image for a box that already runs OpenWrt |
 | SHA256SUMS | SHA-256 of every file |
 
-Kernel image 0x$(printf %x "$kl") bytes (the stock loader takes up to 0x5f0000).
+Kernel image 0x$(printf %x "$kl") bytes (the stock loader takes up to $KERNEL_MAX_HEX).
 Built from $(git -C "$TOP" rev-parse HEAD) on OpenWrt $OPENWRT_BASE.
 No Nokia or vendor binaries are included: the stock boot loader slot B needs
 is copied from your own slot A by slotcompose.
@@ -433,6 +526,8 @@ for s in "${stages[@]}"; do
 	readme) stage_readme ;;
 	notes) changelog ;;
 	tckey) stage_tckey ;;
+	base) echo "$OPENWRT_BASE" ;;
+	lint) stage_lint ;;
 	*) die "unknown stage $s" ;;
 	esac
 done
