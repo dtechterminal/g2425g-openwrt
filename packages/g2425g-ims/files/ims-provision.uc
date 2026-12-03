@@ -98,7 +98,7 @@ function acs_fln(id, src4) {
 // Parse the CCS profile XML (shape from provisioner.rs: parm name=.. value=..).
 function parse_ccs(body) {
 	function g(name) {
-		let m = match(body, new RegExp(`name="${name}"[^>]*value="([^"]*)"`));
+		let m = match(body, regexp(`name="${name}"[^>]*value="([^"]*)"`));
 		return m ? m[1] : null;
 	}
 	let public_id = g('Public_User_Identity');
