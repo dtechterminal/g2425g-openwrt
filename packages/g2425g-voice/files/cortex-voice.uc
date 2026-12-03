@@ -41,8 +41,6 @@ const VSTATE = '/var/run/g2425g-voice';
 const DXS_FW_DIR = '/lib/firmware/airoha-voice';
 const DXS_FW = [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
 const MODES = [ 'off', 'voice-only', 'full' ];
-const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
-	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
 
 function sections(c, conf, stype) {
 	let out = {};
@@ -227,6 +225,10 @@ function status() {
 	}
 
 	/* ---- CWMP ---- */
+	/* written by /etc/init.d/g2425g-cwmp together with the firewall
+	 * rule (firewall, port, wan_file, lan_file); no file: no rule */
+	let fwst = read_json(`${STATE}/status.json`);
+
 	out.cwmp.installed = c.load(CCONF) ? true : false;
 
 	if (out.cwmp.installed) {
@@ -255,7 +257,8 @@ function status() {
 			dhcp_host: dhcp != '' ? url_host(dhcp) : null
 		};
 		out.cwmp.connreq = {
-			port: +(r.port ?? 7547),
+			/* configured port, else the one the running client opened */
+			port: r.port != null ? +r.port : (fwst?.port ?? null),
 			username_set: (r.username ?? '') != '',
 			password_set: (r.password ?? '') != '',
 			lan_source: r.lan_source ?? ''
@@ -264,7 +267,8 @@ function status() {
 	}
 
 	out.cwmp.running = pid_running('easycwmpd');
-	out.cwmp.firewall = length(filter(FW_FILES, (f) => access(f))) > 0;
+	out.cwmp.firewall = fwst?.firewall == true;
+	out.cwmp.firewall_port = out.cwmp.firewall ? (fwst.port ?? null) : null;
 	out.cwmp.last_inform = read_json(`${STATE}/inform.json`);
 	out.cwmp.last_provisioning = read_json(`${STATE}/provisioning.json`);
 	out.cwmp.rejected = +(trim(readfile(`${STATE}/rejected`) ?? '0')) || 0;
