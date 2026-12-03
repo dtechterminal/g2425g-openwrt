@@ -19,10 +19,26 @@
 
 /usr/libexec/network/packet-steering.uc "$@"
 
-# The EN7528 LAN RX measurements favor 180 us at the existing frame cap.
-# Moderation is a QDMA setting and also applies with packet steering off.
-if [ -e /sys/module/econet_eth/parameters/rx_coal_usecs ]; then
-	ethtool -C eth0 rx-usecs 180 rx-frames 64 >/dev/null 2>&1 || true
+# RX interrupt moderation: econet_eth sets its default (180 us / 64 frames,
+# perf-round3 section 6) when preinit loads it. Only an explicit override in
+# network.@globals[0].rx_coal_usecs / rx_coal_frames is applied here, and
+# rx_coal_usecs 0 turns moderation off (the driver needs rx-frames <= 1 for
+# that). Removing the override takes effect at the next boot. Moderation is
+# a QDMA setting and also applies with packet steering off.
+coal_usecs=$(uci -q get network.@globals[0].rx_coal_usecs)
+coal_frames=$(uci -q get network.@globals[0].rx_coal_frames)
+[ "$coal_usecs" = 0 ] && coal_frames=1
+coal=
+case "$coal_usecs" in
+''|*[!0-9]*) ;;
+*) coal="rx-usecs $coal_usecs" ;;
+esac
+case "$coal_frames" in
+''|*[!0-9]*) ;;
+*) coal="$coal rx-frames $coal_frames" ;;
+esac
+if [ -n "$coal" ] && [ -e /sys/module/econet_eth/parameters/rx_coal_usecs ]; then
+	ethtool -C eth0 $coal >/dev/null 2>&1 || true
 fi
 
 [ "$1" = 0 ] && exit 0

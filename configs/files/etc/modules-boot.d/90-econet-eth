@@ -1,2 +1,0 @@
-# econet-eth is loaded from preinit (/lib/preinit/05_wait_lan), which
-# chooses the PPE setting; it must not be loaded before that.
