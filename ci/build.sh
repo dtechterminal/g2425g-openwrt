@@ -14,6 +14,7 @@
 #            flash tools, the factory and sysupgrade images, SHA256SUMS and
 #            release-notes.md (changelog since the previous v* tag, then
 #            the install text); checks the image before it is published
+#   check    (only when named) the bundle's image checks on bin/ alone
 #   notes    (only when named) print the changelog section
 #   readme   (only when named) put this release's one-liners in README.md
 #   tckey    (only when named) print the host-tools/toolchain cache key
@@ -140,10 +141,20 @@ prepare_feeds() {
 	done
 }
 
+# A dev image without a key decides "release" at runtime (flavour.sh): no
+# early SSH on :22, although /etc/g2425g-release says dev. Checked before
+# anything is changed (prepare runs it first, prepare_files again before it
+# touches the existing overlay).
+need_dev_key() {
+	[ "$FLAVOUR" != dev ] || [ -s "$TOP/configs/files/etc/dropbear/authorized_keys" ] ||
+		die "FLAVOUR=dev needs configs/files/etc/dropbear/authorized_keys (else the image boots as release)"
+}
+
 # files overlay: dev = the owner's configs/files (with authorized_keys),
 # release = a copy without any key, so nothing but the normal dropbear runs
 prepare_files() {
 	local f=$OPENWRT_DIR/files
+	need_dev_key
 	if [ -e "$f" ] || [ -L "$f" ]; then
 		if [ ! -e "$f/.g2425g-ci" ] && ! { [ -L "$f" ] && [ "$(readlink "$f")" = ../configs/files ]; }; then
 			[ "${FORCE_FILES:-0}" = 1 ] || die "$f exists and was not made by ci/build.sh (FORCE_FILES=1 moves it to files.ci-saved)"
@@ -158,10 +169,6 @@ prepare_files() {
 		fi
 	fi
 	if [ "$FLAVOUR" = dev ]; then
-		# without a key the box decides "release" at runtime (flavour.sh):
-		# no early SSH on :22, although the stamp below says dev
-		[ -s "$TOP/configs/files/etc/dropbear/authorized_keys" ] ||
-			die "FLAVOUR=dev needs configs/files/etc/dropbear/authorized_keys (else the image boots as release)"
 		ln -s ../configs/files "$f"
 	else
 		mkdir "$f"
@@ -204,6 +211,7 @@ prepare_config() {
 
 stage_prepare() {
 	stage_lint
+	need_dev_key
 	prepare_tree
 	prepare_feeds
 	prepare_files
@@ -279,11 +287,17 @@ check_image() {
 	rm -rf "$tmp"
 }
 
+# check_image on the images the build stage left in bin/
+stage_check() {
+	local bin=$OPENWRT_DIR/bin/targets/$TARGET
+	[ -f "$bin/$1" ] && [ -f "$bin/$2" ] || die "images missing in $bin (build stage)"
+	check_image "$bin/$1" "$bin/$2"
+}
+
 stage_bundle() {
 	local bin=$OPENWRT_DIR/bin/targets/$TARGET
 	local fac=$IMG_PREFIX-squashfs-factory.bin sup=$IMG_PREFIX-squashfs-sysupgrade.bin
-	[ -f "$bin/$fac" ] && [ -f "$bin/$sup" ] || die "images missing in $bin (build stage)"
-	check_image "$bin/$fac" "$bin/$sup"
+	stage_check "$fac" "$sup"
 
 	log "bundle $RELEASE -> $DIST"
 	rm -rf "$DIST"
@@ -311,12 +325,15 @@ stage_bundle() {
 }
 
 # The release dead-man window in minutes. LIMIT in sbin/g2425g-deadman is
-# the only place it is set (the last LIMIT= there is the release one).
+# the only place it is set: exactly one line "... = release ] && LIMIT=N"
+# (N seconds, whole minutes). Other LIMIT= lines and comments do not count.
 deadman_minutes() {
-	local l
-	l=$(grep -o 'LIMIT=[0-9]*' "$TOP/configs/files/sbin/g2425g-deadman" | tail -n 1)
-	l=${l#LIMIT=}
-	[ -n "$l" ] && [ $((l % 60)) = 0 ] || die "sbin/g2425g-deadman: no release LIMIT in whole minutes ($l)"
+	local f=$TOP/configs/files/sbin/g2425g-deadman n l
+	n=$(grep -c '= release \] && LIMIT=' "$f" || true)
+	[ "$n" = 1 ] || die "sbin/g2425g-deadman: want exactly one '= release ] && LIMIT=N' line, found ${n:-0}"
+	l=$(sed -n 's/.*= release \] && LIMIT=\([^[:space:];]*\).*/\1/p' "$f")
+	case "$l" in '' | 0* | *[!0-9]*) die "sbin/g2425g-deadman: the release LIMIT is not a number of seconds ($l)" ;; esac
+	[ $((l % 60)) = 0 ] || die "sbin/g2425g-deadman: the release LIMIT is not whole minutes ($l s)"
 	echo $((l / 60))
 }
 
@@ -484,7 +501,8 @@ EOF
 }
 
 # README: replace the block between the one-liner markers with this
-# release's lines (run after bundle; commit the README with the tag)
+# release's lines (run after bundle; the workflow's publish job commits it
+# to main once the release is out)
 stage_readme() {
 	[ -f "$DIST/install.sh" ] || die "run the bundle stage first"
 	local isha
@@ -523,6 +541,7 @@ for s in "${stages[@]}"; do
 	toolchain) stage_toolchain ;;
 	image) stage_image ;;
 	bundle) stage_bundle ;;
+	check) stage_check "$IMG_PREFIX-squashfs-factory.bin" "$IMG_PREFIX-squashfs-sysupgrade.bin" ;;
 	readme) stage_readme ;;
 	notes) changelog ;;
 	tckey) stage_tckey ;;

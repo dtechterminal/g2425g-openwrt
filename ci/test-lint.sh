@@ -65,5 +65,95 @@ expect_fail "contract name drifted in g2425g-voice.run" 'g2425g-voice.run does n
 fresh; sed -i 's|/etc/g2425g-commit-pending|/etc/commit-pending|g' "$tmp/t"/openwrt-patches/*.patch
 expect_fail "contract name gone from every patch" 'does not mention /etc/g2425g-commit-pending'
 
+fresh; printf '# LIMIT=600 for dev\nLIMIT=1200\n' >>"$tmp/t/configs/files/sbin/g2425g-deadman"
+expect_pass "later LIMIT= lines and comments ignored"
+
+fresh; printf '[ "$x" = release ] && LIMIT=1200\n' >>"$tmp/t/configs/files/sbin/g2425g-deadman"
+expect_fail "two release LIMIT lines" "exactly one"
+
+fresh; sed -i 's/= release \] && LIMIT=900/= release ] \&\& LIMIT=$X/' "$tmp/t/configs/files/sbin/g2425g-deadman"
+expect_fail "release LIMIT not numeric" 'not a number of seconds ($X)'
+
+fresh; sed -i '/= release \] && LIMIT=/d' "$tmp/t/configs/files/sbin/g2425g-deadman"
+expect_fail "release LIMIT line gone" "found 0"
+
+# --- FLAVOUR=dev needs a key, checked before prepare changes anything ---
+run() { "$@" >"$tmp/out" 2>&1; }
+ow=$tmp/ow
+# OPENWRT_URL is a missing local path: a regression that gets past the key
+# check fails at the clone instead of reaching the network
+fresh; rm -rf -- "$ow"; mkdir -p "$ow"; ln -s ../configs/files "$ow/files"
+if run env RELEASE=test FLAVOUR=dev OPENWRT_DIR="$ow" OPENWRT_URL="$tmp/none" "$tmp/t/ci/build.sh" prepare; then
+	bad "dev prepare without authorized_keys (passed)"
+elif grep -q 'FLAVOUR=dev needs configs/files/etc/dropbear/authorized_keys' "$tmp/out" &&
+	[ "$(readlink "$ow/files")" = ../configs/files ] && [ ! -e "$ow/.git" ]; then
+	ok "dev prepare without authorized_keys fails before touching the tree"
+else bad "dev prepare without authorized_keys (wrong error or tree touched)"; fi
+
+# with a key the check passes and prepare goes on to the tree (an empty git
+# repo here, so it stops at the base-commit check: no network)
+fresh; rm -rf -- "$ow"; mkdir -p "$ow" "$tmp/t/configs/files/etc/dropbear"
+echo 'ssh-ed25519 AAAAtest test' >"$tmp/t/configs/files/etc/dropbear/authorized_keys"
+git init -q "$ow"
+if run env RELEASE=test FLAVOUR=dev OPENWRT_DIR="$ow" "$tmp/t/ci/build.sh" prepare; then
+	bad "dev prepare with authorized_keys (passed on an empty tree)"
+elif grep -q 'does not contain the base commit' "$tmp/out"; then
+	ok "dev prepare with authorized_keys gets past the key check"
+else bad "dev prepare with authorized_keys (wrong error)"; fi
+
+# --- check stage (check_image) on fixture images ---
+if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
+	DEV=nokia_g-2425g
+	PFX=openwrt-econet-en7528-$DEV-squashfs
+	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1)
+	fixture() {
+		local fl=$1 key=$2 kl=$3 ubi=$4 r=$tmp/root bin=$ow/bin/targets/econet/en7528
+		fresh; rm -rf -- "$ow" "$r"
+		mkdir -p "$bin" "$ow/staging_dir/host/bin" "$tmp/t/tools/flash/build/mipsel"
+		ln -s "$(command -v unsquashfs)" "$ow/staging_dir/host/bin/unsquashfs4"
+		printf 'bootflag fixture\n' >"$tmp/t/tools/flash/build/mipsel/bootflag"
+		mkdir -p "$r/etc/dropbear" "$r/etc/uci-defaults" "$r/lib/preinit" "$r/sbin" \
+			"$r/usr/sbin" "$r/usr/share/rpcd/ucode" "$r/usr/share/rpcd/acl.d"
+		for f in etc/uci-defaults/99-g2425g-slotb-test lib/preinit/15_early_ssh sbin/g2425g-deadman \
+			usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json; do
+			echo x >"$r/$f"
+		done
+		cp "$tmp/t/tools/flash/build/mipsel/bootflag" "$r/usr/sbin/g2425g-bootflag"
+		printf 'RELEASE=test\nFLAVOUR=%s\n' "$fl" >"$r/etc/g2425g-release"
+		[ "$key" = 0 ] || echo 'ssh-ed25519 AAAAtest test' >"$r/etc/dropbear/authorized_keys"
+		mksquashfs "$r" "$tmp/rootfs" -noappend -all-root -quiet >/dev/null
+		mkdir -p "$tmp/sup/sysupgrade-$DEV"
+		cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
+		tar -C "$tmp/sup" -cf "$bin/$PFX-sysupgrade.bin" "sysupgrade-$DEV"
+		rm -rf -- "$tmp/sup"
+		python3 -I - "$bin/$PFX-factory.bin" "$kl" "$ubi" <<'PYEOF'
+import struct, sys
+p, kl, ubi = sys.argv[1], int(sys.argv[2], 0), sys.argv[3] == "1"
+b = bytearray(0x700000 + 4096)
+b[0:4] = b"HDR2"
+b[0x50:0x54] = struct.pack("<I", kl)
+if ubi:
+    b[0x700000:0x700004] = b"UBI#"
+open(p, "wb").write(b)
+PYEOF
+	}
+	check() { run env RELEASE=test FLAVOUR="$1" OPENWRT_DIR="$ow" "$tmp/t/ci/build.sh" check; }
+	check_pass() { if check "$1"; then ok "$2"; else bad "$2"; fi; }
+	check_fail() {
+		if check "$1"; then bad "$2 (check passed)"
+		elif grep -q -- "$3" "$tmp/out"; then ok "$2"
+		else bad "$2 (wrong error)"; fi
+	}
+	fixture release 0 0x400000 1; check_pass release "check: release image without a key"
+	fixture release 1 0x400000 1; check_fail release "check: release image with a key" 'release image contains etc/dropbear/authorized_keys'
+	fixture dev 0 0x400000 1; check_fail dev "check: dev image without a key" 'dev image has no etc/dropbear/authorized_keys'
+	fixture dev 1 0x400000 1; check_pass dev "check: dev image with a key"
+	fixture release 0 0x5f0001 1; check_fail release "check: kernel over HDR2_MAX_KERNEL" 'stock bootram cannot load it'
+	fixture release 0 0x400000 0; check_fail release "check: no UBI at the slot offset" 'no UBI at 0x700000'
+	fixture dev 0 0x400000 1; check_fail release "check: stamp flavour differs" 'is not test (release)'
+else
+	echo "skip check-stage fixtures (mksquashfs/unsquashfs not installed)"
+fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

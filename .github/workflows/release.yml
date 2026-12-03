@@ -217,12 +217,22 @@ jobs:
           sha256sum -c SHA256SUMS
           # upload exactly what SHA256SUMS lists (ci/build.sh bundle made
           # it and checked the updater's asset names against update.uc)
+          # The names come from the build job's artifact: plain file names
+          # in dist/ only, never something gh could read as an option or path
+          set -f   # no globbing of the names below
           files=$(cut -d' ' -f3 SHA256SUMS)
+          [ -n "$files" ] || { echo "SHA256SUMS lists no files"; exit 1; }
+          for f in $files; do
+            case "$f" in
+              -*|*/*|.*|*[!A-Za-z0-9._+-]*) echo "refusing asset name: $f"; exit 1 ;;
+            esac
+            [ -f "$f" ] || { echo "missing asset: $f"; exit 1; }
+          done
           # shellcheck disable=SC2086
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "OpenWrt for the Nokia G-2425G $TAG" \
             --notes-file release-notes.md \
-            $files SHA256SUMS
+            -- $files SHA256SUMS
 
       # Point the README's install one-liner at the release just published.
       # It must be the install.sh that was uploaded, so the pinned SHA-256 matches.
