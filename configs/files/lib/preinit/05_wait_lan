@@ -41,7 +41,7 @@ g2425g_kmsg() {
 
 # Sets ppe_enabled=1 if the PPE may be loaded on this boot.
 g2425g_ppe_decide() {
-	local m=$PPE_MNT up mode latch=0 rw=0 k
+	local m=$PPE_MNT up mode latch=0 rw=0 k e
 
 	ppe_enabled=0
 	grep -q 'failsafe=' /proc/cmdline && return
@@ -53,11 +53,23 @@ g2425g_ppe_decide() {
 	up=$m/upper/etc
 
 	# The early SSH (15_early_ssh, dev flavour) shows the box's own host key
-	# instead of a new one every boot. Only a copy into tmpfs, nothing is
-	# written to the volume; without one, /lib/g2425g/flavour.sh makes a key.
+	# instead of a new one every boot. On the first boot after a sysupgrade
+	# the key is only in sysupgrade.tgz (dropbear's host keys are conffiles).
+	# Only a copy into tmpfs, nothing is written to the volume; without a
+	# usable one, /lib/g2425g/flavour.sh makes a key.
 	k=$up/dropbear/dropbear_ed25519_host_key
-	if [ -s "$k" ] && (umask 077; cp "$k" /tmp/early_ssh_ed25519_host_key); then
-		chmod 0400 /tmp/early_ssh_ed25519_host_key
+	e=/tmp/early_ssh_ed25519_host_key
+	if [ -s "$k" ]; then
+		(umask 077; cp "$k" "$e")
+	elif [ -f "$m/sysupgrade.tgz" ]; then
+		(umask 077
+		 tar -xzOf "$m/sysupgrade.tgz" ./etc/dropbear/dropbear_ed25519_host_key > "$e" 2>/dev/null ||
+			tar -xzOf "$m/sysupgrade.tgz" etc/dropbear/dropbear_ed25519_host_key > "$e" 2>/dev/null)
+	fi
+	if [ -s "$e" ]; then
+		chmod 0400 "$e"
+	else
+		rm -f "$e"
 	fi
 
 	# These state-file names must change together with 81_g2425g_ppe_latch,
@@ -116,9 +128,9 @@ g2425g_eth_load() {
 		) &
 	fi
 	# This is the only place that may load econet-eth: nothing may load it
-	# earlier with another en75_ppe (kmod-econet-eth's autoload must stay off
-	# before preinit; see /etc/modules.d/90-econet-eth). A later kmodloader
-	# entry for it is harmless, as kmodloader skips modules already loaded.
+	# earlier with another en75_ppe (kmod-econet-eth must not autoload from
+	# modules-boot.d). A later kmodloader entry for it is harmless, as
+	# kmodloader skips modules already loaded.
 	insmod econet-eth en75_ppe="$ppe_enabled"
 	touch /tmp/g2425g-eth.loaded
 	while [ ! -e /sys/class/net/lan1 ] && [ $i -lt 10 ]; do

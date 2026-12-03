@@ -5,6 +5,9 @@ import os
 import subprocess
 import tempfile
 
+# BUSYBOX=/path/to/busybox runs flavour.sh with "busybox sh" (the box's
+# ash) instead of the host's sh; the stubs stay host scripts.
+SH = [os.environ["BUSYBOX"], "sh"] if os.environ.get("BUSYBOX") else ["sh"]
 root = Path(__file__).resolve().parents[3] / "configs/files"
 flavour_src = (root / "lib/g2425g/flavour.sh").read_text()
 preinit_src = (root / "lib/preinit/15_early_ssh").read_text()
@@ -43,7 +46,7 @@ def run(temp, rom=False, etc_key=None, tmp_key=None, nokey="", dbfail=False, log
         src = src.replace(a, f"{fs}{a}")
     env = dict(os.environ, PATH=f"{temp}/bin:{os.environ['PATH']}", MARK=str(mark),
                NOKEY=nokey, DBFAIL="1" if dbfail else "")
-    rc = subprocess.run(["sh", "-c", f"{src}\ng2425g_early_ssh_start {log} test"],
+    rc = subprocess.run([*SH, "-c", f"{src}\ng2425g_early_ssh_start {log} test"],
                         env=env, cwd=temp, timeout=10).returncode
     key = fs / "tmp/early_ssh_ed25519_host_key"
     return (rc, mark.read_text().splitlines(), (fs / "dev/kmsg").read_text(),

@@ -48,9 +48,9 @@ g2425g_early_ssh_key_ok() {
 # Host key: once the overlay is mounted (rc.local), the box's own
 # /etc/dropbear key, which the procd dropbear on :2222 shows too. Else
 # /tmp/early_ssh_ed25519_host_key, which 05_wait_lan copies from the overlay
-# in preinit when it can. Without a usable one (failsafe, fresh overlay,
-# unreadable volume) a new key for this boot. Never ship a fixed host key:
-# the images are public.
+# (or, after a sysupgrade, from sysupgrade.tgz) in preinit when it can.
+# Without a usable one (failsafe, fresh overlay, unreadable volume) a new
+# key for this boot. Never ship a fixed host key: the images are public.
 g2425g_early_ssh_start() {
 	local log=$1 from=$2 key=/tmp/early_ssh_ed25519_host_key
 
