@@ -1,4 +1,4 @@
-From 77a5bdb7f7d9bf1b2f06bb989aa4cf4968bae407 Mon Sep 17 00:00:00 2001
+From f34f266e1c9d5b2a0849a672838a6e467bfd2fe4 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 06:56:10 +0530
 Subject: [PATCH] econet-eth: bind PPE flows without a table scan in the RX
@@ -9,29 +9,33 @@ entries of the uncached FOE table, again every 100 ms for each pending
 flow that kept missing.
 
 New patch 111: the RX path only probes the descriptor candidate and the
-other way of its bucket. On 0x0e/0x0f with no match a delayed work item
-scans the table, for one flow per 100 ms across all flows, and leaves
-the slot for the next RX hint. On UN_HIT (the engine holds no entry) the
-scan is skipped and IPv4 goes straight to the hash fallback. The learned
-entry still wins and the hash stays the last fallback.
+other way of its bucket. With no match the flow is queued for a delayed
+work item that scans the table for one flow per 100 ms across all
+flows, oldest request first, and leaves the slot for the next RX hint.
+Only once a scan has come back empty does IPv4 fall back to the hash
+(IPv6 gives up). UN_HIT goes through the scan too: under FORWARD_BUILD
+that miss is what makes the engine learn the entry. The learned entry
+always wins and the hash stays the last fallback. A flow gets at most 4
+scans until it is re-armed.
 
 The per-flow retry delay doubles on each miss up to 4 s and resets on
 bind or re-arm. rx_commit returns before parsing a frame when no flow is
 offloaded. New diag counters: rxc_probe_hit, rxc_probe_miss,
-rxc_scan_req, scan_run, scan_hit. No new parameter, no PPE reload.
+rxc_scan_req, scan_run, scan_hit, rxc_hash4. No new parameter, no PPE
+reload.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- ...111-ppe-rx-commit-without-table-scan.patch | 438 ++++++++++++++++++
- 1 file changed, 438 insertions(+)
+ ...111-ppe-rx-commit-without-table-scan.patch | 473 ++++++++++++++++++
+ 1 file changed, 473 insertions(+)
  create mode 100644 package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch
 
 diff --git a/package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch b/package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch
 new file mode 100644
-index 0000000000..48cc7f4dfa
+index 0000000000..a9fdc60b74
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,473 @@
 +From: Ankur Pandey <ankurpandeyvns@gmail.com>
 +Subject: [PATCH] econet-eth: bind PPE flows without a table scan in the RX path
 +
@@ -40,23 +44,27 @@ index 0000000000..48cc7f4dfa
 +every 100 ms for each pending flow that kept missing (IPv6 flows the
 +engine never learned, for example).
 +
-+The RX path now does O(1) work only:
++The RX path now does O(1) work only, in the old order, so the entry the
++engine learned always wins:
 +- probe the descriptor candidate and the other way of its bucket
 +  (two FOE entries share one), which covers a 2-way collision;
-+- on 0x0e/0x0f (the engine learned an UNBIND entry) with no match, ask a
-+  delayed work item for a full scan. It scans for one flow per 100 ms
-+  across all flows and leaves the slot in the entry; the next RX hint
-+  re-checks it and binds there;
-+- on UN_HIT (0x0d, the engine holds no entry) skip the scan and go
-+  straight to the IPv4 hash fallback, or give up for IPv6.
-+The engine-learned entry still wins; the IPv4 hash stays the last
-+fallback.
++- with no match, queue the flow for a full scan by a delayed work item
++  and retry after the backoff. The work item scans for one flow per
++  100 ms across all flows, oldest request first, and leaves the slot in
++  the entry; the next RX hint re-checks it and binds there;
++- only once a scan has come back empty, fall back to the IPv4 hash, or
++  give up for IPv6. UN_HIT (0x0d) goes through the scan too: under
++  FORWARD_BUILD that miss is what makes the engine learn the entry, so it
++  does not mean the engine holds none.
++A flow gets at most 4 scans until it is re-armed; after that only the
++probes and the IPv4 hash.
 +
 +The per-flow retry delay doubles on each attempt that finds no slot, up
 +to 4 s, and goes back to 100 ms on a bind or when the flow is re-armed.
 +rx_commit returns before parsing the frame when no flow is offloaded at
 +all (the tuple table's own element count). New debugfs diag counters:
-+rxc_probe_hit, rxc_probe_miss, rxc_scan_req, scan_run, scan_hit.
++rxc_probe_hit, rxc_probe_miss, rxc_scan_req, scan_run, scan_hit,
++rxc_hash4 (IPv4 hash fallbacks).
 +
 +No new module parameter; nothing reloads the PPE.
 +
@@ -71,7 +79,7 @@ index 0000000000..48cc7f4dfa
 + 
 + struct device;
 + struct dentry;
-+@@ -189,6 +190,11 @@ enum en75_diag_id {
++@@ -189,6 +190,12 @@ enum en75_diag_id {
 + 	EN75_DIAG_REPL_REJ_PORTS,
 + 	EN75_DIAG_HW_AGED,
 + 	EN75_DIAG_ACNT_ROTATE,
@@ -80,40 +88,33 @@ index 0000000000..48cc7f4dfa
 ++	EN75_DIAG_RXC_SCAN_REQ,
 ++	EN75_DIAG_SCAN_RUN,
 ++	EN75_DIAG_SCAN_HIT,
+++	EN75_DIAG_RXC_HASH4,
 + 	EN75_DIAG_COUNT,
 + };
 + 
-+@@ -229,6 +235,11 @@ struct en75_ppe {
++@@ -229,6 +236,14 @@ struct en75_ppe {
 + 	struct en75_flow_entry	*acnt_owner[EN75_PPE_ACNT_GROUPS];
 + 	struct list_head	acnt_wait;
 + 	unsigned int		acnt_groups;
-++	/* Deferred full-table scans for flows the O(1) probes miss, and the
-++	 * earliest jiffies the next one may run.
+++	/* Deferred full-table scans for flows the O(1) probes miss: the
+++	 * flows waiting for one, oldest request first (under foe_lock), the
+++	 * work item that serves them, and the earliest jiffies the next scan
+++	 * may run.
 ++	 */
+++	struct list_head	scan_wait;
 ++	struct delayed_work	scan_work;
 ++	unsigned long		scan_next;
 + };
 + 
 + /**
-+@@ -320,6 +331,9 @@ int en75_ppe_offload_cmd(struct en75_ppe
++@@ -320,6 +335,7 @@ int en75_ppe_offload_cmd(struct en75_ppe
 +  * the hardware reported for a missed packet.
 +  * @skb:     the received packet (UN_HIT); its ingress 5-tuple is the key.
 +  * @hw_slot: the FOE slot the engine computed, from the RX descriptor.
 ++ * @from_gdm2: the frame came in on GDM2 (no MTK special tag).
-++ * @learned: the CPU reason says the engine learned an UNBIND entry for the
-++ *           flow (0x0e/0x0f), as opposed to holding none (UN_HIT, 0x0d).
 +  *
 +  * Called from the RX softirq. If a flow with this tuple was staged by a TC/
 +  * flowtable REPLACE but not yet committed, its prebuilt entry is published at
-+@@ -327,7 +341,7 @@ int en75_ppe_offload_cmd(struct en75_ppe
-+  */
-+ struct sk_buff;
-+ void en75_ppe_offload_rx_commit(struct en75_ppe *ppe, struct sk_buff *skb,
-+-				u32 hw_slot, bool from_gdm2);
-++				u32 hw_slot, bool from_gdm2, bool learned);
-+ 
-+ /**
-+  * en75_ppe_egress_pse_port() - PSE port a bound flow leaving through @dev
 +--- a/econet_ppe_offload.c
 ++++ b/econet_ppe_offload.c
 +@@ -33,6 +33,7 @@
@@ -124,17 +125,18 @@ index 0000000000..48cc7f4dfa
 + #include <net/flow_offload.h>
 + #include <net/pkt_cls.h>
 + 
-+@@ -109,6 +110,9 @@ struct en75_flow_entry {
++@@ -109,6 +110,10 @@ struct en75_flow_entry {
 + 	u32 hash;			/* slot, valid once COMMITTED */
 + 	enum en75_flow_state state;
 + 	unsigned long last_scan;	/* jiffies of last engine-slot scan */
 ++	unsigned long scan_delay;	/* bind retry backoff, see arm_scan */
 ++	u32 scan_slot;			/* en75_ppe_scan_work() result */
-++	bool needs_scan;		/* waiting for en75_ppe_scan_work() */
+++	u8 scans;			/* table scans since the last arm */
+++	struct list_head scan_node;	/* in ppe->scan_wait, under foe_lock */
 + 	unsigned long lastused;		/* jiffies, for FLOW_CLS_STATS */
 + 	/* Accounting, under foe_lock: the group (EN75_PPE_ACNT_NONE: none),
 + 	 * the place in ppe->acnt_wait while waiting for one, traffic read
-+@@ -136,15 +140,35 @@ static const struct rhashtable_params en
++@@ -136,15 +141,39 @@ static const struct rhashtable_params en
 + 	.automatic_shrinking = true,
 + };
 + 
@@ -151,9 +153,11 @@ index 0000000000..48cc7f4dfa
 ++#define EN75_PPE_SCAN_BACKOFF		(HZ / 10)
 ++#define EN75_PPE_SCAN_BACKOFF_MAX	(4 * HZ)
 ++/* Full FOE table scans (en75_ppe_scan_work), all flows together: at most
-++ * one per interval.
+++ * one per interval. One flow gets at most EN75_PPE_SCAN_MAX of them until
+++ * it is re-armed; after that only the O(1) probes and the IPv4 hash.
 ++ */
 ++#define EN75_PPE_SCAN_INTERVAL		(HZ / 10)
+++#define EN75_PPE_SCAN_MAX		4
 ++/* entry->scan_slot when it holds no slot: not scanned since the last miss,
 ++ * or scanned and the engine had learned nothing for the flow.
 ++ */
@@ -166,17 +170,35 @@ index 0000000000..48cc7f4dfa
 ++ * the future" and the backoff check suppresses every commit for the first
 ++ * ~5 min of uptime (observed: backoff=412815, bound=0 at 3 min uptime), and
 ++ * again for half of every jiffies wrap. 1 s is more than the minimum
-++ * backoff, whatever the jiffies sign.
+++ * backoff, whatever the jiffies sign. Called for a new entry and, under
+++ * foe_lock, for a COMMITTED one the engine aged out; neither is waiting
+++ * in ppe->scan_wait.
 +  */
 + static void en75_flow_arm_scan(struct en75_flow_entry *e)
 + {
 ++	WRITE_ONCE(e->scan_delay, EN75_PPE_SCAN_BACKOFF);
 ++	WRITE_ONCE(e->scan_slot, EN75_PPE_SLOT_UNKNOWN);
-++	WRITE_ONCE(e->needs_scan, false);
+++	WRITE_ONCE(e->scans, 0);
 + 	WRITE_ONCE(e->last_scan, jiffies - HZ);
 + }
 + 
-+@@ -926,13 +950,10 @@ en75_ppe_offload_stats(struct en75_ppe *
++@@ -786,6 +815,7 @@ en75_ppe_offload_replace(struct en75_ppe
++ 	entry->foe = foe;
++ 	entry->acnt = EN75_PPE_ACNT_NONE;
++ 	INIT_LIST_HEAD(&entry->acnt_node);
+++	INIT_LIST_HEAD(&entry->scan_node);
++ 	entry->acnt_l2_len = en75_acnt_l2_len(&data, dsa_port);
++ 	entry->hash = ~0u;
++ 	entry->state = EN75_FLOW_PENDING;
++@@ -841,6 +871,7 @@ en75_ppe_offload_destroy(struct en75_ppe
++ 	if (entry->state == EN75_FLOW_COMMITTED)
++ 		__en75_ppe_foe_clear(ppe, entry->hash);
++ 	entry->state = EN75_FLOW_DEAD;
+++	list_del_init(&entry->scan_node);
++ 	en75_acnt_release(ppe, entry);
++ 	spin_unlock_irqrestore(&ppe->foe_lock, flags);
++ 
++@@ -926,13 +957,10 @@ en75_ppe_offload_stats(struct en75_ppe *
 +  * for this flow. The descriptor-reported hash is not the engine's real search
 +  * slot on this SoC, so committing there never hits; the engine keeps its own
 +  * UNBIND entry at the true hash slot and asks us to bind it (crsn 0x0e/0x0f).
@@ -191,7 +213,7 @@ index 0000000000..48cc7f4dfa
 + static bool en75_ppe_slot_matches(struct en75_ppe *ppe, u32 i,
 + 				  const struct en75_foe_entry *want,
 + 				  u32 state)
-+@@ -998,8 +1019,9 @@ static bool en75_ppe_slot_matches(struct
++@@ -998,8 +1026,9 @@ static bool en75_ppe_slot_matches(struct
 +  * scaled guess and fell through to the full scan, pinning the CPU in softirq).
 +  * If the engine ever reports the odd "second way" slot of a bucket instead
 +  * (a real 2-way collision), this formula is not guaranteed to invert it
@@ -203,7 +225,7 @@ index 0000000000..48cc7f4dfa
 +  */
 + /*
 +  * The engine's FOE hash for IPv4, verified on hardware against the engine's
-+@@ -1028,20 +1050,138 @@ static u32 en75_ppe_ipv4_hash_slot(const
++@@ -1028,36 +1057,169 @@ static u32 en75_ppe_ipv4_hash_slot(const
 + 	return ((fold << 1) * 2) / 5;
 + }
 + 
@@ -242,86 +264,100 @@ index 0000000000..48cc7f4dfa
 ++	return -1;
 ++}
 ++
+++/* Queue @entry for a table scan, behind the flows already waiting. */
 ++static void en75_ppe_request_scan(struct en75_ppe *ppe,
 ++				  struct en75_flow_entry *entry)
 ++{
-++	unsigned long next = READ_ONCE(ppe->scan_next), delay = 0;
+++	unsigned long now, next, delay = 0, flags;
+++	bool queued = false;
 ++
-++	WRITE_ONCE(entry->needs_scan, true);
-++	if (time_before(jiffies, next))
-++		delay = next - jiffies;
+++	spin_lock_irqsave(&ppe->foe_lock, flags);
+++	if (entry->state == EN75_FLOW_PENDING &&
+++	    list_empty(&entry->scan_node)) {
+++		list_add_tail(&entry->scan_node, &ppe->scan_wait);
+++		queued = true;
+++	}
+++	spin_unlock_irqrestore(&ppe->foe_lock, flags);
+++	if (!queued)
+++		return;
+++
+++	now = jiffies;
+++	next = READ_ONCE(ppe->scan_next);
+++	if (time_before(now, next))
+++		delay = next - now;
 ++	queue_delayed_work(system_unbound_wq, &ppe->scan_work, delay);
 ++	ppe->diag[EN75_DIAG_RXC_SCAN_REQ]++;
 ++}
 ++
-++/* Scan the table for one flow that asked for it, and leave the result in
-++ * its scan_slot for the next RX bind hint, which re-checks it. One flow per
-++ * EN75_PPE_SCAN_INTERVAL; the rest wait for the next run.
+++/* Scan the table for the flow that has waited longest, and leave the result
+++ * in its scan_slot for the next RX bind hint, which re-checks it. One flow
+++ * per EN75_PPE_SCAN_INTERVAL; the rest wait in ppe->scan_wait, in order.
 ++ */
 ++static void en75_ppe_scan_work(struct work_struct *work)
 ++{
 ++	struct en75_ppe *ppe = container_of(to_delayed_work(work),
 ++					    struct en75_ppe, scan_work);
-++	struct en75_flow_entry *entry, *found = NULL;
-++	struct rhashtable_iter iter;
+++	struct en75_flow_entry *found;
 ++	unsigned long flags;
-++	bool more = false;
+++	bool more;
 ++	int slot;
 ++
 ++	if (!ppe->tuple_table_ready)
 ++		return;
 ++
-++	/* The walk holds the RCU read lock, which also keeps @found alive
-++	 * through the scan below (entries are freed with kfree_rcu).
+++	/* Destroy takes an entry off scan_wait under foe_lock before it
+++	 * frees it with kfree_rcu, so the RCU read lock taken first keeps
+++	 * @found alive through the scan.
 ++	 */
-++	rhashtable_walk_enter(&ppe->tuple_table, &iter);
-++	rhashtable_walk_start(&iter);
-++	while ((entry = rhashtable_walk_next(&iter))) {
-++		if (IS_ERR(entry)) {
-++			if (PTR_ERR(entry) == -EAGAIN)
-++				continue;
-++			break;
-++		}
-++		if (!READ_ONCE(entry->needs_scan) ||
-++		    READ_ONCE(entry->state) != EN75_FLOW_PENDING)
-++			continue;
-++		if (found) {
-++			more = true;
-++			break;
-++		}
-++		found = entry;
-++	}
+++	rcu_read_lock();
+++	spin_lock_irqsave(&ppe->foe_lock, flags);
+++	found = list_first_entry_or_null(&ppe->scan_wait,
+++					 struct en75_flow_entry, scan_node);
+++	if (found)
+++		list_del_init(&found->scan_node);
+++	more = !list_empty(&ppe->scan_wait);
+++	spin_unlock_irqrestore(&ppe->foe_lock, flags);
+++
 ++	if (found) {
-++		WRITE_ONCE(found->needs_scan, false);
 ++		slot = en75_ppe_scan_learned(ppe, &found->foe);
 ++		ppe->diag[EN75_DIAG_SCAN_RUN]++;
 ++		if (slot >= 0)
 ++			ppe->diag[EN75_DIAG_SCAN_HIT]++;
 ++
 ++		spin_lock_irqsave(&ppe->foe_lock, flags);
-++		if (found->state == EN75_FLOW_PENDING)
+++		if (found->state == EN75_FLOW_PENDING) {
 ++			WRITE_ONCE(found->scan_slot,
 ++				   slot < 0 ? EN75_PPE_SLOT_NONE : slot);
+++			WRITE_ONCE(found->scans, found->scans + 1);
+++		}
 ++		spin_unlock_irqrestore(&ppe->foe_lock, flags);
 ++		WRITE_ONCE(ppe->scan_next, jiffies + EN75_PPE_SCAN_INTERVAL);
 ++	}
-++	rhashtable_walk_stop(&iter);
-++	rhashtable_walk_exit(&iter);
+++	rcu_read_unlock();
 ++
 ++	if (more)
 ++		queue_delayed_work(system_unbound_wq, &ppe->scan_work,
 ++				   EN75_PPE_SCAN_INTERVAL);
 ++}
-++
++ 
++-	/* If FORWARD_BUILD has not learned this flow yet, IPv4 can still use
++-	 * the recovered vendor hash as a fallback. In the common 0x0e/0x0f
++-	 * path above, however, the learned entry wins so collisions/way choice
 ++/* The slot to bind @entry at, -1 if there is none yet, or -EAGAIN when a
 ++ * table scan was requested and the caller should retry after its backoff.
-++ * O(1) here: the full scan only ever runs from the work item. @learned is
-++ * true when the CPU reason (0x0e/0x0f) says the engine holds an UNBIND entry
-++ * for the flow; on UN_HIT (0x0d) it has none, so no scan is requested.
+++ * O(1) here: the full scan only ever runs from the work item.
+++ *
+++ * The order is the old in-line one, so the engine-learned entry always
+++ * wins: probe, then the table scan, then the IPv4 hash. Every hint goes
+++ * through the scan step, UN_HIT (0x0d) included: under FORWARD_BUILD that
+++ * miss is what makes the engine learn the entry, so "no entry" is only
+++ * known once a scan has come back empty. Committing at the hash before
+++ * that could bind a slot the engine never searches, and the stats path
+++ * would then keep seeing our own BIND and never re-arm the flow.
 ++ */
 ++static int en75_ppe_find_engine_slot(struct en75_ppe *ppe,
 ++				     struct en75_flow_entry *entry,
-++				     u32 hw_slot, bool learned)
+++				     u32 hw_slot)
 ++{
 ++	const struct en75_foe_entry *want = &entry->foe;
 ++	u32 type = FIELD_GET(EN75_FOE_IB1_PACKET_TYPE, want->ib1);
@@ -336,22 +372,35 @@ index 0000000000..48cc7f4dfa
 ++	}
 ++	ppe->diag[EN75_DIAG_RXC_PROBE_MISS]++;
 ++
-++	/* What the last table scan for this flow found, used once. */
+++	/* What the last table scan for this flow found, used once. A slot
+++	 * that no longer matches counts as not scanned: scan again.
+++	 */
 ++	hint = READ_ONCE(entry->scan_slot);
 ++	if (hint != EN75_PPE_SLOT_UNKNOWN)
 ++		WRITE_ONCE(entry->scan_slot, EN75_PPE_SLOT_UNKNOWN);
 ++	if (hint < EN75_PPE_ENTRIES &&
 ++	    en75_ppe_slot_matches(ppe, hint, want, EN75_FOE_STATE_UNBIND))
 ++		return hint;
-++	if (learned && hint == EN75_PPE_SLOT_UNKNOWN) {
+++	if (hint != EN75_PPE_SLOT_NONE &&
+++	    READ_ONCE(entry->scans) < EN75_PPE_SCAN_MAX) {
 ++		en75_ppe_request_scan(ppe, entry);
 ++		return -EAGAIN;
 ++	}
-+ 
-+ 	/* If FORWARD_BUILD has not learned this flow yet, IPv4 can still use
-+ 	 * the recovered vendor hash as a fallback. In the common 0x0e/0x0f
-+@@ -1054,10 +1194,7 @@ static int en75_ppe_find_engine_slot(str
-+ 		return (i < EN75_PPE_ENTRIES) ? (int)i : -1;
+++
+++	/* A scan found no learned entry (or the flow used up its scans), so
+++	 * FORWARD_BUILD has not learned this flow: IPv4 can still use the
+++	 * recovered vendor hash as a fallback. Whenever the engine did learn
+++	 * the flow, the probe or the scan above wins, so collisions/way choice
++ 	 * stay exactly as the engine selected them.
++ 	 */
++ 	if (type == EN75_PPE_PKT_TYPE_IPV4_HNAPT ||
++ 	    type == EN75_PPE_PKT_TYPE_IPV4_ROUTE) {
++ 		i = en75_ppe_ipv4_hash_slot(want);
++-		return (i < EN75_PPE_ENTRIES) ? (int)i : -1;
+++		if (i >= EN75_PPE_ENTRIES)
+++			return -1;
+++		ppe->diag[EN75_DIAG_RXC_HASH4]++;
+++		return i;
 + 	}
 + 
 +-	/* IPv6 has no equivalent recovered hash; the descriptor-scaled
@@ -362,16 +411,7 @@ index 0000000000..48cc7f4dfa
 + 	return -1;
 + }
 + 
-+@@ -1118,7 +1255,7 @@ u32 en75_ppe_test_bind(struct en75_ppe *
-+ }
-+ 
-+ void en75_ppe_offload_rx_commit(struct en75_ppe *ppe, struct sk_buff *skb,
-+-				u32 hw_slot, bool from_gdm2)
-++				u32 hw_slot, bool from_gdm2, bool learned)
-+ {
-+ 	struct en75_flow_entry *entry;
-+ 	struct en75_flow_tuple key;
-+@@ -1131,6 +1268,10 @@ void en75_ppe_offload_rx_commit(struct e
++@@ -1131,6 +1293,10 @@ void en75_ppe_offload_rx_commit(struct e
 + 
 + 	ppe->diag[EN75_DIAG_RXC_CALL]++;
 + 
@@ -382,7 +422,7 @@ index 0000000000..48cc7f4dfa
 + 	/* Only frames from GDM1 carry the MTK special tag. */
 + 	en75_flow_tuple_from_skb(&key, skb, !from_gdm2 && ppe->ndev &&
 + 				 netdev_uses_dsa(ppe->ndev));
-+@@ -1147,22 +1288,28 @@ void en75_ppe_offload_rx_commit(struct e
++@@ -1147,22 +1313,28 @@ void en75_ppe_offload_rx_commit(struct e
 + 				      EN75_DIAG_RXC_NOLK4]++;
 + 	} else if (READ_ONCE(entry->state) != EN75_FLOW_PENDING) {
 + 		ppe->diag[EN75_DIAG_RXC_NOTPEND]++;
@@ -406,7 +446,7 @@ index 0000000000..48cc7f4dfa
 ++		 * a table scan only ever runs from the work item. The commit
 ++		 * below re-checks the state under the lock, so a racy read
 ++		 * only risks a retry. */
-++		slot = en75_ppe_find_engine_slot(ppe, entry, hw_slot, learned);
+++		slot = en75_ppe_find_engine_slot(ppe, entry, hw_slot);
 ++		if (slot == -EAGAIN) {
 ++			/* scan requested: retry after the current backoff */
 ++		} else if (slot < 0) {
@@ -419,16 +459,17 @@ index 0000000000..48cc7f4dfa
 + 		} else {
 + 			spin_lock_irqsave(&ppe->foe_lock, flags);
 + 			if (entry->state == EN75_FLOW_PENDING) {
-+@@ -1176,6 +1323,8 @@ void en75_ppe_offload_rx_commit(struct e
++@@ -1176,6 +1348,9 @@ void en75_ppe_offload_rx_commit(struct e
 + 				__en75_ppe_foe_commit(ppe, slot, &e);
 + 				entry->hash = slot;
 + 				entry->state = EN75_FLOW_COMMITTED;
+++				list_del_init(&entry->scan_node);
 ++				WRITE_ONCE(entry->scan_delay,
 ++					   EN75_PPE_SCAN_BACKOFF);
 + 				ppe->diag[key.is_v6 ? EN75_DIAG_RXC_BOUND6 :
 + 						      EN75_DIAG_RXC_BOUND4]++;
 + 			}
-+@@ -1357,6 +1506,11 @@ static const char * const en75_diag_name
++@@ -1357,6 +1532,12 @@ static const char * const en75_diag_name
 + 	[EN75_DIAG_REPL_REJ_PORTS] = "repl_rej_ports",
 + 	[EN75_DIAG_HW_AGED] = "hw_aged",
 + 	[EN75_DIAG_ACNT_ROTATE] = "acnt_rotate",
@@ -437,19 +478,21 @@ index 0000000000..48cc7f4dfa
 ++	[EN75_DIAG_RXC_SCAN_REQ] = "rxc_scan_req",
 ++	[EN75_DIAG_SCAN_RUN]	  = "scan_run",
 ++	[EN75_DIAG_SCAN_HIT]	  = "scan_hit",
+++	[EN75_DIAG_RXC_HASH4]	  = "rxc_hash4",
 + };
 + 
 + static int en75_diag_show(struct seq_file *m, void *v)
-+@@ -1391,6 +1545,8 @@ int en75_ppe_offload_init(struct en75_pp
++@@ -1391,6 +1572,9 @@ int en75_ppe_offload_init(struct en75_pp
 + 	int err;
 + 
 + 	INIT_LIST_HEAD(&ppe->indr_block_list);
+++	INIT_LIST_HEAD(&ppe->scan_wait);
 ++	INIT_DELAYED_WORK(&ppe->scan_work, en75_ppe_scan_work);
 ++	ppe->scan_next = jiffies;
 + 	ppe->acnt_groups = min(en75_ppe_acnt, EN75_PPE_ACNT_GROUPS - 1);
 + 
 + 	err = rhashtable_init(&ppe->flow_table, &en75_flow_ht_params);
-+@@ -1436,6 +1592,8 @@ void en75_ppe_offload_deinit(struct en75
++@@ -1436,6 +1620,8 @@ void en75_ppe_offload_deinit(struct en75
 + 	flow_indr_dev_unregister(en75_setup_indr_cb, ppe, en75_setup_indr_rel);
 + 	/* Wait out any RX-hint lookup that already passed the ready check. */
 + 	synchronize_rcu();
@@ -458,18 +501,14 @@ index 0000000000..48cc7f4dfa
 + 	/* Drop the tuple index first so no RX commit can find an entry while
 + 	 * the cookie table is being torn down and the entries freed.
 + 	 */
-+--- a/econet_qdma.c
-++++ b/econet_qdma.c
-+@@ -373,7 +373,8 @@ static void en75_qdma_rx_process_one(str
-+ 		 */
-+ 		en75_ppe_offload_rx_commit(ppe, skb, hash,
-+ 					   get_erx_sport(&desc.msg.erx) ==
-+-					   ETX_FPORT_GDM2);
-++					   ETX_FPORT_GDM2,
-++					   crsn != EN75_PPE_CRSN_UN_HIT);
-+ 		break;
-+ 	default:
-+ 		break;
++@@ -1445,6 +1631,7 @@ void en75_ppe_offload_deinit(struct en75
++ 	spin_lock_irqsave(&ppe->foe_lock, flags);
++ 	memset(ppe->acnt_owner, 0, sizeof(ppe->acnt_owner));
++ 	INIT_LIST_HEAD(&ppe->acnt_wait);
+++	INIT_LIST_HEAD(&ppe->scan_wait);
++ 	spin_unlock_irqrestore(&ppe->foe_lock, flags);
++ 
++ 	rhashtable_free_and_destroy(&ppe->flow_table, en75_flow_free_cb, NULL);
 -- 
 2.56.1
 
