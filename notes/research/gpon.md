@@ -583,3 +583,85 @@ Tried in this order, with the laser still held off by GPIO21:
 
 Stage 2 (TX) was therefore not started. Leftovers until the next reboot: the pad mux bit and the soft TX disable bit.
 Next: check the fibre/connector and that the OLT port is live, then repeat 12.8 steps 1-3.
+
+### 12.9 Repeat of 12.8 after the ISP fibre was connected (2026-12-04)
+
+The box had a cold power cut at 03:59 (uptime matched, `en75_ppe` still Y, so not a warm reset). Steps 1-3 of 12.8 were
+repeated with the laser held off (GPIO21 hog high throughout, upstream MAC/PHY counters 0, rxmon never halted), MAC off.
+
+| reading | 12.8 (12-01) | 12.9 (12-04) |
+|---|---|---|
+| UX3320 configuration left by stock | present (12.3) | **gone**: bank 0 all zero; banks 3-6 hold only the 23-26 bytes stock never writes |
+| A2 0x6E at load | 0x80 | **0x02**: bit 7 (TX_DISABLE pin sense) = 0 although GPIO21 is high, bit 1 = 1 |
+| RX power ADC 0x68/0x69 | 0 | 0 |
+| GPIO19 (RX_SD pad) | 0 | **1** (pads 17-20 read 0b0100 = only pin 19 high) |
+| PHY LOS (0x5E0 bit 0) with XPON_SETTING 0x14f | 1 | **0** |
+| PHYSTA1 state | 3 | 3 (sta1 0x000f1919) for 5 min, `rx_sync` 0, frames 0, LOF 0 |
+
+Reading:
+- The chip registers stock writes are **volatile**: one power cycle wiped them. This settles the 12.3 "NVM or not" question.
+  It also means the receive chain is now unconfigured: no APD LUT (bank 6), none of bank 3's device settings.
+- The RX_SD pad changed level together with A2 0x6E bit 1 (0 → 1), and both changes coincide with the chip losing its
+  configuration. The pad most likely follows the chip's LOS/SD output in its unconfigured default, not light. With the PHY
+  then reporting "signal present", it still never reaches CDR lock, and the RX power ADC stays at exactly 0.
+- **No evidence of a live downstream.** Because the APD is now probably unbiased, this run also cannot prove the fibre is
+  dark: the receiver may simply not be able to see light until the RX part of stock's chip init is replayed.
+- The bit-7 pin sense is not a usable laser-off check on a blank chip. `g2425g-gpon` now sets the soft TX disable
+  (stock value 0x42) first and accepts pin sense *or* soft disable; `cortex.gpon` reports `optics_soft` and
+  `optics_tx_enabled` next to `optics_pin`.
+
+#### 12.9.1 Receive-side volatile init replayed, then 12.8 repeated (same day)
+
+The 12-01 clearance covers volatile optics init writes, so the RX part of stock `ux3320_chip_init()` was replayed into
+the chip's volatile registers. Laser held off throughout: GPIO21 high, soft TX disable (0x6E bit 6) on, and bias and
+TX power read 0 after every single register write.
+
+What was written, and why only that (structure only, no values here):
+- `ux3320_emu.py` on synthetic `bosa` images (random parameters, valid CRC) splits stock's writes into stock constants
+  and per-unit calibration. **Bank 6 (93 bytes, 0x80..0xdc) is the APD table** that `ux3320_update_apd_lut()` copies
+  from `apdTableFlash_p`. It is a stock constant, but which of two tables applies depends on the loop-mode byte
+  (`bob_param[42]`); modes other than 1/2 write no bank 6. **Bank 3:** 33 registers depend on calibration (0x83, 0x95,
+  0x9d, 0xa8..0xb3, 0xb6/0xb7, 0xbc..0xc9, 0xce/0xcf). The stock ioctl handler writes exactly these in its TX bias,
+  modulation and APC calibration commands, so all 33 were treated as TX and skipped. Also skipped: the closed-loop
+  registers 0x87..0x91 and 0x98 (`ux3320_*_closeloop_init` writes 0x89/0x8c/0x8f/0x91), 0xb4/0xb5 and 0xb8..0xbb next to
+  them, 0xca..0xcd, the ADC mux 0xd1 (the stock RX/TX power ioctls set it to 0 before reading 0x68, and to 0x40 after),
+  the live ADC/status bytes 0xde..0xea and 0xf0..0xf4, and the chip ID. **47 constant bank-3 device settings remained.**
+- So no per-unit calibration value was needed or written. The box has no Python: the stock constants came from the
+  emulator on the PC; on the box a `ucode` one-off read the `bosa` header (valid), CRC (valid) and the loop mode
+  (mode 2), and the mode-2 APD table was used. Banks 0/4/5 and the lower page were not written (except 0x6E = 0x42).
+- Write path: `ux3320.ko` (still RX-only) gained `rx_init`. `ux3320_write()` tracks the selected bank and lets through
+  only bank 6 0x80..0xdc and a hardcoded list of non-TX bank-3 registers (`ux3320_rx_reg_ok()`); a batch is checked
+  in full before the first write, the old values are read first, and if the laser-off check (soft TX disable on, bias
+  0, TX power 0) fails after any byte, everything written is put back. Negative tests on the box: bank 4 0x80, bank 3
+  0xa8 and bank 3 0x89 were all refused with -EPERM.
+
+Results:
+
+| reading | before replay | after replay (bank 6: 93/93, bank 3: 47/47 read back equal) |
+|---|---|---|
+| A2 0x6E | 0x42 | **0xC0**: pin sense of GPIO21 (bit 7) back to 1, bit 1 back to 0, as in 12.8 |
+| bias / TX power | 0 / 0 | 0 / 0 (after every write and throughout) |
+| RX power ADC 0x68/0x69 | 0 | **0** (bank 3 0xD1 = 0, the mux value stock uses for its RX-power read) |
+| GPIO19 (RX_SD) | 1 | **0** (pads 17-20 = 0b0000) |
+| PHY, XPON_SETTING 0x14f (stock) | LOS 0, state 3 | **LOS 1**, state 3 |
+| PHY, 0x10f (`rx_sd_inv=0`, new module parameter) | - | LOS 0, PHYSTA1 state 3 (sta1 0x000f1919), `rx_sync` 0, frames 0, LOF 0 |
+
+Reading:
+- With its RX configuration back, the optics behave exactly as on 12-01: RX_SD inactive, RX power ADC 0, no CDR lock
+  with either polarity. The 12.9 "RX_SD = 1" was the blank chip's default, not light.
+- **Still no evidence of downstream light.** What has not been replayed is the per-unit calibration in bank 3 (which
+  stock's TX calibration commands own) and the closed-loop block. If the APD bias (stock `getVbrOn25C()` takes the
+  breakdown voltage from `bob_param[51..60, 83/84]`) only reaches the chip through those registers, the receiver could
+  still be blind. That cannot be told apart from a dark fibre without an external reference.
+- MAC not loaded (no sync), so no PLOAM, superframe or ONU-state readings. TX stage not started.
+
+Next:
+1. External check that the OLT port is lit: the ISP's view of the port, or an optical power meter on the drop
+   (expected around -8 to -27 dBm at 1490 nm for class B+).
+2. If it is lit: trace in the stock `.ko` where the APD high voltage is set (`getVbrOn25C` callers, bank 3 registers
+   among the 33 per-unit ones) and decide with the owner whether those RX-only calibration registers may be written
+   (per-unit values, generated on the box only, never in git).
+
+Leftovers until the next reboot / optics power cycle: chip-SCU 0x15C bit 21 (PON pad mux); the UX3320 volatile
+registers now hold the replayed RX init (bank 6, 47 bank-3 settings) and 0x6E = 0x42 (soft TX disable on). Those
+writes are volatile and go at the next power cycle. All modules unloaded, WAN_CONF back to 3, router `/tmp` cleaned.

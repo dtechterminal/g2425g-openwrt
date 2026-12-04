@@ -10,9 +10,12 @@
  * 128-byte bank.
  *
  * Changes for the RX-only bring-up (g2425g_rx_only.h):
- *  - the only I2C write this driver can issue is the bank selector 0x7f,
- *    enforced in ux3320_write(). The calibration image upload, the soft
- *    TX_DISABLE control bit and every other register write are gone;
+ *  - ux3320_write() is the only write path. It allows the bank selector
+ *    0x7f, the stock value 0x42 for 0x6e (soft TX disable on) and, through
+ *    "rx_init", the receive-side registers of ux3320_rx_reg_ok() (bank 6
+ *    APD table, non-TX bank 3 device settings). The laser calibration
+ *    image, bias/modulation LUTs (banks 4/5), clearing the soft TX disable
+ *    and every other register write are gone;
  *  - ->tx_enable(true) and ->tx_rearm() return -EPERM. ->tx_enable(false)
  *    succeeds without touching the chip: the laser is held off by the
  *    board's TX_DISABLE line (SoC GPIO21, a gpio-hog in the DT);
@@ -60,30 +63,71 @@ struct ux3320 {
 	/* Also protects the bank selector shared by all register accesses. */
 	struct mutex lock;
 	u8 bank_at_probe;
+	int cur_bank;			/* last bank written to 0x7f, -1 unknown */
+	unsigned int rx_init_writes;
 	char chip_id[UX3320_CHIP_ID_SIZE + 1];
 };
 
 /*
- * The single write path of this driver. RX-only: the bank selector is the
- * only register this driver may write (owner authorisation for the
- * bring-up: reads, plus the 0x7f writes that banked reads need).
+ * Receive-side volatile init (owner authorisation 2026-12-01, "volatile
+ * optics init writes"; notes/research/gpon.md 12.9). Stock
+ * ux3320_chip_init() writes these registers on every boot and a power cycle
+ * clears them. Allowed:
+ *  - bank 6, 0x80..0xdc: the 93-byte APD bias table that stock
+ *    ux3320_update_apd_lut() writes (constants from the stock module);
+ *  - bank 3: only device-setting registers that no stock TX helper touches.
+ *    Excluded: the per-unit calibration registers (0x83, 0x95, 0x9d,
+ *    0xa8..0xcf: bias/modulation/APC words written by the stock TX
+ *    calibration ioctls), the closed-loop registers 0x87..0x91 and 0x98
+ *    (loop mode 0x89, ux3320_*_closeloop_init), 0xb4..0xbb next to them,
+ *    the ADC mux 0xd1, the live ADC/status bytes 0xde..0xea, 0xf0..0xf4
+ *    and the chip ID 0xf5..0xfc.
+ * Banks 4/5 (laser bias and modulation LUTs), bank 0 and the lower page
+ * are never written apart from 0x6e = 0x42 (soft TX disable on).
+ */
+static bool ux3320_rx_reg_ok(int bank, u8 reg)
+{
+	if (bank == 6)
+		return reg >= 0x80 && reg <= 0xdc;
+	if (bank != 3)
+		return false;
+	switch (reg) {
+	case 0x80 ... 0x82:
+	case 0x84 ... 0x86:
+	case 0x92 ... 0x94:
+	case 0x96 ... 0x97:
+	case 0x99 ... 0x9c:
+	case 0x9e ... 0xa7:
+	case 0xd0:
+	case 0xd2 ... 0xdd:
+	case 0xdf:
+	case 0xeb ... 0xef:
+	case 0xfd ... 0xff:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * The single write path of this driver. RX-only: the bank selector, the
+ * stock soft-TX-disable value of 0x6e, and the receive-side registers of
+ * ux3320_rx_reg_ok() in the bank currently selected. Nothing else, ever:
+ * no laser calibration, no bias/modulation LUT, no NVM.
  */
 static int ux3320_write(struct ux3320 *priv, u8 reg, u8 val)
 {
 	u8 buf[] = { reg, val };
 	int ret;
 
-	/*
-	 * Bank select, plus one stock runtime value for the volatile
-	 * status/control byte: 0x42 = bit 1 (set by stock init) with the soft
-	 * TX disable (bit 6) kept on. Nothing else, ever: no calibration, no
-	 * LUT, no NVM.
-	 */
 	if (WARN_ON_ONCE(reg != UX3320_PAGE_SELECT &&
-			 !(reg == UX3320_STATUS && val == UX3320_RX_CTRL_STOCK)))
+			 !(reg == UX3320_STATUS && val == UX3320_RX_CTRL_STOCK) &&
+			 !(reg >= 0x80 && ux3320_rx_reg_ok(priv->cur_bank, reg))))
 		return -EPERM;
 
 	ret = i2c_master_send(priv->client, buf, sizeof(buf));
+	if (reg == UX3320_PAGE_SELECT)
+		priv->cur_bank = ret == sizeof(buf) ? val : -1;
 	return ret == sizeof(buf) ? 0 : ret < 0 ? ret : -EIO;
 }
 
@@ -271,7 +315,8 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 		"soft_tx_disable=%u\n"
 		"tx_disable_pin=%u\n"
 		"tx_enabled=%u\n"
-		"calibration_loaded=0\n",
+		"calibration_loaded=0\n"
+		"rx_init_writes=%u\n",
 		priv->chip_id,
 		(s16)get_unaligned_be16(ddm) * 1000 / 256,
 		get_unaligned_be16(ddm + 2) * 100,
@@ -284,7 +329,8 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 		!!(st & UX3320_TX_FAULT),
 		!!(st & UX3320_SOFT_TX_DISABLE),
 		!!(st & UX3320_TX_DISABLE),
-		!(st & (UX3320_TX_DISABLE | UX3320_SOFT_TX_DISABLE)));
+		!(st & (UX3320_TX_DISABLE | UX3320_SOFT_TX_DISABLE)),
+		priv->rx_init_writes);
 }
 static DEVICE_ATTR_RO(status);
 
@@ -312,8 +358,131 @@ static ssize_t rx_ctrl_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_WO(rx_ctrl);
 
+/* Laser-off check on the chip: soft TX disable on, bias and TX power 0. */
+static int ux3320_laser_off_check(struct ux3320 *priv)
+{
+	u8 ddm[16];
+	int ret = ux3320_read(priv, 0x60, ddm, sizeof(ddm));
+
+	if (ret)
+		return ret;
+	if (!(ddm[UX3320_STATUS - 0x60] & UX3320_SOFT_TX_DISABLE) ||
+	    get_unaligned_be16(ddm + 4) || get_unaligned_be16(ddm + 6))
+		return -EPERM;
+	return 0;
+}
+
+#define UX3320_RX_INIT_MAX	256
+
+/*
+ * echo "B RR VV" lines (hex: bank, register, value) > rx_init
+ *
+ * Receive-side volatile init, one batch per write. Every triple must pass
+ * ux3320_rx_reg_ok() before anything is written. The registers are read
+ * first; after every single write the laser-off check runs (soft TX disable
+ * on, bias 0, TX power 0), and if it fails or an I2C error occurs every
+ * register written so far is put back to the value read before. Values are
+ * never logged.
+ */
+static ssize_t rx_init_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct ux3320 *priv = i2c_get_clientdata(to_i2c_client(dev));
+	u8 (*t)[3], *old;
+	const char *p = buf;
+	int n = 0, i, done = 0, ret = 0, cur = -1;
+
+	t = kcalloc(UX3320_RX_INIT_MAX, sizeof(*t), GFP_KERNEL);
+	old = kzalloc(UX3320_RX_INIT_MAX, GFP_KERNEL);
+	if (!t || !old) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+	while (*p) {
+		unsigned int b, r, v;
+		int used;
+
+		if (sscanf(p, " %x %x %x%n", &b, &r, &v, &used) != 3)
+			break;
+		p += used;
+		if (n == UX3320_RX_INIT_MAX || b > 0xff || r > 0xff || v > 0xff ||
+		    !ux3320_rx_reg_ok(b, r)) {
+			dev_warn(dev, "rx_init: entry %d refused (bank %u reg %#x)\n", n, b, r);
+			ret = -EPERM;
+			goto out_free;
+		}
+		t[n][0] = b; t[n][1] = r; t[n][2] = v;
+		n++;
+		while (*p == ' ' || *p == '\n' || *p == '\t')
+			p++;
+	}
+	if (*p || !n) {
+		ret = -EINVAL;
+		goto out_free;
+	}
+
+	mutex_lock(&priv->lock);
+	ret = ux3320_laser_off_check(priv);
+	if (ret) {
+		dev_warn(dev, "rx_init: laser-off check failed before writing (%d)\n", ret);
+		goto out_unlock;
+	}
+	/* Snapshot. */
+	for (i = 0; !ret && i < n; i++) {
+		if (t[i][0] != cur) {
+			ret = ux3320_write(priv, UX3320_PAGE_SELECT, t[i][0]);
+			cur = t[i][0];
+		}
+		if (!ret)
+			ret = ux3320_read(priv, t[i][1], &old[i], 1);
+	}
+	/* Write, checking the laser after every byte. */
+	for (i = 0; !ret && i < n; i++) {
+		if (t[i][0] != cur) {
+			ret = ux3320_write(priv, UX3320_PAGE_SELECT, t[i][0]);
+			cur = t[i][0];
+			if (ret)
+				break;
+		}
+		ret = ux3320_write(priv, t[i][1], t[i][2]);
+		if (!ret)
+			done = i + 1;
+		/* DDM and 0x6e are in the lower page: no bank change needed. */
+		if (!ret)
+			ret = ux3320_laser_off_check(priv);
+	}
+	if (ret && done) {
+		int r2 = 0;
+
+		dev_crit(dev, "rx_init: stopped at entry %d (%d); restoring %d register(s)\n",
+			 i, ret, done);
+		for (i = done - 1; i >= 0; i--) {
+			r2 = ux3320_write(priv, UX3320_PAGE_SELECT, t[i][0]);
+			if (!r2)
+				r2 = ux3320_write(priv, t[i][1], old[i]);
+			if (r2)
+				dev_crit(dev, "rx_init: restore of entry %d failed (%d)\n", i, r2);
+		}
+		done = 0;
+	}
+	ux3320_write(priv, UX3320_PAGE_SELECT, priv->bank_at_probe);
+	if (!ret) {
+		priv->rx_init_writes += done;
+		dev_info(dev, "rx_init: %d receive-side register(s) written, laser-off check passed after each\n",
+			 done);
+	}
+out_unlock:
+	mutex_unlock(&priv->lock);
+out_free:
+	kfree(t);
+	kfree(old);
+	return ret ?: count;
+}
+static DEVICE_ATTR_WO(rx_init);
+
 static struct attribute *ux3320_attrs[] = {
 	&dev_attr_rx_ctrl.attr,
+	&dev_attr_rx_init.attr,
 	&dev_attr_status.attr,
 	NULL,
 };
@@ -374,12 +543,14 @@ static int ux3320_probe(struct i2c_client *client)
 		return -ENOMEM;
 	priv->client = client;
 	mutex_init(&priv->lock);
+	priv->cur_bank = -1;
 	i2c_set_clientdata(client, priv);
 
 	/* Remember the bank the chip is in, and put it back after each read. */
 	ret = ux3320_read(priv, UX3320_PAGE_SELECT, &priv->bank_at_probe, 1);
 	if (ret)
 		return dev_err_probe(dev, ret, "no answer at 0x%02x\n", client->addr);
+	priv->cur_bank = priv->bank_at_probe;
 
 	mutex_lock(&priv->lock);
 	ret = ux3320_write(priv, UX3320_PAGE_SELECT, UX3320_ID_BANK);
@@ -419,7 +590,7 @@ static int ux3320_probe(struct i2c_client *client)
 		return ret;
 
 	dev_info(dev, "%s, bank select %u at probe, " G2425G_GPON_BUILD
-		 " build: no calibration, no register writes except 0x7f\n",
+		 " build: no laser calibration; writes: 0x7f, 0x6e=0x42, rx_init (RX registers only)\n",
 		 priv->chip_id, priv->bank_at_probe);
 	return 0;
 }

@@ -5,7 +5,10 @@
 //     build:        "rx-only",
 //     laser:        "off (RX-only build)",
 //     tx_disable:   { gpio21: "asserted" | "not-asserted" | "unknown",
-//                     optics_pin: true | false | null },   // UX3320 A2 0x6e bit 7
+//                     optics_pin: true | false | null,     // UX3320 A2 0x6e bit 7 (pin sense;
+//                                                          //  reads 0 while the chip is unconfigured)
+//                     optics_soft: true | false | null,    // A2 0x6e bit 6, soft TX disable
+//                     optics_tx_enabled: true | false | null }, // neither bit set
 //     loaded:       { i2c, optics, phy, mac },              // booleans
 //     drivers:      { ux3320: "0.1-rx" | null, "gpon-rxmon": "0.1-rx" | null },
 //     rx_power_dbm: number | null,  rx_power_uw: number | null,
@@ -94,7 +97,12 @@ const methods = {
 			const out = {
 				build: 'rx-only',
 				laser: 'off (RX-only build)',
-				tx_disable: { gpio21: gpio21(), optics_pin: ux ? bool(ux.tx_disable_pin) : null },
+				tx_disable: {
+					gpio21: gpio21(),
+					optics_pin: ux ? bool(ux.tx_disable_pin) : null,
+					optics_soft: ux ? bool(ux.soft_tx_disable) : null,
+					optics_tx_enabled: ux ? bool(ux.tx_enabled) : null
+				},
 				loaded: {
 					i2c: loaded(mods, 'i2c_en7528_sif'),
 					optics: loaded(mods, 'ux3320'),

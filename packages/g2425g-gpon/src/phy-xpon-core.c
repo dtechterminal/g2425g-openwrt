@@ -47,6 +47,10 @@ static bool pon_pinmux;
 module_param(pon_pinmux, bool, 0444);
 MODULE_PARM_DESC(pon_pinmux, "select the 'pon' pinctrl state (pads 17-20: TX_FAULT, TX_SD, RX_SD, BURST_EN) at probe; includes GPIO18, needs the owner's OK on the G-2425G");
 
+static int rx_sd_inv = -1;
+module_param(rx_sd_inv, int, 0444);
+MODULE_PARM_DESC(rx_sd_inv, "RX_SD polarity override for XPON_SETTING bit 6: -1 = device tree (default), 0 = not inverted, 1 = inverted");
+
 /*
  * EN7528: the PHY decodes only part of 0x1faf0000..0x1faf05ff, and an access
  * to a hole hangs the bus (a devmem read of offset 0x000 locked up the
@@ -972,6 +976,13 @@ int airoha_xpon_phy_probe(struct platform_device *pdev)
 	priv->soc = soc;
 	priv->submode = soc->default_submode;
 	priv->trans_invert = airoha_xpon_phy_trans_invert(dev);
+	if (rx_sd_inv == 0 || rx_sd_inv == 1) {
+		priv->trans_invert &= ~XPON_SETTING_RX_SD_INV;
+		if (rx_sd_inv)
+			priv->trans_invert |= XPON_SETTING_RX_SD_INV;
+		dev_info(dev, "RX_SD polarity forced by module parameter: %s\n",
+			 rx_sd_inv ? "inverted" : "not inverted");
+	}
 	spin_lock_init(&priv->counter_lock);
 	INIT_DELAYED_WORK(&priv->ready_work, airoha_xpon_phy_ready_work);
 

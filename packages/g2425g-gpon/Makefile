@@ -57,8 +57,11 @@ endef
 
 define KernelPackage/g2425g-optics/description
  Optical frontend class and a read-only UX3320 driver (B1 or S0): chip ID, DDM
- (temperature, supply, RX power), LOS and TX-disable state. It writes no
- register except the bank selector and cannot enable the laser. Not
+ (temperature, supply, RX power), LOS and TX-disable state. Its only writes
+ are the bank selector, the stock soft-TX-disable value 0x42 for 0x6e, and
+ (rx_init) the receive-side volatile registers: the bank 6 APD table and
+ non-TX bank 3 device settings. No laser calibration, no bias/modulation
+ LUT, no NVM; it cannot enable the laser. Not
  autoloaded.
 endef
 
