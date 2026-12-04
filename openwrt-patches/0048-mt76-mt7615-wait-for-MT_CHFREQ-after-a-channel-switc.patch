@@ -1,0 +1,66 @@
+From eeca007674747d1cdbb9e15ffe30d07163cc815d Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Fri, 4 Dec 2026 23:57:11 +0530
+Subject: [PATCH] mt76: mt7615: wait for MT_CHFREQ after a channel switch
+
+The firmware acknowledges CHANNEL_SWITCH before it updates MT_CHFREQ,
+so mt7615_set_channel() could store the previous channel. Without
+offload firmware the RX path drops every frame whose channel differs
+from phy->chfreq, so after a channel change the MT7663 kept beaconing
+but heard nothing: on the G-2425G only the 5 GHz channel the radio
+started on worked. Add an mt76 patch that polls the register for the
+new channel (up to 200 ms) before storing it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...for-MT_CHFREQ-after-a-channel-switch.patch | 38 +++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/108-wifi-mt76-mt7615-wait-for-MT_CHFREQ-after-a-channel-switch.patch
+
+diff --git a/package/kernel/mt76/patches/108-wifi-mt76-mt7615-wait-for-MT_CHFREQ-after-a-channel-switch.patch b/package/kernel/mt76/patches/108-wifi-mt76-mt7615-wait-for-MT_CHFREQ-after-a-channel-switch.patch
+new file mode 100644
+index 0000000000..460ee19d61
+--- /dev/null
++++ b/package/kernel/mt76/patches/108-wifi-mt76-mt7615-wait-for-MT_CHFREQ-after-a-channel-switch.patch
+@@ -0,0 +1,38 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] wifi: mt76: mt7615: wait for MT_CHFREQ after a channel switch
++
++mt7615_set_channel() reads MT_CHFREQ right after the CHANNEL_SWITCH MCU
++command. The firmware acknowledges that command before it updates the
++register, so the read can return the previous channel. Without offload
++firmware mt7615_mac_fill_rx() drops every frame whose RXD channel differs
++from phy->chfreq, so the radio then discards everything it receives on
++the new channel: an AP keeps beaconing but never sees an authentication
++frame. On an MT7663 (Nokia G-2425G, mt7663_n9_rebb firmware) only the
++channel the radio started on worked; with debug prints the read was seen
++returning the old channel ("ch 36 -> chfreq 44") followed by dropped
++frames tagged with the new one.
++
++Poll the register for the new primary channel (up to 200 ms) before
++storing it, and warn if it never arrives.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++--- a/mt7615/main.c
+++++ b/mt7615/main.c
++@@ -318,6 +318,16 @@
++ 
++ 	mt7615_mac_reset_counters(phy);
++ 	phy->noise = 0;
+++	/* The firmware answers CHANNEL_SWITCH before it updates MT_CHFREQ, so
+++	 * an immediate read can still return the old channel. Without offload
+++	 * firmware mt7615_mac_fill_rx() drops every frame whose channel differs
+++	 * from phy->chfreq, which leaves an AP deaf on its new channel while its
+++	 * beacons still go out. Wait for the register to show the new channel.
+++	 */
+++	if (!mt76_poll_msec(dev, MT_CHFREQ(ext_phy), 0xff,
+++			    mphy->chandef.chan->hw_value, 200))
+++		dev_warn(dev->mt76.dev, "channel %d: switch not confirmed\n",
+++			 mphy->chandef.chan->hw_value);
++ 	phy->chfreq = mt76_rr(dev, MT_CHFREQ(ext_phy));
++ 
++ out:
+-- 
+2.56.1
+
