@@ -4,6 +4,12 @@
 #                         The build job only reads the repo; the publish job
 #                         (contents: write) gets the checked bundle and
 #                         uploads it.
+#   push to main       -> build and test only (artifact). This keeps the
+#                         caches in main's scope: GitHub lets a run restore
+#                         caches from its own ref or the default branch, so
+#                         caches saved by one tag's run are invisible to the
+#                         next tag, which then rebuilt the toolchain (~30 min).
+#                         Docs-only pushes (README, notes/) are skipped.
 #   workflow_dispatch  -> build and test; the bundle is a workflow artifact
 #   workflow_dispatch with promote=TAG -> no build: mark that existing
 #                         release as the latest (and not a pre-release)
@@ -13,6 +19,9 @@ name: release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    # not evaluated for tag pushes, which always build
+    paths-ignore: ['README.md', 'notes/**']
   workflow_dispatch:
     inputs:
       promote:
@@ -25,7 +34,8 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  # a newer push to main supersedes a running main build; release tags never cancel
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   OPENWRT_DIR: ${{ github.workspace }}/openwrt
