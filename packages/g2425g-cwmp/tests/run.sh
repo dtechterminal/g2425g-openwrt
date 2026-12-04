@@ -24,5 +24,9 @@ mkdir -p "$mods/g2425g"
 ln -s "$root/packages/g2425g-voice/files/voice.uc" "$mods/g2425g/voice.uc"
 ln -s "$here/../files/cwmp.uc" "$mods/g2425g/cwmp.uc"
 LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" "$here/test-cwmp.uc"
+# the data-model script end to end (provision mode), stub uci/ubus
+cp "$here/stubs/uci.uc" "$here/stubs/ubus.uc" "$mods/"
+G2425G_DM_LIBARGS="-L $U/lib/ucode -L $mods" LD_LIBRARY_PATH="$U/lib" \
+	"$U/bin/ucode" -L "$U/lib/ucode" "$here/test-dm.uc" "$U/bin/ucode" "$U/lib" "$here/../files/cwmp-dm.uc" "$mods/root"
 # init script: firewall include and status.json across start/reload/stop
 sh "$here/test-init.sh"

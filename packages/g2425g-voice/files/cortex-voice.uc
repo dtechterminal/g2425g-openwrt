@@ -4,7 +4,8 @@
 // backend for the Cortex UI. Exact API: notes/research/voice-tr069.md §6.
 //
 //   status                     read-only state, never a secret
-//   set_mode   { mode, allow_firmware_download?, commit? }
+//   set_mode   { mode, allow_firmware_download?, voice_only_mgmt?, apply_all?, commit? }
+//              mode: off | voice-only | provision | full
 //   set_acs    { url?, username?, password?, ... , mode?, commit? }
 //              mode: the mode set_mode stages in the same save; it only
 //              picks the PeriodicInformInterval bounds, set_mode sets it
@@ -45,7 +46,7 @@ const DXS_FW_DIR = '/lib/firmware/airoha-voice';
 const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
 const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]+/), (n) => n != '');
 const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
-const MODES = [ 'off', 'voice-only', 'full' ];
+const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
 /* the CWMP firewall includes; $STATE/status.json names them, these are
  * the fallback for a g2425g-cwmp without status.json */
 const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
@@ -256,6 +257,7 @@ function status() {
 		out.cwmp.allow_firmware_download = m.allow_firmware_download == '1';
 		out.cwmp.allow_config_transfer = m.allow_config_transfer == '1';
 		out.cwmp.voice_only_mgmt = m.voice_only_mgmt == '1';
+		out.cwmp.apply_all = m.apply_all == '1';
 		out.cwmp.datamodel = m.datamodel ?? 'igd';
 		out.cwmp.interface = m.interface ?? 'wan';
 		out.cwmp.acs = {
@@ -289,8 +291,24 @@ function status() {
 	out.cwmp.last_provisioning = read_json(`${STATE}/provisioning.json`);
 	out.cwmp.rejected = +(trim(readfile(`${STATE}/rejected`) ?? '0')) || 0;
 	out.cwmp.last_rejected = read_json(`${STATE}/rejected.json`);
+	out.cwmp.pushed = pushed_record();
 
 	return out;
+}
+
+/* provision mode's record of what the ISP pushed (g2425g-cwmp writes
+ * it): the persistent summary (counts and names, no values) and the
+ * newest 100 entries of the tmpfs log (values of non-secret parameters
+ * only) */
+function pushed_record() {
+	let log = [];
+
+	for (let l in split(trim(readfile(`${STATE}/pushed.log`) ?? ''), '\n')) {
+		if (l == '') continue;
+		try { push(log, json(l)); } catch (e) {}
+	}
+
+	return { summary: read_json('/etc/g2425g-cwmp/pushed-summary.json'), log: slice(log, -100) };
 }
 
 /* ---------------- writes ---------------- */
@@ -376,9 +394,12 @@ function set_mode(req) {
 	if (!c.load(CCONF))
 		return err('package g2425g-cwmp is not installed');
 	if (!(a.mode in MODES))
-		return err('mode must be off, voice-only or full', { mode: 'invalid' });
+		return err('mode must be off, voice-only, provision or full', { mode: 'invalid' });
 
 	let values = { mode: a.mode };
+
+	if (a.apply_all != null)
+		values.apply_all = a.apply_all ? '1' : '0';
 
 	if (a.allow_firmware_download != null)
 		values.allow_firmware_download = a.allow_firmware_download ? '1' : '0';
@@ -695,7 +716,7 @@ const methods = {
 	status: { call: () => status() },
 
 	set_mode: {
-		args: { mode: 'mode', allow_firmware_download: false, voice_only_mgmt: false, commit: false },
+		args: { mode: 'mode', allow_firmware_download: false, voice_only_mgmt: false, apply_all: false, commit: false },
 		call: set_mode
 	},
 

@@ -10,7 +10,16 @@
 // Asterisk, applies changes, and keeps the status files the web UI reads:
 //   /var/run/g2425g-cwmp/provisioning.json  last accepted change
 //   /var/run/g2425g-cwmp/rejected(.json)    refused RPC counter and last
-// Values are never logged; parameter names and RPC names are.
+// Provision mode (main.mode=provision) also keeps the record of what the
+// ISP pushed and what became of it:
+//   /var/run/g2425g-cwmp/pushed.log         one JSON line per pushed item
+//                                           (tmpfs; values only of
+//                                           non-secret parameters)
+//   /var/run/g2425g-cwmp/shadow.json        recorded values, read back to
+//                                           the ACS (secrets empty)
+//   /etc/g2425g-cwmp/pushed-summary.json    small persistent summary:
+//                                           counts and names, no values
+// Values never go to syslog; parameter names and RPC names do.
 'use strict';
 
 import * as fs from 'fs';
@@ -21,11 +30,19 @@ import * as cwmp from 'g2425g.cwmp';
 
 const VCONF = 'g2425g-voice';
 const CCONF = 'g2425g-cwmp';
-const STATE = '/var/run/g2425g-cwmp';
+/* host tests (tests/test-dm.sh) run this file under a scratch root:
+ * every path below moves into it and commands are logged, not run */
+const ROOT = getenv('G2425G_CWMP_TEST_ROOT') ?? '';
+const STATE = `${ROOT}/var/run/g2425g-cwmp`;
 const DELTA = `${STATE}/uci-delta`;
-const DLDIR = '/tmp/g2425g-cwmp-dl';
-const ATTR_FILE = '/etc/g2425g-cwmp/attributes.json';
+const DLDIR = `${ROOT}/tmp/g2425g-cwmp-dl`;
+const ETCDIR = `${ROOT}/etc/g2425g-cwmp`;
+const ATTR_FILE = `${ETCDIR}/attributes.json`;
 const VALUES_FILE = `${STATE}/notify-values.json`;
+const PUSHED_LOG = `${STATE}/pushed.log`;
+const SHADOW_FILE = `${STATE}/shadow.json`;
+const SUMMARY_FILE = `${ETCDIR}/pushed-summary.json`;
+const UNDO_FILE = `${STATE}/isp-undo.json`;
 const PROMPT = 'easycwmp>';
 
 fs.mkdir(STATE, 0700);
@@ -46,7 +63,26 @@ function prompt() {
 }
 
 function logmsg(msg) {
+	if (ROOT != '') {
+		let f = fs.open(`${ROOT}/syslog.log`, 'a');
+
+		f?.write(`${msg}\n`);
+		f?.close();
+		return;
+	}
 	system([ 'logger', '-t', 'g2425g-cwmp', msg ]);
+}
+
+/* a service command (reloads, restarts): logged instead of run in tests */
+function service(cmd) {
+	if (ROOT != '') {
+		let f = fs.open(`${ROOT}/commands.log`, 'a');
+
+		f?.write(`${cmd}\n`);
+		f?.close();
+		return 0;
+	}
+	return system(cmd);
 }
 
 function now() {
@@ -73,7 +109,18 @@ function sect(conf, name) {
 	return o;
 }
 
-let dirty = { voice: false, cwmp: false, mgmt: false };
+let dirty = { voice: false, cwmp: false, mgmt: false, isp: false, wifi: false, ntp: false };
+
+let loaded = {};
+
+function need(conf) {
+	if (!loaded[conf]) {
+		uci.load(conf);
+		loaded[conf] = true;
+	}
+}
+
+const ISP_TYPE = { conn: 'isp_conn', cdev: 'isp_cdev', iptv: 'isp_iptv' };
 
 const store = {
 	accounts: function() {
@@ -115,6 +162,72 @@ const store = {
 		dirty.cwmp = true;
 		if (sec in [ 'acs', 'connreq' ] && opt != 'parameter_key' && opt != 'provisioning_code')
 			dirty.mgmt = true;
+	},
+
+	/* provision mode: the ISP's WAN/IPTV settings (isp_conn, isp_cdev,
+	 * isp_iptv sections of g2425g-cwmp), turned into network config at
+	 * the end of the session */
+	isp_all: function(stype) {
+		let o = {};
+
+		uci.foreach(CCONF, stype, (s) => { o[s['.name']] = sect(CCONF, s['.name']); });
+		return o;
+	},
+	isp_set: function(p, v) {
+		if (uci.get(CCONF, p.key) == null)
+			uci.set(CCONF, p.key, ISP_TYPE[p.scope]);
+		if (p.kind) uci.set(CCONF, p.key, 'kind', p.kind);
+		if (p.cdev) uci.set(CCONF, p.key, 'cdev', p.cdev);
+		if (p.path) uci.set(CCONF, p.key, 'path', p.path);
+		if (v == '') uci.delete(CCONF, p.key, p.field);
+		else uci.set(CCONF, p.key, p.field, v);
+		dirty.cwmp = true;
+		dirty.isp = true;
+	},
+	isp_del: function(key) {
+		if (uci.get(CCONF, key) == null) return;
+		uci.delete(CCONF, key);
+		dirty.cwmp = true;
+		dirty.isp = true;
+	},
+
+	/* "Apply all ISP-pushed settings": Wi-Fi and NTP */
+	wifi_ifaces: function() {
+		let o = [];
+
+		need('wireless');
+		uci.foreach('wireless', 'wifi-iface', (s) => { push(o, s['.name']); });
+		return o;
+	},
+	wifi_get: function(sec, opt) {
+		need('wireless');
+		return uci.get('wireless', sec, opt);
+	},
+	set_wifi: function(sec, opt, v) {
+		need('wireless');
+		if (v == null || v == '') uci.delete('wireless', sec, opt);
+		else uci.set('wireless', sec, opt, v);
+		dirty.wifi = true;
+	},
+	ntp_servers: function() {
+		need('system');
+
+		let l = uci.get('system', 'ntp', 'server');
+
+		return type(l) == 'array' ? l : (l ? [ l ] : []);
+	},
+	set_ntp_server: function(i, v) {
+		need('system');
+
+		let l = this.ntp_servers();
+
+		while (length(l) <= i) push(l, '');
+		l[i] = v;
+		l = filter(l, (x) => x != '');
+		if (uci.get('system', 'ntp') == null) uci.set('system', 'ntp', 'timeserver');
+		if (length(l)) uci.set('system', 'ntp', 'server', l);
+		else uci.delete('system', 'ntp', 'server');
+		dirty.ntp = true;
 	}
 };
 
@@ -273,8 +386,52 @@ function context() {
 		datamodel: m.datamodel == 'device' ? 'device' : 'igd',
 		allow_firmware_download: m.allow_firmware_download == '1',
 		allow_config_transfer: m.allow_config_transfer == '1',
-		voice_only_mgmt: m.voice_only_mgmt == '1'
+		voice_only_mgmt: m.voice_only_mgmt == '1',
+		apply_all: m.apply_all == '1',
+		capture_firmware: m.capture_firmware == '1',
+		capture_dir: (m.capture_dir ?? '') != '' ? m.capture_dir : '/tmp/g2425g-cwmp-captured'
 	};
+}
+
+/* firmware-capture mode (main.capture_firmware=1): download the image the
+ * ACS offers into capture_dir and write a manifest beside it, then leave it
+ * there without ever flashing it. This deliberately records the transfer URL
+ * and credentials, which are otherwise never logged -- its whole purpose is
+ * to recover an ISP's own firmware for a device its owner controls. The image
+ * is ~28 MB; capture_dir defaults to /tmp (RAM), so copy it off the box before
+ * a reboot. Off by default. */
+function capture_firmware_image(c2, cmd) {
+	let dir = c2.capture_dir;
+
+	system(`mkdir -p ${dir} && chmod 700 ${dir}`);
+
+	let base = `${dir}/fw-${now()}`;
+	let bin = `${base}.bin`;
+	let rc = run([ ...slice(curl_args(cmd.url, cmd.user_name, cmd.password), 0, -1), '-o', bin, cmd.url ]);
+
+	let sha = '';
+	if (rc == 0) {
+		let p = fs.popen(`sha256sum ${bin} 2>/dev/null`);
+		sha = trim(split(p?.read('all') ?? '', ' ')?.[0] ?? '');
+		p?.close();
+	}
+
+	write_json(`${base}.json`, {
+		time: now(),
+		fetched: rc == 0,
+		file: rc == 0 ? bin : null,
+		url: cmd.url,
+		file_type: cmd.file_type,
+		target_file_name: cmd.target_file_name,
+		user_name: cmd.user_name,
+		password: cmd.password,
+		file_size: cmd.file_size,
+		sha256: sha
+	});
+
+	logmsg(rc == 0
+		? `firmware-capture: saved ${bin} (sha256 ${sha}) from ${cmd.url}`
+		: `firmware-capture: download failed from ${cmd.url}`);
 }
 
 /* the guard's Download/Upload policy, checked again at transfer time
@@ -291,10 +448,120 @@ function asterisk_running() {
 	return fs.access('/var/run/asterisk/asterisk.ctl') ? true : false;
 }
 
+/* ------------------------------------------- provision: the record */
+
+let shadow_cache = null;
+
+function shadow_load() {
+	if (shadow_cache == null) {
+		try { shadow_cache = json(fs.readfile(SHADOW_FILE) ?? '{}'); } catch (e) { shadow_cache = {}; }
+		if (type(shadow_cache) != 'object') shadow_cache = {};
+		shadow_cache.values ??= {};
+		shadow_cache.tables ??= {};
+	}
+
+	return shadow_cache;
+}
+
+function shadow_save() {
+	if (shadow_cache != null)
+		write_json(SHADOW_FILE, shadow_cache);
+}
+
+function shadow_purge(path) {
+	let sh = shadow_load();
+
+	for (let n in keys(sh.values))
+		if (substr(n, 0, length(path)) == path)
+			delete sh.values[n];
+}
+
+/* a pushed value as it may appear in the tmpfs log: never a secret,
+ * at most 64 characters */
+function shown(r, value) {
+	if (r.secret || value == null) return null;
+
+	let v = '' + value;
+
+	return length(v) > 64 ? substr(v, 0, 61) + '...' : v;
+}
+
+/* entries: [ { rpc, name, cat, action, reason, value, note } ] */
+function record_pushed(rpc, entries) {
+	if (!length(entries)) return;
+
+	let t = now();
+	let lines = '';
+
+	for (let e in entries) {
+		let o = { t, rpc };
+
+		for (let k in [ 'name', 'cat', 'action', 'reason', 'note', 'file_type', 'size', 'host' ])
+			if (e[k] != null) o[k] = e[k];
+		if (e.value != null) o.value = e.value;
+		lines += sprintf('%J\n', o);
+	}
+
+	let f = fs.open(PUSHED_LOG, 'a', 0600);
+
+	f?.write(lines);
+	f?.close();
+
+	/* keep the last 500 lines */
+	let all = split(trim(fs.readfile(PUSHED_LOG) ?? ''), '\n');
+
+	if (length(all) > 600) {
+		fs.writefile(`${PUSHED_LOG}.tmp`, join('\n', slice(all, -500)) + '\n');
+		fs.rename(`${PUSHED_LOG}.tmp`, PUSHED_LOG);
+	}
+
+	/* the persistent summary: counts per category and action, the last
+	 * 30 names and the last 5 firmware pushes, no values */
+	let sm = {};
+
+	try { sm = json(fs.readfile(SUMMARY_FILE) ?? '{}'); } catch (e) {}
+	if (type(sm) != 'object') sm = {};
+
+	sm.updated = t;
+	sm.counts ??= {};
+	sm.last ??= [];
+	sm.firmware ??= [];
+	sm.sessions = +(sm.sessions ?? 0) + 1;
+
+	for (let e in entries) {
+		let cat = e.cat ?? 'other';
+
+		sm.counts[cat] ??= {};
+		sm.counts[cat][e.action] = +(sm.counts[cat][e.action] ?? 0) + 1;
+
+		let x = { t, rpc, cat, action: e.action };
+
+		if (e.name != null) x.name = e.name;
+		if (e.note != null) x.note = e.note;
+		push(sm.last, x);
+
+		if (e.file_type != null && rpc == 'Download')
+			push(sm.firmware, { t, file_type: e.file_type, size: e.size, host: e.host, action: e.action });
+	}
+
+	sm.last = slice(sm.last, -30);
+	sm.firmware = slice(sm.firmware, -5);
+
+	fs.mkdir(ETCDIR, 0700);
+	write_json(SUMMARY_FILE, sm);
+	fs.chmod(SUMMARY_FILE, 0600);
+}
+
+function url_host(u) {
+	return match(u ?? '', /^[a-z]+:\/\/([^\/:@?#]+@)?([^\/:?#]+)/)?.[2] ?? '';
+}
+
 let ctx = context();
 let sys = {
 	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running,
-	mode: ctx.mode, datamodel: ctx.datamodel, voice_only_mgmt: ctx.voice_only_mgmt
+	mode: ctx.mode, datamodel: ctx.datamodel, voice_only_mgmt: ctx.voice_only_mgmt,
+	apply_all: ctx.apply_all,
+	shadow: () => shadow_load().values
 };
 
 function M() {
@@ -305,6 +572,8 @@ function M() {
 
 let set_names = [];
 let set_faults = [];
+/* provision mode: the verdict on each parameter of this RPC */
+let prov = [];
 let notif_set = [];
 let obj_events = [];
 
@@ -338,10 +607,15 @@ function revert_all() {
 	uci.revert(CCONF);
 	uci.load(VCONF);
 	uci.load(CCONF);
-	dirty = { voice: false, cwmp: false, mgmt: false };
+	for (let conf in [ 'wireless', 'system' ])
+		if (loaded[conf]) {
+			uci.revert(conf);
+			uci.load(conf);
+		}
+	dirty = { voice: false, cwmp: false, mgmt: false, isp: false, wifi: false, ntp: false };
 }
 
-let pending_services = { voice: false, cwmp_render: false };
+let pending_services = { voice: false, cwmp_render: false, isp: false, wifi: false, ntp: false };
 
 function commit_all(param_key) {
 	if (param_key != null)
@@ -351,22 +625,35 @@ function commit_all(param_key) {
 
 	if (dirty.voice) {
 		uci.commit(VCONF);
-		fs.chmod(`/etc/config/${VCONF}`, 0600);
+		fs.chmod(`${ROOT}/etc/config/${VCONF}`, 0600);
 		pending_services.voice = true;
 	}
 
 	if (dirty.cwmp) {
 		uci.commit(CCONF);
-		fs.chmod(`/etc/config/${CCONF}`, 0600);
+		fs.chmod(`${ROOT}/etc/config/${CCONF}`, 0600);
+	}
+
+	if (dirty.isp)
+		pending_services.isp = true;
+
+	if (dirty.wifi) {
+		uci.commit('wireless');
+		pending_services.wifi = true;
+	}
+
+	if (dirty.ntp) {
+		uci.commit('system');
+		pending_services.ntp = true;
 	}
 
 	if (mgmt) {
 		/* re-render the client config now; the client reloads it at
 		 * the end of the session (config_load) */
-		system('/etc/init.d/g2425g-cwmp render >/dev/null 2>&1');
+		service('/etc/init.d/g2425g-cwmp render >/dev/null 2>&1');
 	}
 
-	dirty = { voice: false, cwmp: false, mgmt: false };
+	dirty = { voice: false, cwmp: false, mgmt: false, isp: false, wifi: false, ntp: false };
 
 	return mgmt;
 }
@@ -419,6 +706,258 @@ function run(argv) {
 	return rc;
 }
 
+/* ------------------------------- provision: ISP settings -> OpenWrt */
+
+function same_val(a, b) {
+	return sprintf('%J', a) == sprintf('%J', b);
+}
+
+function wan_is_up() {
+	let conn = ubusmod.connect();
+	let st = conn?.call('network.interface.wan', 'status');
+
+	conn?.disconnect();
+	return st?.up == true;
+}
+
+/* apply plan_isp()'s result; only what differs is written. Returns the
+ * notes, the configs changed and the undo list (for the WAN watch). */
+function apply_isp() {
+	need('network');
+	need('firewall');
+
+	let w = sect('network', 'wan');
+	let base = (w?.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
+	let plan = cwmp.plan_isp({
+		conns: store.isp_all('isp_conn'),
+		cdevs: store.isp_all('isp_cdev'),
+		iptv: sect(CCONF, 'isp_iptv') ?? {}
+	}, { port: base, wan: w });
+	let undo = [];
+	let changed = { network: false, firewall: false };
+	let wan_changed = false;
+
+	let put = function(conf, sid, opts) {
+		if (uci.get(conf, sid) == null) {
+			uci.set(conf, sid, opts['.type']);
+			push(undo, [ 'delsec', conf, sid ]);
+			changed[conf] = true;
+		}
+
+		for (let k, v in opts) {
+			if (substr(k, 0, 1) == '.') continue;
+
+			let cur = uci.get(conf, sid, k);
+
+			if (v == null) {
+				if (cur == null) continue;
+				uci.delete(conf, sid, k);
+			}
+			else if (same_val(cur, v) || (type(cur) == 'string' && type(v) == 'array' && length(v) == 1 && cur == v[0]))
+				continue;
+			else
+				uci.set(conf, sid, k, v);
+
+			push(undo, [ 'set', conf, sid, k, cur ]);
+			changed[conf] = true;
+			if (conf == 'network' && sid == 'wan') wan_changed = true;
+		}
+	};
+
+	for (let sid, o in plan.network)
+		put('network', sid, o);
+
+	for (let sid, o in plan.fw_rules)
+		put('firewall', sid, o);
+
+	for (let iface in plan.zone_join) {
+		uci.foreach('firewall', 'zone', function(z) {
+			if (z.name != 'wan') return;
+
+			let l = type(z.network) == 'array' ? z.network : (z.network ? split(z.network, ' ') : []);
+
+			if (iface in l) return;
+			push(undo, [ 'set', 'firewall', z['.name'], 'network', z.network ]);
+			uci.set('firewall', z['.name'], 'network', [ ...l, iface ]);
+			changed.firewall = true;
+		});
+	}
+
+	if (plan.snooping != null) {
+		let done = false;
+
+		uci.foreach('network', 'device', function(d) {
+			if (d.name != 'br-lan' || done) return;
+			done = true;
+			if (d.igmp_snooping == plan.snooping) return;
+			push(undo, [ 'set', 'network', d['.name'], 'igmp_snooping', d.igmp_snooping ]);
+			uci.set('network', d['.name'], 'igmp_snooping', plan.snooping);
+			changed.network = true;
+		});
+		if (!done) push(plan.notes, 'IGMP snooping: no br-lan device section, not applied');
+	}
+
+	let igmp = false;
+
+	if (plan.igmpproxy) {
+		if (!fs.access(`${ROOT}/etc/config/igmpproxy`))
+			push(plan.notes, 'igmpproxy is not installed: IPTV multicast is not forwarded to the LAN');
+		else {
+			need('igmpproxy');
+
+			let upsec = null, down = false;
+
+			uci.foreach('igmpproxy', 'phyint', function(s) {
+				if (s.direction == 'upstream' && !upsec) upsec = s['.name'];
+				if (s.direction == 'downstream' && s.network == 'lan') down = true;
+			});
+
+			if (!upsec) {
+				upsec = 'isp_upstream';
+				uci.set('igmpproxy', upsec, 'phyint');
+				uci.set('igmpproxy', upsec, 'direction', 'upstream');
+				uci.set('igmpproxy', upsec, 'altnet', [ '0.0.0.0/0' ]);
+				igmp = true;
+			}
+			for (let kv in [ [ 'network', plan.igmpproxy.upstream ], [ 'zone', 'wan' ] ])
+				if (uci.get('igmpproxy', upsec, kv[0]) != kv[1]) {
+					uci.set('igmpproxy', upsec, kv[0], kv[1]);
+					igmp = true;
+				}
+			if (!down) {
+				uci.set('igmpproxy', 'isp_downstream', 'phyint');
+				uci.set('igmpproxy', 'isp_downstream', 'network', 'lan');
+				uci.set('igmpproxy', 'isp_downstream', 'zone', 'lan');
+				uci.set('igmpproxy', 'isp_downstream', 'direction', 'downstream');
+				igmp = true;
+			}
+			if (igmp) uci.commit('igmpproxy');
+		}
+	}
+
+	if (changed.network) uci.commit('network');
+	if (changed.firewall) uci.commit('firewall');
+
+	return { notes: plan.notes, changed, igmp, undo, wan_changed };
+}
+
+/* end of a session (or of a configuration-file Download): reload what
+ * the ACS changed. The network reload runs in the background; when the
+ * WAN was up and its settings changed, a watch rolls them back if the
+ * WAN is not up again within 3 minutes. */
+function apply_services(rpc) {
+	if (pending_services.voice && (ROOT != '' || fs.access('/etc/init.d/g2425g-voice')))
+		service('/etc/init.d/g2425g-voice reload >/dev/null 2>&1');
+	pending_services.voice = false;
+
+	if (pending_services.isp) {
+		pending_services.isp = false;
+
+		let up = wan_is_up();
+		let r = apply_isp();
+		let entries = map(r.notes, (n) => ({ cat: 'wan', action: 'note', note: n }));
+		let cmds = [];
+
+		if (r.changed.network) push(cmds, '/etc/init.d/network reload');
+		if (r.changed.firewall) push(cmds, '/etc/init.d/firewall reload');
+		if (r.igmp) push(cmds, '/etc/init.d/igmpproxy enable', '/etc/init.d/igmpproxy restart');
+
+		if (r.changed.network || r.changed.firewall)
+			push(entries, { cat: 'wan', action: 'applied', note: `network settings from the ISP written (${join(', ', filter([ 'network', 'firewall' ], (c) => r.changed[c]))})` });
+
+		if (r.wan_changed && up) {
+			write_json(UNDO_FILE, r.undo);
+			push(cmds, '/usr/sbin/easycwmp --wan-watch');
+		}
+
+		record_pushed(rpc ?? 'Session', entries);
+		for (let n in r.notes) logmsg(`ISP settings: ${n}`);
+
+		if (length(cmds))
+			service(`( ${join('; ', cmds)} ) >/dev/null 2>&1 &`);
+	}
+
+	if (pending_services.wifi) {
+		pending_services.wifi = false;
+		service('(sleep 2; wifi reload) >/dev/null 2>&1 &');
+	}
+
+	if (pending_services.ntp) {
+		pending_services.ntp = false;
+		service('/etc/init.d/sysntpd restart >/dev/null 2>&1 &');
+	}
+}
+
+/* --wan-watch: put the previous WAN settings back if the WAN does not
+ * come up within 3 minutes of an ACS-made change */
+function wan_watch() {
+	for (let i = 0; i < (ROOT != '' ? 1 : 36); i++) {
+		sleep(ROOT != '' ? 10 : 5000);
+		if (wan_is_up()) {
+			fs.unlink(UNDO_FILE);
+			return 0;
+		}
+	}
+
+	let undo = null;
+
+	try { undo = json(fs.readfile(UNDO_FILE) ?? 'null'); } catch (e) {}
+	if (type(undo) != 'array') return 1;
+
+	let confs = {};
+
+	for (let i = length(undo) - 1; i >= 0; i--) {
+		let u = undo[i];
+
+		need(u[1]);
+		confs[u[1]] = true;
+		if (u[0] == 'delsec')
+			uci.delete(u[1], u[2]);
+		else if (u[4] == null)
+			uci.delete(u[1], u[2], u[3]);
+		else
+			uci.set(u[1], u[2], u[3], u[4]);
+	}
+
+	for (let c in keys(confs))
+		uci.commit(c);
+
+	fs.unlink(UNDO_FILE);
+	record_pushed('WAN watch', [ { cat: 'wan', action: 'rolled back', note: 'the WAN did not come up within 3 minutes of the ISP change: previous WAN settings restored' } ]);
+	logmsg('WAN not up 3 minutes after the ACS change: previous WAN settings restored');
+	service('/etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/firewall reload >/dev/null 2>&1');
+	return 0;
+}
+
+/* a configuration file the ACS sent (provision mode): only its wanted
+ * parameters are applied, like a SetParameterValues */
+function apply_config_file(file) {
+	let text = fs.readfile(file, 1048576);
+	let pairs = cwmp.parse_config(text);
+	let m = M();
+	let entries = [];
+	let sh = shadow_load();
+
+	fs.unlink(file);
+
+	for (let x in pairs) {
+		let r = cwmp.provision_set(m, x[0], x[1], sys);
+
+		r.value = shown(r, x[1]);
+		push(entries, r);
+		sh.values[x[0]] = r.secret ? '' : x[1];
+	}
+
+	if (!length(pairs))
+		push(entries, { cat: 'other', action: 'recorded', note: 'vendor configuration file in a format this router does not read: nothing applied' });
+
+	commit_all(null);
+	shadow_save();
+	record_pushed('Download', entries);
+	logmsg(`configuration file from the ACS: ${length(pairs)} parameter(s), ${length(filter(entries, (e) => e.action == 'applied'))} applied`);
+	apply_services('Download');
+}
+
 /* -------------------------------------------------------- dispatcher */
 
 function handle(cmd) {
@@ -440,6 +979,8 @@ function handle(cmd) {
 
 		out({ status: 'deny', fault_code: v.fault });
 		record_rejected(cmd, v);
+		if (ctx.mode == 'provision')
+			record_pushed(cmd.method, [ { cat: cmd.method == 'Upload' ? 'other' : 'device', action: 'refused', note: `fault ${v.fault}: ${v.reason}` } ]);
 		return;
 	}
 
@@ -470,7 +1011,21 @@ function handle(cmd) {
 	case 'set':
 		m = M();
 
-		if (cls == 'value' || cls == null) {
+		if ((cls == 'value' || cls == null) && ctx.mode == 'provision') {
+			/* never a fault: taken, recorded or ignored (cwmp.provision_set) */
+			let r;
+
+			try { r = cwmp.provision_set(m, cmd.parameter, cmd.argument ?? '', sys); }
+			catch (e) {
+				r = { name: cmd.parameter, cat: cwmp.classify(cmd.parameter, ctx.datamodel), secret: cwmp.is_secret(cmd.parameter), action: 'invalid', reason: 'internal error' };
+				logmsg(`data model error on ${cmd.parameter}: ${e.message}`);
+			}
+
+			r.raw = r.secret ? '' : (cmd.argument ?? '');
+			r.value = shown(r, cmd.argument ?? '');
+			push(prov, r);
+		}
+		else if (cls == 'value' || cls == null) {
 			let f = cwmp.set_value(m, cmd.parameter, cmd.argument ?? '', sys);
 
 			push(set_names, cmd.parameter);
@@ -480,7 +1035,11 @@ function handle(cmd) {
 			let d = m.params[cmd.parameter];
 			let n = cmd.argument ?? '0';
 
-			if (!d) push(set_faults, [ cmd.parameter, '9005' ]);
+			/* provision: an attribute on a parameter we do not model is
+			 * accepted and recorded only */
+			if ((!d || d.shadow) && ctx.mode == 'provision')
+				push(prov, { name: cmd.parameter, cat: cwmp.classify(cmd.parameter, ctx.datamodel), action: 'recorded', note: `notification ${n}` });
+			else if (!d) push(set_faults, [ cmd.parameter, '9005' ]);
 			else if (!(n in [ '0', '1', '2' ])) push(set_faults, [ cmd.parameter, '9003' ]);
 			else if (d.secret && n != '0') push(set_faults, [ cmd.parameter, '9009' ]);
 			else push(notif_set, [ cmd.parameter, n ]);
@@ -488,7 +1047,34 @@ function handle(cmd) {
 		return;
 
 	case 'apply':
-		if (cls == 'value' || cls == null) {
+		if ((cls == 'value' || cls == null) && ctx.mode == 'provision') {
+			let voice_changed = dirty.voice;
+			let sh = shadow_load();
+
+			commit_all(cmd.argument);
+
+			/* what was not applied (and WAN/IPTV, which is applied later)
+			 * reads back as pushed */
+			for (let r in prov)
+				if (r.action != 'applied' || r.cat in [ 'wan', 'iptv' ])
+					sh.values[r.name] = r.raw;
+			shadow_save();
+
+			record_pushed('SetParameterValues', prov);
+			if (voice_changed)
+				record_provisioning('SetParameterValues', map(filter(prov, (r) => r.cat == 'voice' && r.action == 'applied'), (r) => r.name));
+
+			let n = {};
+
+			for (let r in prov) n[r.action] = +(n[r.action] ?? 0) + 1;
+			logmsg(`SetParameterValues from the ACS: ${join(', ', map(sort(keys(n)), (k) => `${n[k]} ${k}`))}`);
+
+			out({ status: '1' });
+			prov = [];
+			set_names = [];
+			set_faults = [];
+		}
+		else if (cls == 'value' || cls == null) {
 			if (length(set_faults)) {
 				revert_all();
 				for (let f in set_faults) out({ parameter: f[0], fault_code: f[1] });
@@ -514,12 +1100,17 @@ function handle(cmd) {
 			else {
 				let attrs = read_attrs();
 
+				if (length(prov)) {
+					record_pushed('SetParameterAttributes', prov);
+					prov = [];
+				}
+
 				for (let x in notif_set) {
 					if (x[1] == '0') delete attrs[x[0]];
 					else attrs[x[0]] = x[1];
 				}
 
-				fs.mkdir('/etc/g2425g-cwmp', 0700);
+				fs.mkdir(ETCDIR, 0700);
 				write_json(ATTR_FILE, attrs);
 				write_json(VALUES_FILE, notify_snapshot(M(), attrs));
 				out({ status: '0' });
@@ -535,20 +1126,32 @@ function handle(cmd) {
 				record_provisioning(obj_events[0] ?? 'AddObject', map(obj_events, (e) => e));
 				logmsg(`${join(', ', obj_events)} from the ACS`);
 			}
+			if (length(prov)) {
+				shadow_save();
+				record_pushed(prov[0].rpc ?? 'AddObject', prov);
+				prov = [];
+			}
 			obj_events = [];
 		}
 		else if (cls == 'service') {
 			/* end of session: drop anything not committed, apply services */
 			revert_all();
-			if (pending_services.voice && fs.access('/etc/init.d/g2425g-voice'))
-				system('/etc/init.d/g2425g-voice reload >/dev/null 2>&1');
-			pending_services.voice = false;
+			apply_services('Session');
 		}
 		else if (cls == 'download') {
 			let f = fs.lsdir(DLDIR)?.[0];
 			let c2 = context();
 
 			if (!f) { out({ fault_code: '9010' }); return; }
+
+			/* provision: a vendor configuration file, wanted parts only.
+			 * The success reply makes easycwmpd exit (it expects a reboot);
+			 * procd starts it again and the TransferComplete goes out then */
+			if (c2.mode == 'provision' && cmd.argument == cwmp.CONFIG_DOWNLOAD) {
+				apply_config_file(`${DLDIR}/${f}`);
+				out({ status: '1' });
+				return;
+			}
 
 			if (!download_allowed(c2, cmd.argument)) {
 				fs.unlink(`${DLDIR}/${f}`);
@@ -584,6 +1187,19 @@ function handle(cmd) {
 
 	case 'add':
 		m = M();
+		if (ctx.mode == 'provision' && !m.tables[cmd.parameter ?? '']) {
+			/* not a voice table: hand out an instance number and record it */
+			let path = cmd.parameter ?? '';
+			let sh = shadow_load();
+			let names = [ ...keys(sh.values), ...map(values(store.isp_all('isp_conn')), (c) => c.path ?? '') ];
+			let i = cwmp.next_instance(path, names, sh.tables[path]);
+
+			sh.tables[path] = i;
+			out({ status: '1', instance: '' + i });
+			push(prov, { rpc: 'AddObject', name: `${path}${i}.`, cat: cwmp.classify(path, ctx.datamodel),
+				action: cwmp.is_wan_table(path) ? 'applied' : 'recorded', note: 'AddObject' });
+			return;
+		}
 		{
 			let r = cwmp.add_object(m, cmd.parameter ?? '', sys);
 
@@ -597,6 +1213,29 @@ function handle(cmd) {
 
 	case 'delete':
 		m = M();
+		if (ctx.mode == 'provision') {
+			let path = cmd.parameter ?? '';
+			let cat = cwmp.classify(path, ctx.datamodel);
+			let action = 'recorded';
+
+			if (cat == 'voice') {
+				let f = cwmp.delete_object(m, path, sys);
+
+				action = f == null ? 'applied' : (f == '9001' ? 'kept' : 'ignored');
+				if (f == null) push(obj_events, `DeleteObject ${path}`);
+			}
+			else {
+				for (let k in cwmp.isp_delete_keys(path, [ ...keys(store.isp_all('isp_conn')), ...keys(store.isp_all('isp_cdev')) ])) {
+					store.isp_del(k);
+					action = 'applied';
+				}
+				shadow_purge(path);
+			}
+
+			out({ status: '1' });
+			push(prov, { rpc: 'DeleteObject', name: path, cat, action, note: 'DeleteObject' });
+			return;
+		}
 		{
 			let f = cwmp.delete_object(m, cmd.parameter ?? '', sys);
 
@@ -611,7 +1250,31 @@ function handle(cmd) {
 	case 'download': {
 		let c2 = context();
 
-		if (!download_allowed(c2, cmd.file_type)) {
+		/* firmware-capture mode: keep the image the ACS offers, never apply
+		 * it. Tell the ACS the transfer failed (9010) so no apply/reboot
+		 * (the 'download' completion below) ever follows. */
+		if (c2.capture_firmware && cmd.file_type == cwmp.FIRMWARE) {
+			capture_firmware_image(c2, cmd);
+			out({ fault_code: '9010' });
+			return;
+		}
+
+		/* provision: a firmware image (or any file that is not a vendor
+		 * configuration file) is never fetched. The Download itself was
+		 * answered with Status 1; this fault becomes the TransferComplete:
+		 * FaultCode 9001 "Request denied", a definitive refusal that ends
+		 * the ACS's operation without a reboot or a version change (notes:
+		 * voice-tr069.md, "Provision mode") */
+		if (c2.mode == 'provision' && cmd.file_type != cwmp.CONFIG_DOWNLOAD) {
+			record_pushed('Download', [ { cat: cmd.file_type == cwmp.FIRMWARE ? 'firmware' : 'other', action: 'ignored',
+				file_type: cmd.file_type, size: cmd.file_size, host: url_host(cmd.url),
+				note: 'never downloaded; TransferComplete fault 9001 (Request denied)' } ]);
+			logmsg(`Download of "${cmd.file_type}" from the ACS ignored (not fetched)`);
+			out({ fault_code: '9001' });
+			return;
+		}
+
+		if (c2.mode != 'provision' && !download_allowed(c2, cmd.file_type)) {
 			out({ fault_code: '9001' });
 			return;
 		}
@@ -627,7 +1290,12 @@ function handle(cmd) {
 			return;
 		}
 
-		let rc = run([ ...slice(curl_args(cmd.url, cmd.user_name, cmd.password), 0, -1), '-o', `${DLDIR}/file`, cmd.url ]);
+		let extra = c2.mode == 'provision' ? [ '--max-filesize', '1048576' ] : [];
+		let rc = run([ ...slice(curl_args(cmd.url, cmd.user_name, cmd.password), 0, -1), ...extra, '-o', `${DLDIR}/file`, cmd.url ]);
+
+		if (c2.mode == 'provision')
+			record_pushed('Download', [ { cat: 'config', action: rc == 0 ? 'fetched' : 'failed', file_type: cmd.file_type,
+				size: cmd.file_size, host: url_host(cmd.url), note: rc == 0 ? 'fetched into tmpfs to take the wanted settings' : 'could not be fetched' } ]);
 
 		out(rc == 0 ? { status: '1' } : { fault_code: '9010' });
 		return;
@@ -670,6 +1338,15 @@ function handle(cmd) {
 
 	case 'factory_reset':
 	case 'reboot':
+		/* provision: a Reboot is emulated -- the client restarts and sends
+		 * "1 BOOT" + "M Reboot" as after a real one; the router keeps
+		 * running (the ACS's changes were applied at the end of the session) */
+		if (c == 'reboot' && context().mode == 'provision') {
+			record_pushed('Reboot', [ { cat: 'device', action: 'ignored', note: 'router not rebooted; the TR-069 client restarts and reports a boot' } ]);
+			logmsg('Reboot from the ACS: emulated (TR-069 client restart), the router keeps running');
+			service(`(sleep 3; rm -f ${STATE}/booted; /etc/init.d/g2425g-cwmp reload) >/dev/null 2>&1 &`);
+			return;
+		}
 		/* the guard refuses these unless mode is full; check again */
 		if (context().mode != 'full') {
 			logmsg(`${c} requested outside full mode: ignored`);
@@ -677,9 +1354,9 @@ function handle(cmd) {
 		}
 		logmsg(`${c} requested by the ACS`);
 		if (c == 'factory_reset')
-			system('firstboot -y >/dev/null 2>&1; sync; reboot');
+			service('firstboot -y >/dev/null 2>&1; sync; reboot');
 		else
-			system('sync; reboot');
+			service('sync; reboot');
 		return;
 
 	case 'inform':
@@ -729,6 +1406,9 @@ function handle(cmd) {
 }
 
 /* ------------------------------------------------------------------ main */
+
+if (ARGV[0] == '--wan-watch')
+	exit(wan_watch());
 
 if (ARGV[0] != '--json-input') {
 	warn('usage: easycwmp --json-input (started by easycwmpd)\n');

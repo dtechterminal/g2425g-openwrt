@@ -99,6 +99,15 @@ ok(cwmp.guard({ method: 'Download', file_type: cwmp.CONFIG_DOWNLOAD }, { ...xfer
 ok(cwmp.guard({ method: 'Upload', file_type: cwmp.CONFIG_UPLOAD }, { ...xfer, mode: 'voice-only' }).fault == '9001', 'allow_config_transfer Upload ignored in voice-only');
 ok(cwmp.guard({ method: 'Upload', file_type: '2 Vendor Log File' }, CTX[1]).allow, 'log Upload needs no allow_config_transfer');
 
+/* firmware-capture: a firmware Download is accepted in any mode (fetched but
+ * never flashed by cwmp-dm.uc); it does not open any other transfer */
+let cap = { mode: 'voice-only', datamodel: 'igd', capture_firmware: true };
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.FIRMWARE }, cap).allow, 'capture_firmware: firmware Download allowed in voice-only');
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.FIRMWARE }, { ...cap, mode: 'full' }).allow, 'capture_firmware: firmware Download allowed in full');
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.CONFIG_DOWNLOAD }, cap).fault == '9001', 'capture_firmware does not open config Download');
+ok(cwmp.guard({ method: 'Upload', file_type: cwmp.CONFIG_UPLOAD }, cap).fault == '9001', 'capture_firmware does not open Upload');
+ok(cwmp.guard({ method: 'Download', file_type: cwmp.FIRMWARE }, { mode: 'voice-only', datamodel: 'igd' }).fault == '9001', 'without capture_firmware, voice-only firmware Download refused');
+
 /* Device root */
 let dctx = { mode: 'voice-only', datamodel: 'device' };
 ok(cwmp.guard({ method: 'SetParameterValues', parameters: [ VDEV ] }, dctx).allow, 'device root voice allowed');
@@ -288,6 +297,202 @@ for (let dm in [ 'igd', 'device' ]) {
 	ok(length(filter(inf, (x) => x[0] == `${R0}ManagementServer.ConnectionRequestURL` && x[1] == 'http://192.0.2.2:7547/')) == 1, `${dm}: inform CR URL`);
 	ok(cwmp.accounts_touched(cwmp.model(sys), [ P.reg ], sys)[0] == 'sip0', `${dm}: accounts_touched`);
 }
+
+/* ------------------------------------------- provision mode (filter) */
+
+let pctx = { mode: 'provision', datamodel: 'igd' };
+const G = (req, c) => { let v = cwmp.guard(req, c ?? pctx); return v.allow ? 'allow' : v.fault; };
+
+ok(G({ method: 'SetParameterValues', parameters: [ VIGD, `${IGD}LANDevice.1.WLANConfiguration.1.SSID`, `${IGD}ManagementServer.URL` ] }) == 'allow', 'provision: mixed SPV reaches the data model');
+ok(G({ method: 'AddObject', parameters: [ `${IGD}WANDevice.1.WANConnectionDevice.` ] }) == 'allow', 'provision: AddObject anywhere');
+ok(G({ method: 'DeleteObject', parameters: [ `${IGD}Layer3Forwarding.Forwarding.1.` ] }) == 'allow', 'provision: DeleteObject anywhere');
+ok(G({ method: 'SetParameterAttributes', parameters: [ `${IGD}DeviceInfo.SoftwareVersion` ] }) == 'allow', 'provision: SPA anywhere');
+ok(G({ method: 'Download', file_type: cwmp.FIRMWARE }) == 'allow', 'provision: firmware Download answered (never fetched by the data model)');
+ok(G({ method: 'Download', file_type: cwmp.FIRMWARE }, { ...pctx, apply_all: true }) == 'allow', 'provision+apply_all: firmware Download answered the same way');
+ok(G({ method: 'Download', file_type: cwmp.CONFIG_DOWNLOAD }) == 'allow', 'provision: config Download answered');
+ok(G({ method: 'Download', file_type: '4 Tone File' }) == 'allow', 'provision: other Download answered');
+ok(G({ method: 'Upload', file_type: '2 Vendor Log File' }) == '9001', 'provision: Upload refused');
+ok(G({ method: 'Upload', file_type: cwmp.CONFIG_UPLOAD }, { ...pctx, apply_all: true, allow_config_transfer: true }) == '9001', 'provision: config Upload refused whatever the options');
+ok(G({ method: 'Reboot' }) == 'allow', 'provision: Reboot answered (emulated)');
+ok(G({ method: 'FactoryReset' }) == '9001', 'provision: FactoryReset refused');
+ok(G({ method: 'FactoryReset' }, { ...pctx, apply_all: true }) == '9001', 'provision+apply_all: FactoryReset refused');
+ok(G({ method: 'ScheduleInform', delay: '5' }) == '9001' && G({ method: 'ScheduleInform', delay: '600' }) == 'allow', 'provision: ScheduleInform minimum');
+ok(G({ method: 'X_Vendor_Exec' }) == '9001', 'provision: vendor RPC refused');
+ok('provision' in cwmp.MODES && cwmp.periodic_min('provision') == cwmp.VOICE_ONLY_MIN_SCHEDULE, 'provision mode listed, voice-only inform minimum');
+
+/* classification: the ISP parameter paths taken as VoIP / WAN / IPTV */
+const CL = [
+	[ VIGD, 'voice' ], [ VDEV, 'voice' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username`, 'wan' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.AddressingType`, 'wan' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ASB_COM_VlanMuxID`, 'wan' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANEthernetLinkConfig.X_ALU-COM_VLANIDMark`, 'wan' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.X_CT-COM_MulticastVlan`, 'iptv' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.X_ASB_COM_IGMPEnabled`, 'iptv' ],
+	[ `${IGD}X_ASB_COM_IGMPCfg.IgmpMcVlan`, 'iptv' ],
+	[ `${IGD}LANDevice.1.X_ASB_COM_IgmpSnoopingConfig.Enable`, 'iptv' ],
+	[ `${IGD}Services.X_CT-COM_IPTV.ProxyEnable`, 'iptv' ],
+	[ `${IGD}Layer2Bridging.Bridge.1.VLANID`, 'iptv' ],
+	[ 'Device.PPP.Interface.1.Username', 'wan' ],
+	[ 'Device.Ethernet.VLANTermination.1.VLANID', 'wan' ],
+	[ `${IGD}LANDevice.1.WLANConfiguration.1.SSID`, 'wifi' ],
+	[ `${IGD}LANDevice.1.WLANConfiguration.1.X_ASB_COM_BaseCfg_MCastRate`, 'wifi' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.PortMapping.1.ExternalPort`, 'firewall' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.X_ALU-COM_WanAccessCfg.SshDisabled`, 'firewall' ],
+	[ `${IGD}ManagementServer.URL`, 'mgmt' ],
+	[ `${IGD}LANConfigSecurity.ConfigPassword`, 'security' ],
+	[ `${IGD}LANDevice.1.LANHostConfigManagement.DHCPServerEnable`, 'lan' ],
+	[ `${IGD}Time.NTPServer1`, 'time' ],
+	[ `${IGD}DeviceInfo.ProvisioningCode`, 'device' ],
+	[ `${IGD}X_Vendor_Thing.Foo`, 'other' ]
+];
+
+for (let c in CL)
+	ok(cwmp.classify(c[0], 'igd') == c[1], `classify ${c[0]}: ${cwmp.classify(c[0], 'igd')}, want ${c[1]}`);
+
+ok(cwmp.is_secret(`${IGD}LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase`) && cwmp.is_secret(`${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password`) &&
+	!cwmp.is_secret(`${IGD}LANDevice.1.WLANConfiguration.1.SSID`), 'is_secret');
+
+/* values */
+ok(cwmp.isp_value('vlan', '-1') == '' && cwmp.isp_value('vlan', '0') == '' && cwmp.isp_value('vlan', '100') == '100' && cwmp.isp_value('vlan', '5000') == null, 'isp_value vlan');
+ok(cwmp.isp_value('prio', '7') == '7' && cwmp.isp_value('prio', '8') == null && cwmp.isp_value('addressing', 'DHCP') == 'dhcp', 'isp_value prio/addressing');
+ok(cwmp.isp_value('dns', '192.0.2.53,198.51.100.53') == '192.0.2.53 198.51.100.53' && cwmp.isp_value('dns', 'x') == null, 'isp_value dns');
+ok(cwmp.isp_value('services', 'tr069_voip_internet') == 'TR069_VOIP_INTERNET' && cwmp.isp_value('igmp', 'true') == '1', 'isp_value services/bool');
+ok(cwmp.isp_parse(`${IGD}WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.Username`) == null, 'isp_parse: no Username on an IP connection');
+
+/* an in-memory store with the provision extras */
+function mkpstore(init) {
+	let st = mkstore(init);
+	let db = st.db;
+
+	db.isp ??= {};
+	db.wifi ??= { wl0: { ssid: 'OldNet', encryption: 'psk2', key: 'old-fake' } };
+	db.ntp ??= [ 'pool.example.invalid' ];
+	return {
+		...st,
+		isp_set: function(p, v) { db.isp[p.key] ??= { scope: p.scope }; if (p.kind) db.isp[p.key].kind = p.kind; if (p.cdev) db.isp[p.key].cdev = p.cdev; db.isp[p.key][p.field] = v; },
+		isp_del: function(k) { delete db.isp[k]; },
+		wifi_ifaces: () => keys(db.wifi),
+		wifi_get: (s, o) => db.wifi[s]?.[o],
+		set_wifi: function(s, o, v) { if (v == null) delete db.wifi[s][o]; else db.wifi[s][o] = v; },
+		ntp_servers: () => [ ...db.ntp ],
+		set_ntp_server: function(i, v) { db.ntp[i] = v; }
+	};
+}
+
+const MIX = [
+	[ `${IGD}Services.VoiceService.1.VoiceProfile.1.SIP.RegistrarServer`, 'sip.isp.example.invalid', 'voice' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username`, 'user@isp.example.invalid', 'wan' ],
+	[ `${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ASB_COM_VlanMuxID`, '100', 'wan' ],
+	[ `${IGD}X_ASB_COM_IGMPCfg.IgmpMcVlan`, '300', 'iptv' ],
+	[ `${IGD}LANDevice.1.WLANConfiguration.1.SSID`, 'ISP-Net', 'wifi' ],
+	[ `${IGD}ManagementServer.PeriodicInformInterval`, '900', 'mgmt' ],
+	[ `${IGD}Time.NTPServer1`, 'ntp.isp.example.invalid', 'time' ],
+	[ `${IGD}LANConfigSecurity.ConfigPassword`, 'fake-secret', 'security' ],
+	[ `${IGD}Layer3Forwarding.Forwarding.1.DestIPAddress`, '198.51.100.0', 'routing' ],
+	[ `${IGD}Services.VoiceService.1.VoiceProfile.2.SIP.RegistrarServer`, 'isp-override.example.invalid', 'voice' ]
+];
+
+for (let all in [ false, true ]) {
+	let st = mkpstore(INIT);
+	let sys = { ...mksys(st, 'igd', 'provision'), apply_all: all, shadow: () => ({}) };
+	let res = {};
+
+	for (let x in MIX) {
+		let r = cwmp.provision_set(cwmp.model(sys), x[0], x[1], sys);
+
+		res[x[0]] = r;
+		ok(r.cat == x[2], `apply_all=${all}: ${x[0]} is ${x[2]}`);
+	}
+
+	let act = (i) => res[MIX[i][0]].action;
+	let tag = `apply_all=${all}`;
+
+	ok(act(0) == 'applied' && st.db.accounts.sip0.registrar == 'sip.isp.example.invalid', `${tag}: voice applied`);
+	ok(act(1) == 'applied' && act(2) == 'applied' && st.db.isp.igd_1_1_ppp_1?.username == 'user@isp.example.invalid' && st.db.isp.igd_1_1_ppp_1?.vlan == '100', `${tag}: WAN taken`);
+	ok(act(3) == 'applied' && st.db.isp.isp_iptv?.mvlan == '300', `${tag}: IPTV multicast VLAN taken`);
+	ok(act(9) == 'kept' && st.db.accounts.man0.registrar == 'manual.example.invalid', `${tag}: hand-made voice account kept`);
+
+	if (!all) {
+		ok(act(4) == 'recorded' && st.db.wifi.wl0.ssid == 'OldNet', `${tag}: Wi-Fi recorded, not applied`);
+		ok(act(5) == 'recorded' && st.db.cwmp.acs.periodic_interval == null, `${tag}: management recorded, not applied`);
+		ok(act(6) == 'recorded' && st.db.ntp[0] == 'pool.example.invalid', `${tag}: NTP recorded, not applied`);
+		ok(act(7) == 'recorded' && act(8) == 'recorded', `${tag}: password and routing recorded`);
+	}
+	else {
+		ok(act(4) == 'applied' && st.db.wifi.wl0.ssid == 'ISP-Net', `${tag}: Wi-Fi applied`);
+		ok(act(5) == 'applied' && st.db.cwmp.acs.periodic_interval == '900', `${tag}: management applied`);
+		ok(act(6) == 'applied' && st.db.ntp[0] == 'ntp.isp.example.invalid', `${tag}: NTP applied`);
+		ok(act(7) == 'ignored' && act(8) == 'ignored', `${tag}: no OpenWrt mapping -> ignored`);
+		ok(cwmp.provision_set(cwmp.model(sys), `${IGD}LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase`, 'short', sys).action == 'invalid', `${tag}: short passphrase invalid`);
+	}
+
+	/* never a fault code, whatever was pushed */
+	for (let k, r in res)
+		ok(r.action in [ 'applied', 'recorded', 'ignored', 'kept', 'invalid' ], `${tag}: ${k} has a verdict`);
+}
+
+/* shadow values read back, a recorded instance number */
+{
+	let sys = { ...mksys(mkpstore(INIT), 'igd', 'provision'), apply_all: false, shadow: () => ({ [`${IGD}LANDevice.1.WLANConfiguration.1.SSID`]: 'ISP-Net' }) };
+	let g = cwmp.get_values(cwmp.model(sys), `${IGD}LANDevice.1.WLANConfiguration.1.SSID`);
+
+	ok(g.values?.[0]?.[1] == 'ISP-Net', 'provision: recorded value reads back');
+	ok(cwmp.get_values(cwmp.model({ ...sys, mode: 'voice-only' }), `${IGD}LANDevice.1.WLANConfiguration.1.SSID`).fault == '9005', 'voice-only: no shadow');
+	ok(cwmp.next_instance(`${IGD}WANDevice.1.WANConnectionDevice.`, [ `${IGD}WANDevice.1.WANConnectionDevice.3.WANIPConnection.1.Enable` ], 1) == 4, 'next_instance');
+	ok(cwmp.is_wan_table(`${IGD}WANDevice.1.WANConnectionDevice.2.WANPPPConnection.`) && !cwmp.is_wan_table(`${IGD}Layer3Forwarding.Forwarding.`), 'is_wan_table');
+	ok(join(',', cwmp.isp_delete_keys(`${IGD}WANDevice.1.WANConnectionDevice.1.`, [ 'igd_1_1', 'igd_1_1_ppp_1', 'igd_1_10_ip_1' ])) == 'igd_1_1,igd_1_1_ppp_1', 'isp_delete_keys');
+}
+
+/* the network plan */
+{
+	let wan = { proto: 'dhcp', device: 'eth0' };
+	let P = (st, c) => cwmp.plan_isp(st, c ?? { port: 'eth0', wan });
+	let ppp = { kind: 'ppp', cdev: 'igd_1_1', username: 'u@isp.example.invalid', password: 'fake', services: 'TR069_VOIP_INTERNET' };
+	let p = P({ conns: { igd_1_1_ppp_1: ppp }, cdevs: { igd_1_1: { vlan: '100', prio: '3' } } });
+
+	ok(p.network.wan?.proto == 'pppoe' && p.network.wan?.device == 'eth0.100' && p.wan, 'plan: PPPoE on the link VLAN');
+	ok(p.network.isp_vlan_100?.egress_qos_mapping?.[0] == '0:3', 'plan: 802.1p from the link config');
+
+	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, username: null } } });
+	ok(p.network.wan == null && length(p.notes) == 1, 'plan: PPPoE without a user name leaves the WAN alone');
+
+	p = P({ conns: { igd_1_1_ip_1: { kind: 'ip', addressing: 'static', ipaddr: '192.0.2.10', netmask: '255.255.255.0', gateway: '192.0.2.1', dns: '192.0.2.53', vlan: '10' } } });
+	ok(p.network.wan?.proto == 'static' && p.network.wan?.ipaddr == '192.0.2.10' && p.network.wan?.device == 'eth0.10' && p.network.wan?.dns?.[0] == '192.0.2.53', 'plan: unlabelled static IPoE');
+
+	p = P({ conns: { igd_1_1_ip_1: { kind: 'ip', services: 'TR069' } } });
+	ok(p.network.wan == null && length(p.notes) == 1, 'plan: TR069-only connection not applied');
+
+	p = P({ conns: { igd_1_1_ppp_1: ppp, igd_1_2_ip_1: { kind: 'ip', services: 'IPTV', vlan: '200', conn_type: 'IP_Bridged' } } });
+	ok(p.network.iptv == null && p.igmpproxy == null && length(filter(p.notes, (n) => index(n, 'bridged IPTV') >= 0)) == 1, 'plan: bridged IPTV recorded only');
+
+	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, vlan: '100' } }, iptv: { mvlan: '300', igmp: '1' } });
+	ok(p.network.iptv?.device == 'eth0.300' && p.igmpproxy?.upstream == 'iptv' && p.zone_join[0] == 'iptv' && p.fw_rules.isp_iptv_mcast, 'plan: multicast VLAN -> iptv + IGMP proxy');
+
+	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, vlan: '100', services: 'INTERNET_IPTV' } } });
+	ok(p.network.iptv == null && p.igmpproxy?.upstream == 'wan', 'plan: IPTV on the Internet connection -> proxy on wan');
+
+	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, vlan: '100' } }, iptv: { mvlan: '300', igmp: '0' } });
+	ok(p.igmpproxy == null, 'plan: IGMP proxy off by the ISP');
+
+	p = P({ conns: { igd_1_1_ppp_1: ppp, igd_1_3_ip_1: { kind: 'ip', services: 'VOIP', vlan: '500' } } });
+	ok(p.network.voip?.device == 'eth0.500' && 'voip' in p.zone_join, 'plan: voice VLAN interface');
+
+	p = P({ conns: { igd_1_1_ppp_1: ppp } }, { port: null, wan: null });
+	ok(!length(keys(p.network)) && length(p.notes) == 1, 'plan: no WAN port -> nothing applied');
+
+	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, enable: '0' } } });
+	ok(p.network.wan == null, 'plan: disabled connection not applied');
+
+	p = P({ conns: { igd_1_1_ppp_1: ppp } }, { port: 'pon0', wan: { proto: 'pppoe', device: 'pon0' } });
+	ok(p.network.wan?.device == 'pon0', 'plan: the PON port as WAN port');
+}
+
+/* vendor configuration files */
+ok(length(cwmp.parse_config('<ParameterValueStruct><Name>InternetGatewayDevice.Time.NTPServer1</Name><Value xsi:type="xsd:string">a&amp;b</Value></ParameterValueStruct>')) == 1 &&
+	cwmp.parse_config('<Name>InternetGatewayDevice.Time.NTPServer1</Name><Value>a&amp;b</Value>')[0][1] == 'a&b', 'parse_config: TR-069 XML');
+ok(cwmp.parse_config('InternetGatewayDevice.Time.NTPServer1 = "ntp.example.invalid"\n# comment\n')[0][1] == 'ntp.example.invalid', 'parse_config: Path = Value');
+ok(length(cwmp.parse_config('\x00\x01binary')) == 0 && length(cwmp.parse_config('<config><a/></config>')) == 0, 'parse_config: unknown formats give nothing');
 
 /* print the matrix for the notes */
 printf('%-28s %-10s %-10s %-10s\n', 'RPC', 'voice-only', 'full', 'full+fw');

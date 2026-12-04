@@ -2,14 +2,14 @@
 # TR-069 (CWMP) SIP provisioning for the Nokia G-2425G port: easycwmpd
 # with a G-2425G data model (DeviceInfo, ManagementServer and the TR-104
 # voice service mapped onto /etc/config/g2425g-voice), a mode switch
-# (off / voice-only / full, default off) and the firewall rule for the
+# (off / voice-only / provision / full, default off) and the firewall rule for the
 # connection-request port. See notes/research/voice-tr069.md.
 #
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-cwmp
 PKG_VERSION:=1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -18,7 +18,7 @@ include $(INCLUDE_DIR)/package.mk
 define Package/g2425g-cwmp
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=G-2425G TR-069 client for SIP provisioning (off by default)
+  TITLE:=G-2425G TR-069 client: SIP, WAN and IPTV provisioning (off by default)
   DEPENDS:=+easycwmp +g2425g-voice +ucode +ucode-mod-fs +ucode-mod-uci \
 	+ucode-mod-ubus +jsonfilter +curl
   PKGARCH:=all
@@ -27,11 +27,13 @@ endef
 define Package/g2425g-cwmp/description
  Lets an ISP's ACS provision the G-2425G SIP account over TR-069
  (InternetGatewayDevice TR-104 v1 or Device TR-104 v2 voice objects),
- with three modes: off (default: nothing runs or listens), voice-only
+ with four modes: off (default: nothing runs or listens), voice-only
  (the ACS may only touch the voice service; Download, Reboot,
- FactoryReset and other writes are refused) and full (firmware
- Download and configuration Download/Upload still refused unless
- explicitly allowed).
+ FactoryReset and other writes are refused), provision (the SIP
+ accounts, the WAN connection and IPTV are taken from the ACS, every
+ other pushed setting is recorded and answered as accepted, firmware
+ is never downloaded) and full (firmware Download and configuration
+ Download/Upload still refused unless explicitly allowed).
 endef
 
 define Package/g2425g-cwmp/conffiles

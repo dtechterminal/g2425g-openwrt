@@ -233,6 +233,94 @@ why firmware Download stays refused even in full mode unless explicitly
 allowed; when allowed it goes through `sysupgrade -T` and then `sysupgrade`
 (the normal slot-B trial upgrade).
 
+### 5.1 Provision mode (`main.mode provision`)
+
+What the web UI's TR-069 switch (Settings › Management) turns on. The
+router takes only what it needs from the ISP and records the rest.
+
+| Category | Parameters taken (IGD, `datamodel igd`) | Device root |
+|---|---|---|
+| VoIP | `…Services.VoiceService.` (§6) | `Device.Services.VoiceService.` |
+| WAN | `WANDevice.{i}.WANConnectionDevice.{j}.WANPPPConnection.{k}.` `Enable`, `ConnectionType`, `Username`, `Password`, `MaxMRUSize`, `NATEnabled`; `…WANIPConnection.{k}.` `Enable`, `ConnectionType`, `AddressingType`, `ExternalIPAddress`, `SubnetMask`, `DefaultGateway`, `DNSServers`, `MaxMTUSize`; on either, vendor `X_*_VlanMuxID` / `X_*_VLANID` (VLAN), `X_*_VlanMux8021p` / `X_*_8021p` (802.1p), `X_*_ServiceList` (role); `WANConnectionDevice.{j}.*LinkConfig.` `X_*_VLANIDMark` / `X_*_802-1pMark` (VLAN/priority of all its connections) | `PPP.Interface.{i}.Enable/Username/Password`, `IP.Interface.{i}.IPv4Address.{j}.AddressingType/IPAddress/SubnetMask`, `Ethernet.VLANTermination.{i}.VLANID` (taken as the VLAN of interface i; LowerLayers is not followed) |
+| IPTV | `X_*_MulticastVlan`, `X_*_IGMPEnabled` on a WAN connection; `X_*_IGMPCfg.IgmpMcVlan` / `IgmpMulticastSwitch`; `Services.X_*_IPTV.ProxyEnable` / `SnoopingEnable`; `LANDevice.{i}.X_*_IgmpSnoopingConfig.Enable`; `Layer2Bridging.` (recorded only: a bridged IPTV VLAN needs a LAN port) | `Device.X_*_IGMPCfg.` |
+
+Classification (`g2425g.cwmp` `classify()`, first match wins): voice, Wi-Fi,
+IPTV (any IGMP/MLD/multicast/IPTV name, `Layer2Bridging`), firewall and
+remote access (`PortMapping`, `WanAccessCfg`, … even under the WAN tree),
+DDNS, WAN, management server, passwords/accounts, LAN, routing, QoS, time,
+diagnostics, device, other.
+
+**SetParameterValues** never faults in this mode. Each parameter gets a
+verdict: `applied` (voice at once; WAN/IPTV stored in `isp_conn` /
+`isp_cdev` / `isp_iptv` sections of g2425g-cwmp and turned into network
+config at the end of the session), `recorded` (not a wanted category),
+`ignored` (wanted but no OpenWrt equivalent), `kept` (a voice field the user
+set by hand) or `invalid`. The ACS gets
+`SetParameterValuesResponse Status 1` and the new ParameterKey is stored.
+Recorded values are kept in `/var/run/g2425g-cwmp/shadow.json` (secrets as
+empty strings) and read back by GetParameterValues, so read-after-write
+checks pass. SetParameterAttributes on such names is accepted and recorded.
+AddObject outside the voice tables returns the next free instance number
+(recorded), DeleteObject is answered with Status 1 (WAN connections are
+dropped from the stored ISP settings, the rest recorded).
+
+`main.apply_all 1` ("Apply all ISP-pushed settings", default off) also
+applies ManagementServer.*, DeviceInfo.ProvisioningCode, Wi-Fi
+(`WLANConfiguration.{i}.SSID/Enable/KeyPassphrase/PreSharedKey.1.*`, i = the
+i-th wifi-iface) and `Time.NTPServer1..5`. Everything else stays recorded.
+
+End of session (`apply service`): `plan_isp()` maps the stored ISP settings:
+the INTERNET connection (or the only one without a ServiceList) → `wan` on
+the current WAN port (`pppoe` / `dhcp` / `static`, device `<port>.<vlan>`,
+an 8021q `config device` with `egress_qos_mapping 0:<prio>`); a routed IPTV
+connection or the multicast VLAN → `iptv` (DHCP on its VLAN, in the wan
+zone, firewall rules ISP-IPTV-IGMP / ISP-IPTV-Multicast, igmpproxy upstream);
+a VOIP-only connection on its own VLAN → `voip`; TR069-only connections are
+left alone. Only differing options are written, unknown options stay. PPPoE
+without a user name and static without address leave the WAN untouched. If
+the WAN was up and its settings changed, `easycwmp --wan-watch` restores the
+previous settings when the WAN is not up again within 3 minutes.
+
+**Firmware Download** (`1 Firmware Upgrade Image`, and any other file type
+except a configuration file), whatever `apply_all` says: the guard allows
+the RPC, so the ACS gets `DownloadResponse Status 1`; when easycwmpd runs
+the transfer, the data model fetches nothing and answers fault 9001, so the
+next session carries Inform events `7 TRANSFER COMPLETE` + `M Download` and
+`TransferComplete` with `FaultCode 9001 "Request denied"`. Why this answer:
+- A SOAP fault on the Download RPC itself is often retried by the ACS in the
+  same or the next session; an accepted RPC closes that exchange.
+- The result arrives the way every ACS correlates an operation (CommandKey
+  in TransferComplete), and 9001 is a definitive refusal, not a transient
+  transfer error (9010/9015/9017 invite retries).
+- Reporting success (FaultCode 0) would make easycwmpd exit (its success
+  path expects a reboot), leave SoftwareVersion unchanged, and reset an
+  upgrade campaign's retry counter: a version-driven policy would re-push
+  forever, each time "successfully". A failure counts against its retry
+  limit.
+- No reboot, so no `1 BOOT` that re-triggers boot-time policies.
+The record keeps the file type, size and server host only (never the URL
+path or credentials). Note: easycwmpd keeps a pending Download (URL and
+credentials) in `/etc/easycwmp/.backup.xml` until its DelaySeconds expire;
+that is upstream behaviour. `main.capture_firmware 1` (an owner-only
+recovery switch, off) still fetches, never flashes, as described in §4.
+
+**Vendor configuration file** (`3 Vendor Configuration File`): fetched into
+`/tmp/g2425g-cwmp-dl` (1 MB limit), read if it is TR-069
+ParameterValueStruct XML or `Path = Value` lines, filtered exactly like a
+SetParameterValues, then deleted. Other formats are recorded and nothing is
+applied. The success reply makes easycwmpd exit (it expects a reboot); procd
+restarts it and the TransferComplete (FaultCode 0) goes out then.
+
+**Reboot** is emulated: the client restarts with `1 BOOT` + `M Reboot`, the
+router keeps running. **FactoryReset** and **Upload** are refused (9001).
+
+Record: `/var/run/g2425g-cwmp/pushed.log` (tmpfs, last 500 entries, values
+only for non-secret names, at most 64 characters) and
+`/etc/g2425g-cwmp/pushed-summary.json` (0600: counts per category and
+result, the last 30 names, the last 5 firmware pushes; no values). syslog
+gets counts and names only. `cortex.voice status` returns both as
+`cwmp.pushed`; Settings › Management shows them.
+
 ## 6. Parameter mapping
 
 Instances follow the account's `instance` option. Writable unless noted;
@@ -367,7 +455,7 @@ these two.
 
 | Method | Arguments |
 |---|---|
-| `set_mode` | `mode` (off/voice-only/full), `allow_firmware_download` bool, `voice_only_mgmt` bool |
+| `set_mode` | `mode` (off/voice-only/provision/full), `allow_firmware_download` bool, `voice_only_mgmt` bool, `apply_all` bool |
 | `set_acs` | `url`, `username`, `password` (empty = keep), `periodic_enable`, `periodic_interval` (60–604800), `verify_tls`, `ca_bundle`, `discovery`, `provisioning_code`, `cr_port`, `cr_username`, `cr_password`, `lan_source`, `datamodel`, `interface`, `identity { source, manufacturer, oui, product_class, serial_number, model_name }` |
 | `set_account` | `id` (new id creates the account with the next instance, `source manual`, `line0`), `enabled`, `registrar`, `registrar_port`, `proxy`, `proxy_port`, `outbound_proxy`, `outbound_proxy_port`, `domain`, `user`, `auth_user`, `password` (empty = keep), `clear_password`, `display_name`, `transport`, `expiry`, `codec[]`, `dtmf_mode`, `line`, `source`, `sources{}`, `keep_source` (edited fields become `src_<f> manual` unless `keep_source` or listed in `sources`) |
 | `del_account` | `id` |

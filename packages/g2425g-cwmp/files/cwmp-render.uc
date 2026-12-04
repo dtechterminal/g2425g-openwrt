@@ -45,7 +45,7 @@ let g = (s, o, d) => c.get(CCONF, s, o) ?? d;
 let mode = g('main', 'mode', 'off');
 let summary = { mode, run: false, reason: null, port: null, wan_rule: null, lan_rule: null };
 
-if (!(mode in [ 'voice-only', 'full' ])) {
+if (!(mode in [ 'voice-only', 'provision', 'full' ])) {
 	summary.mode = 'off';
 	summary.reason = 'mode off';
 	print(summary, '\n');
