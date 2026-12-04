@@ -1,0 +1,25 @@
+#!/bin/sh
+# Older images guessed the panel wiring: GPIO1/22 were "WLAN" LEDs (GPIO1 is
+# really TEL1, GPIO22 lights nothing), GPIO7 was "red:los" (really the green
+# AUTH LED) and GPIO3 "green:phone" (the VOIP LED). The WLAN LEDs are the
+# radios' own (mt76-phyN). Move any uci LED that still names an old LED.
+
+. /lib/functions.sh
+
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "nokia,g-2425g" ] || exit 0
+
+fix() {
+	local sysfs
+	config_get sysfs "$1" sysfs
+	case "$sysfs" in
+	green:wlan-2ghz) uci set "system.$1.sysfs=mt76-phy0" ;;
+	green:wlan-5ghz) uci set "system.$1.sysfs=mt76-phy1" ;;
+	red:los) uci set "system.$1.sysfs=green:auth" ;;
+	green:phone) uci set "system.$1.sysfs=green:voip" ;;
+	esac
+}
+
+config_load system
+config_foreach fix led
+uci commit system
+exit 0

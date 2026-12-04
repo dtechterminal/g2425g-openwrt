@@ -1,0 +1,239 @@
+From 237ac8d4def43bf1c7f9ce6ab75ae75e43469e90 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Fri, 4 Dec 2026 23:57:11 +0530
+Subject: [PATCH] mt76: mt7663: drive the radio LED through the firmware
+
+On MT7663 the LED registers mt7615 programs have no visible effect, so
+the G-2425G's WLAN 5G LED never lit. Add two mt76 patches:
+
+- 106: a led_cfg debugfs knob that selects the chip LED pin and
+  polarity at runtime, used to find the board's wiring
+- 107: for MT7663, set the LED with the extended MCU command 0x17 the
+  vendor driver uses (brightness_set_blocking; blinking through the LED
+  core's software timer). MT7615 and MT7603 keep the register path.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...-mt7615-debugfs-knob-for-the-LED-pin.patch |  67 +++++++++
+ ...663-set-the-LED-through-the-firmware.patch | 135 ++++++++++++++++++
+ 2 files changed, 202 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch
+ create mode 100644 package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
+
+diff --git a/package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch b/package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch
+new file mode 100644
+index 0000000000..4aec2fbb0f
+--- /dev/null
++++ b/package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch
+@@ -0,0 +1,67 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] wifi: mt76: mt7615: debugfs knob for the LED pin
++
++Some boards wire the radio's activity LED to a chip LED pin other than
++pin 0, or active-low, and nothing documents which. Add a led_cfg debugfs
++file that selects the pin (bits 0-1) and polarity (bit 4) at runtime and
++re-applies the current brightness, so the wiring can be found by watching
++the LED instead of rebuilding the device tree for each guess.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++--- a/mt7615/debugfs.c	2026-12-04 21:37:50.565032917 +0530
+++++ b/mt7615/debugfs.c	2026-12-04 21:37:50.601137546 +0530
++@@ -247,6 +247,45 @@
++ DEFINE_DEBUGFS_ATTRIBUTE(fops_fw_debug, mt7615_fw_debug_get,
++ 			 mt7615_fw_debug_set, "%lld\n");
++ 
+++/*
+++ * Bring-up aid for boards whose WLAN LED wiring is unknown: bits 0-1 pick
+++ * the chip LED pin, bit 4 sets active-low. The LED is re-applied with its
+++ * current brightness through the normal LED path. The device tree "led"
+++ * node (led-sources, led-active-low) sets the same values at probe.
+++ */
+++static int
+++mt7615_led_cfg_set(void *data, u64 val)
+++{
+++	struct mt7615_dev *dev = data;
+++	struct led_classdev *cdev = &dev->mphy.leds.cdev;
+++
+++	if (!IS_ENABLED(CONFIG_MT76_LEDS))
+++		return -EOPNOTSUPP;
+++
+++	dev->mphy.leds.pin = val & 0x3;
+++	dev->mphy.leds.al = !!(val & 0x10);
+++	if (cdev->brightness_set_blocking)
+++		return cdev->brightness_set_blocking(cdev, cdev->brightness);
+++	if (!cdev->brightness_set)
+++		return -EOPNOTSUPP;
+++	cdev->brightness_set(cdev, cdev->brightness);
+++
+++	return 0;
+++}
+++
+++static int
+++mt7615_led_cfg_get(void *data, u64 *val)
+++{
+++	struct mt7615_dev *dev = data;
+++
+++	*val = dev->mphy.leds.pin | (dev->mphy.leds.al ? 0x10 : 0);
+++
+++	return 0;
+++}
+++
+++DEFINE_DEBUGFS_ATTRIBUTE(fops_led_cfg, mt7615_led_cfg_get,
+++			 mt7615_led_cfg_set, "0x%02llx\n");
+++
++ static int
++ mt7615_reset_test_set(void *data, u64 val)
++ {
++@@ -590,6 +629,7 @@
++ 	debugfs_create_file("reset_test", 0200, dir, dev,
++ 			    &fops_reset_test);
++ 	debugfs_create_file("ext_mac_addr", 0600, dir, dev, &fops_ext_mac_addr);
+++	debugfs_create_file("led_cfg", 0600, dir, dev, &fops_led_cfg);
++ 
++ 	debugfs_create_u32("rf_wfidx", 0600, dir, &dev->debugfs_rf_wf);
++ 	debugfs_create_u32("rf_regidx", 0600, dir, &dev->debugfs_rf_reg);
+diff --git a/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch b/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
+new file mode 100644
+index 0000000000..b1ea39997c
+--- /dev/null
++++ b/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
+@@ -0,0 +1,135 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] wifi: mt76: mt7663: set the LED through the firmware
++
++On MT7663 the LED registers mt7615 programs (MT_LED_CTRL/STATUS at
++0x80024000) have no visible effect: on the Nokia G-2425G no pin and
++polarity lights the 5 GHz LED, with the radio up or down. The vendor
++driver drives it with the extended MCU command 0x17 (AndesLedEnhanceOP,
++"iwpriv rai0 set led_setting=1-0-0-0-0-0-0-1" on that board: LED 1,
++mode 1 = on, mode 0 = off). Its LED 1 is wired active-low, which the
++polarity bit of the same command handles (led-active-low in the device
++tree); with it set, on, off and software blink were confirmed on the
++front panel.
++
++Send that command for MT7663. It sleeps, so register it as
++brightness_set_blocking, and leave blinking to the LED core's software
++timer, which ends in the same call. MT7615 and MT7603 keep the register
++path. The led_cfg debugfs knob uses whichever callback is registered.
++
++Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
++---
++--- a/mt76_connac_mcu.h	2026-12-04 21:59:17.686102534 +0530
+++++ b/mt76_connac_mcu.h	2026-12-04 21:59:17.716309261 +0530
++@@ -1300,6 +1300,7 @@
++ 	MCU_EXT_CMD_RED_ENABLE = 0x68,
++ 	MCU_EXT_CMD_CP_SUPPORT = 0x75,
++ 	MCU_EXT_CMD_SET_RADAR_TH = 0x7c,
+++	MCU_EXT_CMD_LED = 0x17,
++ 	MCU_EXT_CMD_SET_RDD_PATTERN = 0x7d,
++ 	MCU_EXT_CMD_MWDS_SUPPORT = 0x80,
++ 	MCU_EXT_CMD_SET_SER_TRIGGER = 0x81,
++--- a/mt7615/mt7615.h	2026-12-04 21:59:17.689788290 +0530
+++++ b/mt7615/mt7615.h	2026-12-04 21:59:17.716417942 +0530
++@@ -510,6 +510,13 @@
++ void mt7615_mac_work(struct work_struct *work);
++ int mt7615_mcu_set_rx_hdr_trans_blacklist(struct mt7615_dev *dev);
++ int mt7615_mcu_set_fcc5_lpn(struct mt7615_dev *dev, int val);
+++int mt7663_mcu_set_led(struct mt7615_dev *dev, u8 index, bool on,
+++		       bool active_low);
+++int mt7663_led_set_brightness(struct led_classdev *led_cdev,
+++			      enum led_brightness brightness);
+++int mt7663_led_set_blink(struct led_classdev *led_cdev,
+++			 unsigned long *delay_on,
+++			 unsigned long *delay_off);
++ int mt7615_mcu_set_pulse_th(struct mt7615_dev *dev,
++ 			    const struct mt7615_dfs_pulse *pulse);
++ int mt7615_mcu_set_radar_th(struct mt7615_dev *dev, int index,
++--- a/mt7615/mcu.c	2026-12-04 21:59:17.692250652 +0530
+++++ b/mt7615/mcu.c	2026-12-04 21:59:17.716569973 +0530
++@@ -1895,6 +1895,32 @@
++ 				 sizeof(req), true);
++ }
++ 
+++/*
+++ * MT7663 firmware owns the LED controller: the host LED registers that
+++ * mt7615 and mt7603 program have no visible effect. The vendor driver sets
+++ * the LED with this command (AndesLedEnhanceOP, "iwpriv rai0 set
+++ * led_setting=..."); mode 0 is off and 1 is on.
+++ */
+++int mt7663_mcu_set_led(struct mt7615_dev *dev, u8 index, bool on,
+++		       bool active_low)
+++{
+++	struct {
+++		__le32 index;
+++		u8 mode;
+++		u8 off_time;
+++		u8 on_time;
+++		u8 flags;	/* 1:0 blink mode, 5 band, 6 polarity, 7 tx blink */
+++	} __packed req = {
+++		.index = cpu_to_le32(index),
+++		.mode = on,
+++		.flags = active_low ? BIT(6) : 0,
+++	};
+++
+++	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(LED), &req,
+++				 sizeof(req), false);
+++}
+++EXPORT_SYMBOL_GPL(mt7663_mcu_set_led);
+++
++ int mt7615_mcu_set_fcc5_lpn(struct mt7615_dev *dev, int val)
++ {
++ 	struct {
++--- a/mt7615/init.c	2026-12-04 21:59:17.696250690 +0530
+++++ b/mt7615/init.c	2026-12-04 21:59:17.716675865 +0530
++@@ -534,6 +534,36 @@
++ }
++ EXPORT_SYMBOL_GPL(mt7615_led_set_brightness);
++ 
+++/* runs from the LED core's work item, so it may sleep for the MCU */
+++int mt7663_led_set_brightness(struct led_classdev *led_cdev,
+++			      enum led_brightness brightness)
+++{
+++	struct mt76_phy *mphy = container_of(led_cdev, struct mt76_phy,
+++					     leds.cdev);
+++	struct mt7615_dev *dev = container_of(mphy->dev, struct mt7615_dev,
+++					      mt76);
+++	int ret;
+++
+++	if (!mt76_connac_pm_ref(mphy, &dev->pm))
+++		return 0;
+++
+++	ret = mt7663_mcu_set_led(dev, mphy->leds.pin, !!brightness,
+++				 mphy->leds.al);
+++	mt76_connac_pm_unref(mphy, &dev->pm);
+++
+++	return ret;
+++}
+++EXPORT_SYMBOL_GPL(mt7663_led_set_brightness);
+++
+++/* no firmware blink timing is known; let the LED core blink in software */
+++int mt7663_led_set_blink(struct led_classdev *led_cdev,
+++			 unsigned long *delay_on,
+++			 unsigned long *delay_off)
+++{
+++	return -EOPNOTSUPP;
+++}
+++EXPORT_SYMBOL_GPL(mt7663_led_set_blink);
+++
++ int mt7615_register_ext_phy(struct mt7615_dev *dev)
++ {
++ 	struct mt7615_phy *phy = mt7615_ext_phy(dev);
++--- a/mt7615/pci_init.c	2026-12-04 21:59:17.700585287 +0530
+++++ b/mt7615/pci_init.c	2026-12-04 21:59:17.716720835 +0530
++@@ -74,7 +74,11 @@
++ 	INIT_WORK(&dev->reset_work, mt7615_mac_reset_work);
++ 
++ 	/* init led callbacks */
++-	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
+++	if (IS_ENABLED(CONFIG_MT76_LEDS) && is_mt7663(&dev->mt76)) {
+++		dev->mphy.leds.cdev.brightness_set_blocking =
+++			mt7663_led_set_brightness;
+++		dev->mphy.leds.cdev.blink_set = mt7663_led_set_blink;
+++	} else if (IS_ENABLED(CONFIG_MT76_LEDS)) {
++ 		dev->mphy.leds.cdev.brightness_set = mt7615_led_set_brightness;
++ 		dev->mphy.leds.cdev.blink_set = mt7615_led_set_blink;
++ 	}
+-- 
+2.56.1
+

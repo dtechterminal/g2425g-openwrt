@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+# Front-panel status LEDs; "/etc/init.d/g2425g-leds disable" turns them off.
+
+START=96
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/libexec/g2425g-leds
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
+
+stop_service() {
+	for led in green:pon green:auth green:wan-online green:voip green:tel-1; do
+		uci -q show system | grep -q "\.sysfs='$led'" && continue
+		[ -d "/sys/class/leds/$led" ] || continue
+		echo none > "/sys/class/leds/$led/trigger"
+		echo 0 > "/sys/class/leds/$led/brightness"
+	done
+}
+
+service_triggers() {
+	procd_add_reload_trigger system
+}
+
+reload_service() {
+	stop
+	start
+}

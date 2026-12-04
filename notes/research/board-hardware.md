@@ -89,6 +89,28 @@ The Nokia gpio_mgr.ko maps logical pins to SoC GPIOs per board. G2425GA shares i
 - The WLAN libs drive led id 14 for radio on/off, but id 14 is not in the G2425GA table. liboflt also issues `iwpriv ra0/rai0 led_setting`, so the WLAN LEDs may instead hang off the MT7603/MT7663 LED pins [O].
 - led_init sets logical 26 to mode 1 (unmapped on G2425GA).
 
+### Front panel, verified on hardware (2026-12-04)
+Each LED was lit alone while a camera watched the panel. Panel order: POWER LINK AUTH LAN1-4 WPS
+WLAN2.4G WLAN5G TEL1 TEL2 VOIP INTERNET USB. All SoC GPIO LEDs are active-low. [V]
+
+| Panel | Driven by | Linux LED | Note |
+|---|---|---|---|
+| POWER green / red | GPIO8 / GPIO28 | green:power / red:power | as the stock table |
+| LINK | GPIO6 | green:pon | |
+| AUTH (green) | GPIO7 | green:auth | the stock table's "LOS"; there is no red LOS LED |
+| LAN1-4 | GPHY LED1 pads 31/33/35/37 | mt7530-0:09..0c:green:lan-N | per-port in hardware (netdev offload) mode; forcing one on by hand lights all four (shared LED1 control block) |
+| WPS green / red | GPIO23 / GPIO5 | green:wps / red:wps | |
+| WLAN2.4G | MT7603 LED pin 0, active-low | mt76-phy0 | needs `led-active-low` in the wifi node |
+| WLAN5G | MT7663 LED 1, active-low, set by firmware command (ext cmd 0x17, as stock `led_setting`) | mt76-phy1 | the MT7663 ignores the host LED registers; mt76 patch 107 |
+| TEL1 | GPIO1 | green:tel-1 | the stock table's "WLAN 2.4G?" |
+| TEL2 | GPIO22, probably | | stock pairs GPIO1 (TEL1) with GPIO22; GPIO22 lights nothing at either level, so the LED is not fitted on this one-line unit. No other free GPIO lights it |
+| VOIP | GPIO3 | green:voip | |
+| INTERNET | GPIO10 | green:wan-online | |
+| USB | GPIO4 | green:usb | |
+
+GPIO22 (the stock table's "WLAN 5G?", most likely TEL2) lights nothing visible and is no longer declared.
+LINK, AUTH, INTERNET, VOIP and TEL1 are driven by the g2425g-leds service.
+
 ### Buttons (button_driver.ko g2425ga_btntbl; polled; flag low byte 1 = active-low [I])
 | Button | SoC GPIO | Linux key | Status |
 |---|---|---|---|
@@ -165,16 +187,16 @@ The Nokia gpio_mgr.ko maps logical pins to SoC GPIOs per board. G2425GA shares i
 - snand: partitions as §2 under the `econet,bmt` wrapper. ri/riback/flag/bosa/bootloader read-only. nvmem cells: macaddr@3e in ri, eeprom cells in extfs (§6).
 - gsw ports 1–4 = lan1–4. pinctrl: phy1..4_led1 on GPIO31/33/35/37.
 - gpio-keys(-polled): 0 reset, 34 wps, 30 rfkill, 32 lights_toggle (all GPIO_ACTIVE_LOW [I]).
-- gpio-leds: 8 power:green, 28 power:red, 6 pon, 7 los, 10 internet, 3 phone, 4 usb, 23 wps:green, 5 wps:red, 1 and 22 wlan? (GPIO_ACTIVE_LOW [I]).
+- gpio-leds: 8 power:green, 28 power:red, 6 pon (LINK), 7 auth, 10 internet, 3 voip, 4 usb, 23 wps:green, 5 wps:red, 1 tel-1 (all GPIO_ACTIVE_LOW [V], see "Front panel").
 - USB: enable xhci, VBUS regulator GPIO11 active-high.
 - PCIe0 → mt7603 (eeprom cell 0x400, mac +9); PCIe1 → mt7663 (eeprom cell 0x4da8, mac +13).
 
 ## 11. Open items
 1. NAND chip ID and ECC status: needs a UART boot log (or a RAM-boot of OpenWrt and its snand probe line).
-2. Physical label check for LAN2/LAN3 and for LED polarity/meanings (GPIO1/22 WLAN; GPIO7 vs GPIO10 colour).
+2. ~~Physical label check for LEDs~~ done 2026-12-04 (see "Front panel"). LAN2/LAN3 socket order not yet checked.
 3. Reset button = GPIO0: confirm by pressing during a RAM-boot (gpio debugfs).
 4. GPIO2 usage: dying-gasp power-off vs CSI reset; GPIO21/38 unknown.
-5. Whether WLAN LEDs are driven by the radios' own LED pins.
+5. ~~Whether WLAN LEDs are driven by the radios' own LED pins~~ yes (2026-12-04): MT7603 LED 0 and MT7663 LED 1, both active-low.
 6. BOSA control in mainline: no I2C driver for the EN7528 SIF. The xPON package must own it.
 
 ## Stock LED control: where to look (2026-12-01, read-only, from the stock rootfs backup)

@@ -1,0 +1,143 @@
+From c19a324d37f04379bf2efb1720a618147266ef86 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Fri, 4 Dec 2026 23:57:11 +0530
+Subject: [PATCH] econet: g-2425g: name the front-panel LEDs after their labels
+
+The LED nodes followed the stock LED table, which had the meaning of
+three GPIOs wrong. Each LED was lit alone on hardware to match pins to
+the panel labels:
+
+- GPIO7 is the green AUTH LED, not a red loss-of-signal LED
+- GPIO3 is VOIP (was "phone")
+- GPIO1 is TEL1, not WLAN 2.4G
+- GPIO22 lights nothing visible, so it is dropped (was WLAN 5G)
+
+TEL2 is not on any SoC GPIO. WLAN 2.4G and WLAN 5G are the radios' own
+LEDs: add "led" nodes to both wifi nodes (active-low; the MT7663 uses
+chip LED 1, set through the firmware by mt76 patch 107) and point the
+board.d WLAN triggers at mt76-phy0 / mt76-phy1. LINK, AUTH, INTERNET,
+VOIP and TEL1 are driven from PON, WAN and phone state by the
+g2425g-leds package.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../econet/base-files/etc/board.d/01_leds     |  6 ++-
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts | 45 +++++++++++++------
+ 2 files changed, 35 insertions(+), 16 deletions(-)
+
+diff --git a/target/linux/econet/base-files/etc/board.d/01_leds b/target/linux/econet/base-files/etc/board.d/01_leds
+index fcdd325bc3..6df2b78c75 100644
+--- a/target/linux/econet/base-files/etc/board.d/01_leds
++++ b/target/linux/econet/base-files/etc/board.d/01_leds
+@@ -41,8 +41,10 @@ nokia,g-2425g)
+ 	ucidef_set_led_netdev "lan3" "lan3" "mt7530-0:0b:green:lan-3" "lan3" "link tx rx"
+ 	ucidef_set_led_netdev "lan4" "lan4" "mt7530-0:0c:green:lan-4" "lan4" "link tx rx"
+ 	ucidef_set_led_usbport "usb" "USB" "green:usb" "usb1-port1" "usb2-port1"
+-	ucidef_set_led_wlan "wlan2g" "WLAN 2.4G" "green:wlan-2ghz" "phy0tpt"
+-	ucidef_set_led_wlan "wlan5g" "WLAN 5G" "green:wlan-5ghz" "phy1tpt"
++	# The radios drive their own panel LEDs. LINK, AUTH, INTERNET, VOIP and
++	# TEL1 follow PON, WAN and phone state from /etc/init.d/g2425g-leds.
++	ucidef_set_led_wlan "wlan2g" "WLAN 2.4G" "mt76-phy0" "phy0tpt"
++	ucidef_set_led_wlan "wlan5g" "WLAN 5G" "mt76-phy1" "phy1tpt"
+ 	;;
+ esac
+ 
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index a49f2f301f..66b9e59134 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -115,27 +115,38 @@
+ 			gpios = <&pinctrl 28 GPIO_ACTIVE_LOW>;
+ 		};
+ 
++		/*
++		 * Front-panel labels were matched to pins by lighting each LED alone
++		 * on hardware (2026-12-04). The stock LED table had the meanings of
++		 * GPIO1, GPIO3 and GPIO7 wrong. GPIO22 lights nothing visible and
++		 * TEL2 is not on any SoC GPIO, so neither is declared.
++		 */
++
++		/* LINK */
+ 		led-pon {
+ 			color = <LED_COLOR_ID_GREEN>;
+ 			function = "pon";
+ 			gpios = <&pinctrl 6 GPIO_ACTIVE_LOW>;
+ 		};
+ 
+-		led-los {
+-			color = <LED_COLOR_ID_RED>;
+-			function = "los";
++		/* AUTH (green; there is no red loss-of-signal LED) */
++		led-auth {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "auth";
+ 			gpios = <&pinctrl 7 GPIO_ACTIVE_LOW>;
+ 		};
+ 
++		/* INTERNET */
+ 		led-internet {
+ 			color = <LED_COLOR_ID_GREEN>;
+ 			function = LED_FUNCTION_WAN_ONLINE;
+ 			gpios = <&pinctrl 10 GPIO_ACTIVE_LOW>;
+ 		};
+ 
+-		led-phone {
++		/* VOIP */
++		led-voip {
+ 			color = <LED_COLOR_ID_GREEN>;
+-			function = "phone";
++			function = "voip";
+ 			gpios = <&pinctrl 3 GPIO_ACTIVE_LOW>;
+ 		};
+ 
+@@ -159,18 +170,13 @@
+ 			gpios = <&pinctrl 5 GPIO_ACTIVE_LOW>;
+ 		};
+ 
+-		/* Meaning inferred from the stock LED table, not proven */
+-		led-wlan2g {
++		/* TEL1. WLAN2.4G and WLAN5G are the radios' own LEDs (wifi nodes). */
++		led-tel1 {
+ 			color = <LED_COLOR_ID_GREEN>;
+-			function = LED_FUNCTION_WLAN_2GHZ;
++			function = "tel";
++			function-enumerator = <1>;
+ 			gpios = <&pinctrl 1 GPIO_ACTIVE_LOW>;
+ 		};
+-
+-		led-wlan5g {
+-			color = <LED_COLOR_ID_GREEN>;
+-			function = LED_FUNCTION_WLAN_5GHZ;
+-			gpios = <&pinctrl 22 GPIO_ACTIVE_LOW>;
+-		};
+ 	};
+ 
+ 	reg_usb_vbus: regulator-usb-vbus {
+@@ -240,6 +246,11 @@
+ 		nvmem-cells = <&macaddr_ri 9>, <&eeprom_extfs_a0044>;
+ 		nvmem-cell-names = "mac-address", "eeprom";
+ 		ieee80211-freq-limit = <2400000 2500000>;
++
++		/* WLAN2.4G, on the chip's LED pin 0 */
++		led {
++			led-active-low;
++		};
+ 	};
+ };
+ 
+@@ -253,6 +264,12 @@
+ 		nvmem-cells = <&macaddr_ri 13>, <&eeprom_extfs_e0044>;
+ 		nvmem-cell-names = "mac-address", "eeprom";
+ 		ieee80211-freq-limit = <5000000 6000000>;
++
++		/* WLAN5G, chip LED 1, set through the firmware (mt76 patch 107) */
++		led {
++			led-sources = <1>;
++			led-active-low;
++		};
+ 	};
+ };
+ 
+-- 
+2.56.1
+

@@ -71,6 +71,8 @@ CONFIG_PACKAGE_en75xx-fxs-bench-test=y
 CONFIG_PACKAGE_g2425g-cwmp=y
 CONFIG_PACKAGE_g2425g-fxs=y
 CONFIG_PACKAGE_g2425g-gpon=y
+# Front-panel LINK/AUTH/INTERNET/VOIP/TEL1 LEDs and the old-WLAN-LED uci migration.
+CONFIG_PACKAGE_g2425g-leds=y
 # Native IMS/VoLTE (Jio provisioner + profile). =m: installed on demand, default
 # mode=off. No Rust binary. Depends on g2425g-voice + curl + ucode mods; the AMR
 # codec (asterisk-codec-amr) is selected separately above, not a hard dependency.
