@@ -665,3 +665,21 @@ Next:
 Leftovers until the next reboot / optics power cycle: chip-SCU 0x15C bit 21 (PON pad mux); the UX3320 volatile
 registers now hold the replayed RX init (bank 6, 47 bank-3 settings) and 0x6E = 0x42 (soft TX disable on). Those
 writes are volatile and go at the next power cycle. All modules unloaded, WAN_CONF back to 3, router `/tmp` cleaned.
+
+## Identity override and the PON port as WAN (web UI)
+
+- `/etc/config/g2425g-gpon` (package g2425g-gpon, mode 0600, conffile):
+  `config identity 'identity'` with `serial` (vendor ID + 8 hex digits),
+  `ploam_password` (G.984 password up to 10 characters / 20 hex digits, or a
+  G.987/G.9807 registration ID up to 36 characters / 72 hex digits), `loid`,
+  `loid_password`. Empty means "use the ONU's own". Typed in by the owner
+  under Settings › Internet › Advanced › GPON Identity Override (staged UCI,
+  ACL group `cortex-gpon-identity`); the fields are never filled from the
+  unit's own identity. Nothing reads it yet: registration (O3 → O5) does not
+  exist while the stack is receive-only; when it does, it should take the
+  serial number and PLOAM password from here first and fall back to `ri`.
+- Settings › Internet offers the fibre port as a WAN port next to the
+  Ethernet ports, as device `pon0` (the datapath plan in §6). Choosing it
+  needs an explicit "stays down until fibre upstream works" confirmation;
+  the connection is saved (proto, VLAN `pon0.<vid>`, PPPoE) and stays down.
+  Nothing in the UI or the packages enables the laser.

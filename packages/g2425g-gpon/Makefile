@@ -7,8 +7,9 @@
 #   ux3320           UX3320 optics controller @0x51 (UX3320S0 on the G-2425G), read-only
 #   phy-airoha-xpon, phy-airoha-xpon-en7528   EN7528 PON PHY
 #   gpon-rxmon       downstream-only GPON MAC monitor, held at O2
-# plus /usr/sbin/g2425g-gpon (manual load/unload/status) and the rpcd
-# ucode object cortex.gpon (status, read-only).
+# plus /usr/sbin/g2425g-gpon (manual load/unload/status), the rpcd
+# ucode object cortex.gpon (status, read-only) and /etc/config/g2425g-gpon
+# (an owner-typed ONU identity override, 0600; not used while RX-only).
 #
 # Source: the GPL-2.0-only drivers of
 #   https://github.com/Sirherobrine23/airoha_kernel  branch airoha_all
@@ -27,7 +28,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-gpon
 PKG_VERSION:=0.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0-only GPL-2.0
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -105,6 +106,13 @@ define Package/g2425g-gpon/description
  /usr/sbin/g2425g-gpon loads the RX-only GPON modules by hand and prints
  their status; the rpcd ucode object cortex.gpon (method status) reports
  RX power, temperature, supply, LOS, sync and ONU state read-only.
+ /etc/config/g2425g-gpon holds an optional ONU identity override
+ (serial number, PLOAM password or registration ID, LOID) typed in by
+ the owner, for registration once upstream exists.
+endef
+
+define Package/g2425g-gpon/conffiles
+/etc/config/g2425g-gpon
 endef
 
 define Build/Prepare
@@ -117,10 +125,18 @@ define Build/Compile
 endef
 
 define Package/g2425g-gpon/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/share/rpcd/ucode $(1)/usr/share/rpcd/acl.d
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/share/rpcd/ucode $(1)/usr/share/rpcd/acl.d $(1)/etc/config
+	$(INSTALL_CONF) ./files/g2425g-gpon.config $(1)/etc/config/g2425g-gpon
 	$(INSTALL_BIN) ./files/g2425g-gpon.sh $(1)/usr/sbin/g2425g-gpon
 	$(INSTALL_DATA) ./files/cortex-gpon.uc $(1)/usr/share/rpcd/ucode/cortex-gpon.uc
 	$(INSTALL_DATA) ./files/cortex-gpon.acl.json $(1)/usr/share/rpcd/acl.d/cortex-gpon.json
+endef
+
+define Package/g2425g-gpon/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+chmod 0600 /etc/config/g2425g-gpon
+exit 0
 endef
 
 $(eval $(call KernelPackage,g2425g-sif-i2c))
