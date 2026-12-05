@@ -7,8 +7,9 @@ OpenWrt (Linux 6.18) for the Nokia G-2425G-A, with Cortex, a UniFi-style web UI.
 the box's second firmware slot. Stock stays in slot A, and the box goes back to it by itself if
 OpenWrt fails to boot.
 
-> **Experimental.** It works as a LAN router or access point. **GPON (fibre) doesn't work yet**,
-> so it can't replace the ONT on a fibre line.
+> **Experimental.** It works as a router or access point, and since v2026.12.9 it can run the
+> Internet over GPON fibre itself, without the ONT. Fibre is tested on one provider's line (Nokia OLT,
+> PPPoE) ([details](notes/research/gpon.md#133-o5-omci-data-path-and-pppoe-gpon-works-end-to-end-2026-12-05-1900-2230)).
 
 ## Why this firmware
 
@@ -25,7 +26,7 @@ OpenWrt fails to boot.
 | Board LEDs and buttons | ✅ | ❌ LEDs unmapped | ✅ |
 | Offload | ✅ hardware NAT, QoS | ❌ | ✅ hardware NAT (turns itself off if it gets stuck), flow offload, crypto engine |
 | Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 your box's firmware + Asterisk |
-| GPON fibre | ✅ | ❌ | ❌ |
+| GPON fibre | ✅ | ❌ | 🧪 PPPoE over GPON, one provider tested; no offload yet |
 
 Details: [the community port](notes/research/community-port.md), [upstream OpenWrt](notes/research/upstream-openwrt.md).
 
@@ -86,7 +87,7 @@ Demo data. [How these are made](tools/ui/screenshots.py).
 | Cortex UI, speed test, latency monitor, update notifications | ✅ |
 | SQM, WireGuard, adblock-fast, UPnP, DDNS, bandwidth monitor | ✅ |
 | Phone port (FXS) and SIP | 🧪 needs firmware from your own box, see [Phone port](#phone-port-fxs) |
-| GPON / fibre | ❌ [research](notes/research/gpon.md) |
+| GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, [notes](notes/research/gpon.md) |
 
 ## Install
 

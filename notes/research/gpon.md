@@ -517,7 +517,7 @@ Hardware layer:
 | ONU activation beyond O2 (O3 = HW answers SN requests) | `gpon-rxmon.c` `rxmon_set_activation` | only O1/O2 writable; poll halts if the HW state leaves O1/O2 |
 | Serial number / Vendor-ID / ONU-ID / EqD | rxmon `mac_start` | written as 0 / 0 / 0xff (unassigned) / 0; RI and bosa are never read |
 | PLOAM upstream (SN response, ranging, password, acks) | MAC PLOAMu FIFO 0x50/0x54 | no code writes it; an INT upstream-sent bit halts rxmon |
-| OMCI / GEM upstream, upstream DMA | MBI/MPI stop, no QDMA/WAN DMA code, econet-eth untouched | datapath stopped at start; MAC TX burst/GEM and PHY TX frame/burst counters are interlocks (any change halts) |
+| OMCI / GEM upstream, upstream DMA | MBI RX/TX and MPI TX stop (MPI RX released since 12.11 so the MAC decodes downstream), no QDMA/WAN DMA code, econet-eth untouched | datapath stopped at start; clearing any held stop bit halts; MAC TX burst/GEM and PHY TX frame/burst counters are interlocks (any change halts) |
 | US FEC | GBL_CFG bit 16 | cleared |
 | Halt | `rxmon_halt` | O1, MBI/MPI stop, IRQs off, PHY off, never restarts |
 
@@ -666,6 +666,152 @@ Leftovers until the next reboot / optics power cycle: chip-SCU 0x15C bit 21 (PON
 registers now hold the replayed RX init (bank 6, 47 bank-3 settings) and 0x6E = 0x42 (soft TX disable on). Those
 writes are volatile and go at the next power cycle. All modules unloaded, WAN_CONF back to 3, router `/tmp` cleaned.
 
+### 12.10 Downstream sync on OpenWrt after a warm reboot from stock (2026-12-05)
+
+Sequence: one-shot boot into stock (TR-069 egress blocked, `tr`/`tr_saas` killed), read-only look, then the owner
+re-plugged the fibre, then a warm reboot back to OpenWrt (slot B re-committed afterwards). Laser held off throughout on
+OpenWrt (GPIO21 high, soft TX disable on, all upstream counters 0).
+
+**Stock, before the re-plug** (raw output private, in `backups/`):
+- `/proc/pon_phy/info`: "unplug", RX_SYNC 0, PHYSTA1 0xf1919: the same state 3 OpenWrt saw in 12.8/12.9.
+- `bob ddm`: RX power -40 dBm (ADC 0), Rx/Tx power low alarms; `/proc/gpon/stage_chk_cnt` `to1_timeout_cnt:20`.
+- G_ACTIVATION 0x1, no GEM/GTC counters. So stock saw no light either: **the fibre was the problem, not our stack.**
+- `bob cfg`: BOSA type 2 (super-TIA), loop type 0, Vbr set point and APD R1/R2 present (values not recorded here).
+- Stock's own kernel log is full of `phy_I2C_read/write return value = 0` errors at device 0x70. Normal noise for it.
+- Stock writes `commit = 0` to the flag on its own boot, so after any stock visit slot B must be re-committed from
+  OpenWrt (`g2425g-bootflag commit-slot1`).
+
+**OpenWrt, after the re-plug and warm reboot** (the UX3320 still held stock's full volatile setup, per-unit APD bias
+included):
+
+| step | result |
+|---|---|
+| `load optics` | `rx_power_nw` = 4300 (about -23.7 dBm, uncalibrated, steady). The first non-zero RX power ever read here. `rx_los` (0x6E bit 1) = 1 regardless. |
+| `load phy` with `pon_pinmux=1` | `sync=1` within 5 s, about 8,100 frames/s (the 125 us GPON frame rate), `ds_lof` 0, `sync_losses` 0 over 30 s |
+| `load mac` (held at O2) | GTC frames counted at line rate (`ds_gtc_delta`), one superframe counter latched, `mac_int_seen` 0x20100081. `ploam_total` 0, `upstream_overhead_seen` 0, `ds_superframe_delta` 0. |
+| upstream | `us_mac_bursts`, `us_mac_gem`, `us_phy_frames`, `us_phy_bursts` all 0 throughout |
+
+Reading:
+- The PHY and MAC receive path works on OpenWrt once the optics are configured and light is present.
+- The 12.9.1 question is answered: the 12.9 receiver was blind because of the dark fibre and/or the missing per-unit
+  bank-3 registers. A cold boot straight into OpenWrt still has no stock chip setup, so it has to be re-tested.
+- PLOAM 0 with GTC frames flowing points at the monitor's PLOAM readout, not the line. The OLT broadcasts
+  Upstream_Overhead to O2 ONUs regularly. The same goes for the frozen superframe value.
+
+Next:
+1. Fix the rxmon PLOAM/superframe readout (compare with stock `gpon.ko`'s PLOAM receive path) until Upstream_Overhead
+   and the PON-ID show up.
+2. Cold-boot test: power cycle straight into OpenWrt, then optics plus `rx_init` and the PHY, to see whether the 47
+   constant bank-3 settings are enough or whether the per-unit APD registers are needed.
+3. Only then the TX stage (12.6 item 3), with the owner present.
+
+### 12.11 Downstream PLOAM decoded: MPI RX was stopping the MAC (2026-12-05)
+
+Same boot as 12.10, about 2 hours later (warm optics state kept, no power cycle). Laser off throughout, MAC held at O2.
+
+What was wrong:
+- `PLOAMd_FIFO_STS` (0x058) reads `0x00120000` on the EN7528. The reference driver's `PLOAMd_FIFO_USED_MASK` (bits 7:0,
+  from EN7523) is right here too: bits 7:0 were 0 because the FIFO really was empty. A pop probe (debugfs
+  `ploam_probe`) returned zeros with the status unchanged. Bits 23:16 (0x12 = 18 words, 6 messages) look like the
+  FIFO depth.
+- The `mac_int_seen` bit 0 in 12.10 was stock's leftover status, cleared at start and never set again.
+- rxmon set all four `GPON_MBI_MPI_STOP` (0x160) bits. The reference driver marks the EN7528 `gpon_has_mpi` and
+  releases MPI before the MAC runs. With **MPI RX** stopped (`MPI_RX_STOP_DONE`, bit 30, set) the MAC counts GTC
+  frames (0x308) but decodes nothing: no PLOAMd, superframe counter (0x358) frozen.
+
+Fix (`gpon-rxmon.c`): release MPI RX only. MBI RX/TX (GEM traffic to the frame engine) and MPI TX (upstream) stay
+stopped, and a new interlock halts the monitor if any of those three bits is ever cleared. 0x160 now reads
+`0x81000101` (MPI TX stop done, MPI TX, MBI TX, MBI RX).
+
+Result over 84 s (no sync loss, every upstream counter 0, MAC at O2):
+
+| | |
+|---|---|
+| superframe counter | runs at the frame rate (`ds_superframe_delta` = `ds_gtc_delta`, about 8,000/s) |
+| PLOAMd | 48 messages, all broadcast: 24 Upstream_Overhead, 24 Extended_Burst_Length (a pair about every 3.5 s) |
+| PON-ID (0x15) | not sent by this OLT |
+| unicast to other ONUs | 0: the MAC filters by ONU-ID (0xFF, unassigned) itself |
+
+Also added (root-only debugfs, bring-up aids): `regs`, a read-only dump of the named MAC registers without the FIFO
+data ports, MIB windows or identity registers; `ploam_probe`, which pops one message and prints only the FIFO status,
+ONU-ID and type (payloads can carry other ONUs' serial numbers).
+
+Next:
+1. Decode and keep the Upstream_Overhead fields (guard bits, preamble types 1-3, delimiter, pre-assigned delay, power
+   level). Registration needs them: they are OLT parameters, not identity.
+2. Cold-boot test (needs a power cycle by the owner): optics + `rx_init` + PHY + MAC from a blank UX3320, to see whether
+   the 47 constant bank-3 settings are enough.
+3. TX stage (12.6 item 3), with the owner present.
+
+### 12.12 Cold boot: the constant RX init is enough (2026-12-05)
+
+The owner power-cycled the router, which booted straight into OpenWrt, so the UX3320 started blank (pin sense 0). Laser
+off throughout: GPIO21 high, soft TX disable on, bias 0, TX power 0, all upstream counters 0.
+
+| step | result |
+|---|---|
+| optics + PHY (`pon_pinmux=1`), no RX init | `phy_ready` 0, `sync` 0, no frames. A blank chip is not enough. The RX power register reads a meaningless default. |
+| `rxinit` bank 6 (93) + bank 3 (47) | both batches written, the laser-off check passed after every byte, `tx_disable_pin` back to 1 |
+| PHY | `sync=1` within 8 s, about 7,200 frames/s, LOF 0 |
+| MAC (held at O2, MPI RX released) | 30 s: superframe counter = GTC count (about 7,850/s), 18 PLOAMd (9 Upstream_Overhead, 9 Extended_Burst_Length), no sync loss |
+
+- **No per-unit calibration is needed to receive.** The 33 per-unit bank-3 registers (12.9) stay untouched; the 12.9
+  blindness was the dark fibre.
+- The batches come from `gpon/tools/ux3320_rx_batches.py`: it takes a `ux3320_emu.py` image and the allow-list in
+  `ux3320.c`. The values are stock constants for loop mode 2, derived from the stock module. (Since §13.3 they ship as defaults; at the time they lived only in a
+  private directory and the router's `/tmp`.)
+- Open: a firmware that brings the PON up at boot needs these 140 values on the router without shipping them in the
+  image. Options: derive them on the box from the stock module in slot A, or have the owner supply them once.
+
+Next:
+1. Decode the Upstream_Overhead fields (12.11 next 1).
+2. TX stage (12.6 item 3), with the owner present.
+
+### 12.13 The OLT's burst parameters (2026-12-05)
+
+rxmon now keeps the last Upstream_Overhead (G.984.3 9.2.3.1) and Extended_Burst_Length (9.2.3.20) and prints them in
+`status`. These are OLT settings broadcast to every ONU, not identity. Read receive-only, laser off:
+
+| field | value |
+|---|---|
+| guard time | 32 bits (MAC reset value, 0x094 = 0x20) |
+| preamble type 1 / type 2 | 0 / 0 bits |
+| preamble type 3 pattern | 0xAA |
+| delimiter | 0xAB6073 (24 bits; MAC 0x0A0 = 0x18) |
+| options (octet 10) | 0x00: pre-assigned EqD not used, SN mask off, 0 extra SN transmissions, power level mode 0 |
+| pre-assigned delay | 0 |
+| Extended_Burst_Length | type 3 preamble 121 bytes before ranging, 55 bytes after |
+
+Plan for the TX stage (owner, 2026-12-05: no power meter, use stock for comparison): stock sets up the UX3320
+completely, laser calibration included. A warm reboot into OpenWrt keeps that volatile setup, so OpenWrt never writes
+laser calibration. Its DDM TX power and bias are compared with stock's own readings (TX about +2.4 dBm) before
+registration is allowed to continue. After every stock visit with the fibre live, check slot B for an OMCI software
+download overwrite (it happened on 12-05).
+
+### 12.14 Stock reference for the TX stage (2026-12-05 04:03)
+
+One-shot stock visit, TR-069 blocked. Stock registered (G_ACTIVATION 0x5 = O5) within 2 minutes of booting. Its own
+`bob ddm`, sampled every 20 s for 2 minutes:
+
+| | stock, O5 |
+|---|---|
+| TX bias | 12.65-12.99 mA |
+| TX modulation | 39.19 mA |
+| TX power | 1706-1754 uW (+2.3 to +2.4 dBm) |
+| RX power | 4.2-4.3 uW (-23.7 dBm) |
+| IC / BOSA temperature | 75-76 / 56 C |
+| TX_FAIL / ROGUE_ONU | 0 / 0 |
+
+These are the pass marks for OpenWrt's first laser-on: TX power within 1 dB of +2.4 dBm and bias within about 20 % of
+12.8 mA, otherwise laser off.
+
+**The OLT rewrote slot B again in this 4-minute visit.** The flag was armed for slot B (ARMED). Stock in slot A then
+took an OMCI software download into the standby slot: slot B's header was stock IJJK06 again, and the board came back
+on stock. Slot B was rewritten from stock (slotwrite VERIFY OK), and the router booted OpenWrt and was re-committed. The
+fresh UBI overlay lost the config and the UI files installed by hand; config.tgz was restored.
+**Every stock visit on the live PON costs a slot B rewrite.** The UX3320 keeps stock's volatile setup across OpenWrt
+warm reboots, so no further stock visits are needed until the next power cut.
+
 ## Identity override and the PON port as WAN (web UI)
 
 - `/etc/config/g2425g-gpon` (package g2425g-gpon, mode 0600, conffile):
@@ -683,3 +829,235 @@ writes are volatile and go at the next power cycle. All modules unloaded, WAN_CO
   needs an explicit "stays down until fibre upstream works" confirmation;
   the connection is saved (proto, VLAN `pon0.<vid>`, PPPoE) and stays down.
   Nothing in the UI or the packages enables the laser.
+
+## 13. Upstream TX bring-up log (2026-12-05)
+
+Status: the ONU reaches O3 with the laser on and the right Upstream_Overhead
+(guard 20, preamble/delimiter from the OLT, PHY oper state "ranging"), the
+MAC sees SN requests arrive (SN_MSG_CFG[11:0] keeps re-rolling in O3), but it
+never transmits: TX_BST_CNT 0x310 = 0, max TX FIFO 0x230 = 0, received grant
+status 0x234 = 0, TX power and bias stay 0. TO1 expires every time.
+
+Matched to the stock O5 read-back (no effect on its own or together):
+
+| change | where | stock value |
+|---|---|---|
+| internal delay from the RX probe | MAC 0x208 [31], [27:16] | computed per load |
+| guard 20 bits, ignore OLT value | PHY 0x404 | 20 |
+| SN TX power mode 0 | MAC 0x0b8 | 0 |
+| flexible ONU capability bit 26 | MAC 0x200 | 0x060000e9 |
+| idle GEM threshold 0x1a | MAC 0x20c | 0x1a |
+| software RDI off | MAC 0x264 bit 8 | clear |
+| MAC 0x0e4[7:0] | MAC 0x0e4 | 10 |
+| DBA block size 48 (bit-reversed code) | MAC 0x004[7:0] | 0xd4 |
+| MBI TX and RX released while lit | MAC 0x160 | 0 |
+| GPIO27 (LED_PHY_TX_POWER_DISABLE) low while lit | GPIO | low |
+| chip SCU bits from gpon_init | 0x1fa200e4 bit 8, 0x1fa200ec bit 1 | set |
+| QDMA1 PSE buffer threshold (gpon_init_qdma_tx_buff) | QDMA1+0x90 | 0x800400e0 |
+| QDMA1 TX/RX DMA enable | QDMA1+0x04 bits 0, 2 | set |
+| Ana_Power_Saving(1) from phy_dev_init | PHY 0x150 bit 8, 0x1a0[19:16] | 0xe100, 0x00900006 |
+
+All of these are test parameters (`stock_pre_o3`, `stock_o5_cfg`,
+`ana_power_saving`, ...); the ones touching other drivers' blocks are
+restored at unload.
+
+Facts established from the stock modules:
+
+- ECNT hook 26 is phy.ko `pon_phy_api_dispatch`, not the frame engine.
+  `gpon_dev_init_reset` calls it with set-cmd 4 (`phy_dev_init`) and 8
+  (`phy_trans_model_setting`, which only writes PHY 0x138 = 0x14f).
+- On O3/O4 entry stock calls set-cmd 0x12 = `phy_trans_tx_setting`, which
+  touches PHY 0x138 bits 4/7/5 only; 0x138 is 0x14f on both sides.
+- `gponDevSwReset` pulses GPON_MAC_SET 0x3a0 bit 0; `gponDevResetAllocId`
+  writes 0x00ff00ff to all eight TCONT slots 0x020..0x03c (ours leaves
+  slots 1..7 at 0).
+- MAC 0x120 is an indirect table port (index[11:0], table[18:16], write
+  bit 24, done bit 30); stock only uses it for GEM counters.
+- PHY TX counters 0x434/0x438 read 0 on stock at O5 too (not enabled).
+- QDMA1 on OpenWrt: rings exist (econet-eth creates both QDMAs) but DMA is
+  enabled only by `en75_qdma_use()` from a GDM2 netdev open, and gmac1 is
+  disabled in the DT. Needed later for OMCI/data anyway.
+
+Not yet matched: MAC 0x3a0 bit 23 (stock 0x00800001), TCONT slots 1..7 =
+0x00ff00ff, INT_ENABLE 0x77ff0bfd, the MAC software reset before O1, and
+the GEM/TCONT/queue setup that `gpon_qos_init` / `xpon_set_qdma_qos` do
+through QDMA1 hooks.
+
+Reading PHY 0x3028 (outside the 0x600 PHY window used by the ONU driver)
+with devmem on OpenWrt hangs the box (watchdog reset); stay on the
+allowlist.
+
+### 13.1 First upstream bursts (2026-12-05 ~16:00)
+
+- **MBI must stay stopped in O3.** `mbi_tx_release`/`mbi_rx_release` (released
+  on all earlier loads) block grant reception; the reference driver keeps MBI
+  stopped and releases only MPI TX for PLOAM. With MBI stopped the MAC
+  receives SN grants and sends Serial_Number_ONU bursts.
+- Laser-off O3 probe (`dark_o3` sysfs, root only, MPI TX released with
+  GPIO21 high and the optics soft-disabled): SN_REQ_RECV (INT bit 2) fires,
+  the MAC sends 5 bursts per O3 entry (0x310 +5) and the PHY serialises them
+  (PHY 0x434/0x438 +5 after the bit-3 latch). The whole digital TX path works.
+- One real arm (light on) sent 15 bursts; the OLT sent no Assign_ONU_ID.
+- Grants per 3 s O3 window: about 3/3 with a zero serial, about 1/3 with the
+  unit's serial (small sample); MAC 0x234 is a latched flag, not a count.
+- OLT Upstream_Overhead here: guard 32, T1 = T2 = 0, T3 pattern 0xaa,
+  delimiter 0xab6073, options 0 (no SN mask, no pre-assigned EqD, no power
+  levelling), pre-assigned delay 0. PHY 0x408 = O3/O4 121, O5 55 bytes.
+- Chip SCU 0x15c bit 0 (first write in stock `phy_dev_init`, |= 0x00200001)
+  was clear on OpenWrt; now set by the ONU PHY driver through the chip-scu
+  syscon (restored at PHY exit).
+- QDMA1 DMA enable plus the stock INT_ENABLE mask together caused a softirq
+  soft lockup at load (watchdog reset). Both stay off.
+- Rogue guard works: bursts counted with the laser logically off halt the
+  ONU ("upstream burst counters moved while the laser is off").
+
+Open: why the OLT does not answer the Serial_Number_ONU bursts (burst
+timing vs the OLT's quiet window, guard 20 vs the OLT's 32, optical level
+during short O3 bursts). Next evidence: a live register trace of stock's
+O2 -> O3 -> O4 transition.
+
+### 13.2 Stock re-registration trace and the arm/probe split (2026-12-05 ~16:30-18:00)
+
+**Stock trace.** A static, read-only poller (`regtrace`, mmap of /dev/mem with PROT_READ) ran on stock
+while `/proc/gpon/debug` drove `gpon startup 0` then `gpon startup 1`. Stock's debug handler parses
+`"%s %s %x"`; `msg act 1` turns on its activation log. The poller has to run at `nice 19`: un-niced,
+it starved stock's watchdog and the box rebooted. At nice 19, stock's kernel starves it for
+0.4-1.6 s at a time, so O3/O4 (stock goes O2 to O5 in under 4.6 s) fall into a gap. The O2-entry
+write set is complete, though:
+
+| reg | stock at O2 entry | our driver |
+|---|---|---|
+| MAC 0x00c INT_ENABLE | 0x77ff0bfd | 0 |
+| MAC 0x160 MBI/MPI stop | 0 (all released) | 0x81000101 |
+| MAC 0x3a8 | 0xffffffff | 0x0000ffff |
+| MAC 0x0b8 SN_MSG_CFG | tx-power mode 0 | 0 (param) |
+| MAC 0x0e4, 0x200, 0x20c, 0x264, 0x004 | 0x0a, bit 26, 0x1a, bit 8 clear, 0xd4 | same (stock_o5_cfg) |
+| PHY 0x408 at Upstream_Overhead | **0x00073779** (bits 18:17 = 3) | 0x00053779 (2) |
+
+Stock keeps PHY 0x408[18:17] = 3 through O3, O4 and O5. Parameter `o3_phy_oper` (default 3) now
+matches it, and `hw_set_t3` re-applies it after the extended-preamble helper, which always selects 2.
+
+Stock never touches GPIO21 or GPIO27 across O5, O1, O2, O5. GPIO21 stays low (driven), and GPIO27
+is an input reading high (OE clear). Parameter `tx_power_gpio=0` leaves GPIO27 alone as stock does.
+It did not change the result below.
+
+**The split.** The OLT runs a ~10 s discovery cycle: 3 Upstream_Overhead plus 3
+Extended_Burst_Length broadcasts, and nothing else while we are in O3. The laser-off `dark_o3` probe
+gets one SN grant per second and sends one burst per grant, with every arm step folded in:
+
+- serial;
+- MPI TX;
+- the internal delay (DBG_DLY 0x800e/0x800f1440);
+- the OLT's extended preamble and overhead (`hw_set_burst`);
+- oper state 2 or 3;
+- optics soft-TX enabled plus DDM reads;
+- PLOAM FIFO drain;
+- the poll loop's reads;
+- EBL re-applied in O3;
+- O3 entered 1.8 s after an Upstream_Overhead.
+
+That is mode 8191 (mode = probe argument / 100); it got 5 grants in 8 s.
+
+A dry arm (`laser_hw=2`: optics on, GPIO21 high, so no light) gets **zero** grants in every 8 s O3
+window. It also gets **no downstream PLOAM interrupt (INT bit 0) for the whole O3 window**. The next
+Upstream_Overhead lands about 60 ms after the drop back to O2, every cycle. In-driver snapshots 1 s
+into O3 show every MAC register identical between probe and arm, except the SN random-delay field.
+The only PHY differences are 0x12c (a hardware state mirror) and 0x5f8 bit 8 (a latched PHY
+interrupt that stock's ISR ignores). The cause is therefore something the arm path does that the
+probe does not, outside the MAC register file. Still open.
+
+Tools added (all root-only sysfs on the gpon-onu device):
+
+- `dark_o3` mode bits 0..13, documented in the code;
+- `ttrace`: a change log of 0x160/0x0bc/0x224/0x250/0x234/0x310/INT and the PLOAM type and ONU-ID
+  (never the PLOAM content) while armed;
+- `o3snap`: MAC registers 1 s into O3, probe against arm.
+
+**Resolution of the split (later the same evening).** The earlier "the arm never sends" was a
+sampling artefact. The OLT grants an SN window only every couple of seconds on average, and our
+O3 windows were 8 s. A bisect looked as if skipping `onu_ctl_tick` in O3 restored bursts, but the
+skip also froze `c->now`, so TO1 never fired and O3 ran for 177 s (85 bursts, about one every
+2 s). With `to1_ms=60000 max_to1=1` a normal **lit** arm sent **25 SN bursts in 60 s**
+(`sn_responses=17`). The OLT kept broadcasting Upstream_Overhead and EBL and **never sent
+Assign_ONU_ID**.
+
+**The serial is right.** sha256 over VENDOR_ID|VS_SN (0x0b0|0x0b4), computed on the box without
+printing either value, is the same on stock at O5 and on OpenWrt after `hw_set_serial`.
+
+Two real fixes from this session:
+
+- `o3_phy_oper=3`, as stock;
+- `hw_set_t3` no longer rewrites MAC 0x09c in O3/O4 unless the value changes.
+
+`dark_o3` bits, `ttrace`, `o3snap`, `o3_quiet`, `tick_skip` and `o3_probe_seq` were bisect
+scaffolding; they are gone from the committed driver (§13.3).
+
+**Open: the OLT ignores bursts that are correctly framed and correctly timed, with the right
+serial.** What is left is physical: optical power or wavelength at the OLT. TX DDM is sampled once
+a second, so it reads 0 during sub-microsecond bursts. Also left: the burst-enable timing on the
+pins (GPIO21 versus the PON BURST_EN pads 17-20) and the start of burst relative to the grant
+(internal delay 14 against stock's value at O3, which was never sampled).
+
+### 13.3 O5, OMCI, data path and PPPoE: GPON works end to end (2026-12-05 ~19:00-22:30)
+
+The "physical" suspects above were right. Two fixes took the ONU to O5:
+
+1. **The laser supply is GPIO16, not GPIO27.** Stock's board file `/userfs/led.conf.G2425GA` maps
+   `LED_PHY_TX_POWER_DISABLE` (42) to GPIO 16; the generic `led.conf` that says 27 is not this
+   board's. Under OpenWrt GPIO16 was an unclaimed input reading high, so the laser had no supply in
+   every earlier arm (the bursts left the MAC and PHY, but no light did). gpon-onu now holds GPIO16
+   high (supply off) from probe and drives it low only inside the laser-on window
+   (`tx_power_gpio=1`, default).
+2. **PHY oper state 2 (ranging) in O4**, 3 in O3 and O5 (`o4_phy_oper=2`, `o3_phy_oper=3`). With 3
+   in O4 the ranging preamble is wrong and the equalisation delay came out 523 bits too large, so
+   the OLT sent Deactivate_ONU-ID about 50 ms into O5. With 2, EqD lands within 2 bits of stock's.
+
+Then, in order:
+
+- **T-CONT slots.** Slot *n* sits at MAC `0x020 + 4*(n/2)`. Even slots use bits 15:0, odd slots
+  bits 31:16: bits 11:0 = Alloc-ID, bit 15 = valid (an empty slot reads `0x00ff`). Slot 0 carries
+  the ONU-ID (the OMCC's default Alloc-ID) and is set at Assign_ONU-ID, as stock does. Each
+  Assign_Alloc-ID takes the first free slot from 1 to 15. **The slot number is the QDMA upstream
+  channel.** Without the data Alloc-ID in a slot, the OLT deactivates about 260 ms after
+  Assign_Alloc-ID.
+- **AES per GEM port.** Encrypted_Port-ID sets bit 17 of the port's GEM entry. The OMCC itself is
+  encrypted on this OLT.
+- **Data path (econet-eth patch 112, "PON client API").** QDMA1 is started for the PON as a client
+  of econet-eth. Downstream GEM frames reach gpon-onu's RX callback in softirq context, **without
+  the FCS** (`rx_strip_fcs=0`). The OMCC port goes to kmod-g2425g-omci (omcid answers through the
+  same API). Upstream, TX message word0 holds GEM [23:12], channel [10:3] and queue [2:0]; word1
+  holds fport [21:19] = 2.
+- **Provisioning (decoded from OMCI).** The OLT builds the MAC bridge on the **VEIP** (`0x0e01`),
+  not on PPTP `0x0101`. Extended VLAN (class 171, association type 10) maps router VID **4051** to
+  network VID **2513** on GEM 257 (T-CONT `0x8001`, AES). Everything else is dropped. GEM 2047 is
+  multicast and 2046 broadcast.
+- **pon0.** omcid's COMMIT reaches the ONU module through `g2425g_omci_set_dp()`. gpon-onu then
+  applies the GEM ports and VLAN rules on a `pon0` netdev: downstream 2513 becomes 4051, upstream
+  4051 becomes 2513 on GEM 257. pon0 has carrier only in O5, and its MAC is eth0's plus one.
+  OpenWrt runs PPPoE on `pon0.4051`.
+- **PPPoE.** The BNG wants PAP; MTU 1492; a CGNAT address. Tata delegates an IPv6 /64 via
+  DHCPv6-PD with no address on the WAN. HTTPS reached about 51 Mbit/s through the CPU path (no
+  offload yet).
+
+**Firewall from the fibre side.** Downstream frames were injected through a root-only, test-only
+sysfs hook (`rx_inject`, module parameter `rx_inject=0` by default, so it is inert) and counted
+in an nft table of their own. Harness: `gpon/tests/fwtest.uc` and `fwtest.nft`. 34 of 34 IPv4 and
+IPv6 cases pass (input, forward to the LAN and the delegated /64, ICMP/ICMPv6, DHCP, MLD,
+SYN flood). One fw4 quirk: the wan zone's forward "DROP"
+actually rejects, because `drop_to_wan` only matches `oifname` wan.
+
+**Fibre at boot (package g2425g-gpon-onu).** `/etc/init.d/g2425g-fibre` starts only when
+`g2425g-fibre.main.enabled=1` and `network.wan` is on `pon0` or a VLAN of it. The supervisor
+`/usr/sbin/g2425g-fibre` loads the optics, replays the receive init, loads gpon-onu, brings pon0
+up, starts omcid, then arms on loss of O5 with a 2 s / 30 s / 300 s backoff. State is in
+`/var/run/g2425g-fibre/`. There is no laser time cap (`tx_max_seconds=0`); the kill guards stay.
+
+**The receive init ships as defaults (owner decision, 2026-12-05).** The UX3320 receive batches
+are constants for the loop mode (§12.12), not per-unit calibration: 93 bank-6 and 47 bank-3
+register values, built by `gpon/tools/ux3320_rx_batches.py`. They are installed in
+`/usr/share/g2425g-fibre/rxinit/`. The service uses them only when the optics report chip ID
+`UX3320S0` and the factory `bosa` params block (read-only) has a valid CRC-16 and loop mode 2 in
+byte 42, the hardware they were taken from. A unit that differs reports `no-rxinit` and needs its
+own `bank6.txt` and `bank3.txt` in `/root/gpon-rxinit/`, which wins over the defaults and survives
+sysupgrade (`/lib/upgrade/keep.d/g2425g-gpon-onu`).
+
