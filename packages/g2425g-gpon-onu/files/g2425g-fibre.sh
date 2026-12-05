@@ -63,6 +63,11 @@ if [ -z "$(onu_dir)" ]; then
 	fi
 	log "optics receive init from $src"
 	$GPON rxinit "$src/bank6.txt" "$src/bank3.txt" >/dev/null 2>&1 || { log "optics receive init failed"; exit 1; }
+	# the OMCI channel first: gpon-onu hooks up the OMCI transmit path
+	# when it probes, so a provider loaded later (by omcid) leaves the
+	# ONU receive-only and the OLT never provisions a service
+	[ -c /dev/g2425g-omci ] || modprobe g2425g-omci 2>/dev/null ||
+		log "OMCI channel module did not load"
 	ONU_OPTS="$ONU_OPTS" $ONU load >/dev/null 2>&1 || { log "ONU driver load failed"; exit 1; }
 fi
 D=$(onu_dir)
