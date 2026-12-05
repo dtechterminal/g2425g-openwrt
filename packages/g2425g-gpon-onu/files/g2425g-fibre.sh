@@ -1,0 +1,108 @@
+#!/bin/sh
+# g2425g-fibre: keeps the GPON link up (Nokia G-2425G). Run by procd from
+# /etc/init.d/g2425g-fibre; never by hand while that service runs.
+#
+#   loads the optics (I2C + UX3320), writes the receive-side init batches
+#   (RXINIT_DIR if present, else the built-in constants when the optics
+#   chip and the bosa loop mode match them), loads the ONU driver, starts omcid and
+#   arms the transmitter. While the ONU is registered (O5) it watches; when
+#   it falls back (TO1, deactivation, lost sync) it re-arms, backing off
+#   after repeated failures. A driver halt (TX fault, over-power) stops the
+#   loop: the laser stays off until the service is restarted.
+#
+# The laser goes on only through the driver's standard G.984 activation, on
+# the OLT's grants, with the unit's own identity.
+
+RXINIT_DIR=${RXINIT_DIR:-/root/gpon-rxinit}
+# defaults shipped in the package: the receive-side constants for a
+# UX3320S0 BOSA in double closed-loop mode (bosa params byte 42 = 2)
+RXINIT_DEF=/usr/share/g2425g-fibre/rxinit
+STATE=/var/run/g2425g-fibre
+ONU=/usr/sbin/g2425g-gpon-onu
+GPON=/usr/sbin/g2425g-gpon
+
+log() { logger -t g2425g-fibre "$*"; echo "$*" > "$STATE/last"; }
+onu_dir() { ls -d /sys/bus/platform/drivers/gpon-onu/*/ 2>/dev/null | grep -v module | head -1; }
+field() { sed -n "s/^$1=//p" "$(onu_dir)status" 2>/dev/null; }
+
+mkdir -p "$STATE"
+echo starting > "$STATE/phase"
+
+# bosa_loop_mode: byte 42 of the factory "bosa" params block (read-only),
+# only if the block's CRC-16/MODBUS (bytes 126-127, LE) is valid; else empty
+bosa_loop_mode() {
+	local mtd
+	mtd=$(sed -n 's/^\(mtd[0-9]*\):.*"bosa"$/\1/p' /proc/mtd)
+	[ -n "$mtd" ] || return
+	dd if=/dev/$mtd bs=128 count=1 2>/dev/null | ucode -l fs -e '
+		let d = fs.stdin.read(128), c = 0xffff;
+		if (length(d) != 128) exit(0);
+		for (let i = 0; i < 126; i++) {
+			c ^= ord(d, i);
+			for (let k = 0; k < 8; k++) c = (c & 1) ? ((c >> 1) ^ 0xa001) : (c >> 1);
+		}
+		if (c == (ord(d, 126) | (ord(d, 127) << 8))) print(ord(d, 42));'
+}
+chip_id() { sed -n 's/^chip_id=//p' /sys/bus/i2c/drivers/ux3320*/*/status 2>/dev/null | head -1; }
+waitfor() { log "$2"; echo "$1" > "$STATE/phase"; exec sleep 2147483647; }
+
+# /root/gpon-rxinit (owner-supplied) wins; else the defaults, after the
+# optics are up and only for the hardware they were taken from
+src=
+if [ -r "$RXINIT_DIR/bank6.txt" ] && [ -r "$RXINIT_DIR/bank3.txt" ]; then
+	src=$RXINIT_DIR
+fi
+
+if [ -z "$(onu_dir)" ]; then
+	$GPON load optics >/dev/null 2>&1 || { log "optics load failed"; exit 1; }
+	if [ -z "$src" ]; then
+		id=$(chip_id); lm=$(bosa_loop_mode)
+		[ "$id" = UX3320S0 ] && [ "$lm" = 2 ] ||
+			waitfor no-rxinit "optics ${id:-unknown}, loop mode ${lm:-unreadable}: the built-in receive init is for UX3320S0 in loop mode 2; put this unit's bank6.txt and bank3.txt in $RXINIT_DIR"
+		src=$RXINIT_DEF
+	fi
+	log "optics receive init from $src"
+	$GPON rxinit "$src/bank6.txt" "$src/bank3.txt" >/dev/null 2>&1 || { log "optics receive init failed"; exit 1; }
+	ONU_OPTS="$ONU_OPTS" $ONU load >/dev/null 2>&1 || { log "ONU driver load failed"; exit 1; }
+fi
+D=$(onu_dir)
+[ -n "$D" ] || { log "ONU driver did not bind"; exit 1; }
+
+ip link set pon0 up 2>/dev/null
+/etc/init.d/g2425g-omci running 2>/dev/null || /etc/init.d/g2425g-omci start
+
+fails=0
+while :; do
+	if [ "$(field halted)" = 1 ]; then
+		log "ONU halted: $(field halt_reason); laser off until the service restarts"
+		echo halted > "$STATE/phase"
+		exec sleep 2147483647
+	fi
+	st=$(field state)
+	if [ "$st" = O5 ]; then
+		[ "$(cat "$STATE/phase")" = up ] || { log "registered (O5, ONU-ID $(field onu_id))"; echo up > "$STATE/phase"; }
+		fails=0
+		sleep 5
+		continue
+	fi
+	if [ "$(field armed)" = 1 ]; then
+		echo registering > "$STATE/phase"
+		sleep 2
+		continue
+	fi
+	if [ "$(field synced)" != 1 ]; then
+		echo no-signal > "$STATE/phase"
+		sleep 5
+		continue
+	fi
+	# disarmed and not registered: arm, backing off after repeated failures
+	[ "$fails" -gt 0 ] && log "not registered ($st), re-arming (attempt $((fails + 1)))"
+	if echo 1 > "${D}arm" 2>/dev/null; then
+		echo registering > "$STATE/phase"
+	else
+		log "arm refused (see dmesg)"
+	fi
+	fails=$((fails + 1))
+	delay=$((fails < 3 ? 2 : fails < 10 ? 30 : 300))
+	sleep $delay
+done
