@@ -1,0 +1,24 @@
+#!/bin/sh
+# LAN IPv6 from the ISP's delegated prefix, as UniFi does: the LAN takes a
+# /64 out of the delegation and announces it by RA (SLAAC, with the router
+# as the IPv6 DNS server).
+#
+# OpenWrt's default is ip6assign 60, which needs a delegation of /60 or
+# shorter. Several Indian fibre ISPs (Tata Play Fiber among them) delegate
+# a single /64 and put no global address on the WAN, so with /60 the LAN
+# got no IPv6 at all. A /64 works with any delegation size: a /56 still
+# leaves room for 255 more networks (Settings > Networks gives each its
+# own /64).
+#
+# When it runs: uci-defaults run on the first boot of an image and after
+# every sysupgrade. It changes only the untouched default: lan.ip6assign
+# exactly 60. A size the owner picked, or no IPv6 on the LAN (ip6assign
+# unset, as dev images and the Cortex "None" choice leave it), is kept.
+# RA and the DHCPv6 server keep their dhcp.lan settings: stock OpenWrt
+# already serves both (ra/dhcpv6 'server').
+
+[ "$(uci -q get network.lan.ip6assign)" = 60 ] || exit 0
+
+uci -q set network.lan.ip6assign='64'
+uci -q commit network
+exit 0

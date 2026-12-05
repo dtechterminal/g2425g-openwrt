@@ -12,7 +12,8 @@
 # release (CI images, no key): like the stock Nokia LAN side, so a PC cabled
 #   straight to a LAN port gets an address: static 192.168.1.254/24 with the
 #   DHCP server on (dnsmasq stays quiet if it sees another DHCP server on
-#   the LAN), IPv6 RA/DHCPv6 as stock OpenWrt, Wi-Fi configured but off,
+#   the LAN), IPv6 RA/DHCPv6 as stock OpenWrt (a /64 from the delegation,
+#   91-g2425g-lan-ipv6), Wi-Fi configured but off,
 #   the normal dropbear on :22 with password logins. Root has no password
 #   until one is set (LuCI asks for one). This is stock OpenWrt behaviour,
 #   kept on purpose (release users have no SSH key to fall back on): until
