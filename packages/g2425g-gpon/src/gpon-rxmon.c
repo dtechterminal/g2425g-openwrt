@@ -24,6 +24,8 @@
  *    high;
  *  - the optics controller must report TX disabled (UX3320 A2 0x6e);
  *  - the MAC activation register must stay at O1 or O2;
+ *  - the MBI RX/TX and MPI TX stop bits must stay set (only MPI RX, the
+ *    downstream path into the MAC, is released);
  *  - the MAC and PHY upstream burst/GEM/frame counters must not move, and
  *    the MAC must not raise its "PLOAMu sent" / "Serial_Number_ONU sent"
  *    interrupt status bits.
@@ -77,6 +79,8 @@
 #define  MPI_RX_STOP			BIT(16)
 #define  MPI_TX_STOP			BIT(24)
 #define  MBI_MPI_STOP_ALL		(MBI_RX_STOP | MBI_TX_STOP | MPI_RX_STOP | MPI_TX_STOP)
+/* held set while running: no GEM traffic to/from the frame engine, no upstream */
+#define  MBI_MPI_STOP_HELD		(MBI_RX_STOP | MBI_TX_STOP | MPI_TX_STOP)
 #define GPON_DBG_RX_GEM_CNT		0x300
 #define GPON_DBG_RX_GTC_CNT		0x308
 #define GPON_DBG_TX_GEM_CNT		0x30c
@@ -88,6 +92,7 @@
 #define GPON_PLOAM_BCAST		0xff
 #define PLOAM_UPSTREAM_OVERHEAD		0x01
 #define PLOAM_PON_ID			0x15
+#define PLOAM_EXT_BURST_LENGTH		0x14
 
 /* SCU (0x1fb00000) and GPIO controller (0x1fbf0200), read only here. */
 #define SCU_WAN_CONF			0x070
@@ -139,6 +144,9 @@ struct rxmon {
 	u32 ploam_type[256];
 	bool pon_id_seen;
 	u8 pon_id[10];			/* type, 7-byte PON identifier, TX level */
+	/* OLT burst parameters (broadcast, not identity): octets 3..12 */
+	bool uo_valid, ebl_valid;
+	u8 uo[10], ebl[2];
 
 	/* upstream must-stay-zero baselines */
 	u32 base_mac_tx_bst, base_mac_tx_gem, base_phy_tx_frames, base_phy_tx_bursts;
@@ -265,6 +273,10 @@ static bool rxmon_interlocks(struct rxmon *rx, bool slow)
 	if (!rx->mac_on)
 		return true;
 
+	if ((mac_rd(rx, GPON_MBI_MPI_STOP) & MBI_MPI_STOP_HELD) != MBI_MPI_STOP_HELD) {
+		rxmon_halt(rx, "an MBI or MPI TX stop bit was cleared");
+		return false;
+	}
 	act = mac_rd(rx, GPON_ACTIVATION_ST) & ACTIVATION_MASK;
 	if (act != ONU_O1 && act != ONU_O2) {
 		rxmon_halt(rx, "MAC activation state left O1/O2");
@@ -304,6 +316,21 @@ static void rxmon_ploam(struct rxmon *rx, const u32 w[GPON_PLOAM_WORDS])
 		rx->uo_seen = true;
 		dev_info(rx->dev,
 			 "Upstream_Overhead received: a normal ONU would enter O3 now; held at O2 (RX-only)\n");
+	}
+	/* G.984.3 9.2.3.1: guard, preamble type 1/2 bits, type 3 pattern,
+	   delimiter, options, pre-assigned delay */
+	if (type == PLOAM_UPSTREAM_OVERHEAD) {
+		rx->uo[0] = w[0] >> 8;
+		rx->uo[1] = w[0];
+		put_unaligned_be32(w[1], rx->uo + 2);
+		put_unaligned_be32(w[2], rx->uo + 6);
+		rx->uo_valid = true;
+	}
+	/* 9.2.3.20: type 3 preamble bytes, pre-ranged and ranged */
+	if (type == PLOAM_EXT_BURST_LENGTH) {
+		rx->ebl[0] = w[0] >> 8;
+		rx->ebl[1] = w[0];
+		rx->ebl_valid = true;
 	}
 	if (type == PLOAM_PON_ID) {
 		/* bytes 2..11 of the message: PON-ID type, identifier, TX level */
@@ -433,6 +460,14 @@ static int rxmon_mac_start(struct rxmon *rx)
 	for (i = 0; i < 256 && (mac_rd(rx, GPON_PLOAMd_FIFO_STS) & PLOAMd_FIFO_USED_MASK); i++)
 		mac_rd(rx, GPON_PLOAMd_RDATA);
 
+	/*
+	 * Release MPI RX only: on the EN7528 it gates the PHY -> MAC downstream
+	 * path, and with it stopped the MAC counts frames but decodes nothing
+	 * (no PLOAMd, superframe counter frozen; seen 2026-12-05). MBI RX/TX
+	 * and MPI TX stay stopped (interlock above).
+	 */
+	mac_wr(rx, GPON_MBI_MPI_STOP, (mac_rd(rx, GPON_MBI_MPI_STOP) | MBI_MPI_STOP_HELD) & ~MPI_RX_STOP);
+
 	rxmon_set_activation(rx, ONU_O2);
 	rx->mac_on = true;
 	dev_info(rx->dev,
@@ -500,6 +535,19 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 		rx->phy_tx_frames - rx->base_phy_tx_frames,
 		rx->phy_tx_bursts - rx->base_phy_tx_bursts,
 		rx->int_seen);
+	/* OLT burst parameters, G.984.3 9.2.3.1 / 9.2.3.20 (not identity) */
+	if (rx->uo_valid)
+		len += sysfs_emit_at(buf, len,
+			"uo_guard_bits=%u\nuo_preamble_t1_bits=%u\nuo_preamble_t2_bits=%u\n"
+			"uo_preamble_t3_pattern=0x%02x\nuo_delimiter=0x%02x%02x%02x\n"
+			"uo_options=0x%02x\nuo_pre_eqd_mode=%u\nuo_sn_mask=%u\nuo_extra_sn=%u\nuo_power_level=%u\n"
+			"uo_pre_assigned_delay=%u\n",
+			rx->uo[0], rx->uo[1], rx->uo[2], rx->uo[3], rx->uo[4], rx->uo[5], rx->uo[6],
+			rx->uo[7], !!(rx->uo[7] & BIT(5)), !!(rx->uo[7] & BIT(4)), (rx->uo[7] >> 2) & 0x3, rx->uo[7] & 0x3,
+			get_unaligned_be16(rx->uo + 8));
+	if (rx->ebl_valid)
+		len += sysfs_emit_at(buf, len, "ebl_t3_preranged_bytes=%u\nebl_t3_ranged_bytes=%u\n",
+				     rx->ebl[0], rx->ebl[1]);
 	for (t = 0; t < 256; t++) {
 		if (!rx->ploam_type[t])
 			continue;
@@ -537,6 +585,67 @@ static int rxmon_pon_id_show(struct seq_file *s, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rxmon_pon_id);
+
+/*
+ * Root-only, read-only: the named MAC registers (stock gponDevDumpCsr list),
+ * for finding out how the downstream PLOAM path reports. FIFO data ports
+ * (PLOAMd read data, sniffer info FIFO) and the MIB/table access windows
+ * are left out: reading those consumes data or has side effects. The
+ * identity registers (vendor ID, serial number) are not printed.
+ */
+static const u16 rxmon_dump_regs[] = {
+	0x000, 0x004, 0x008, 0x00c, 0x048, 0x050, 0x058, 0x060, 0x090, 0x094,
+	0x098, 0x09c, 0x0a0, 0x0a4, 0x0a8, 0x0ac, 0x0b8, 0x0bc, 0x160, 0x200,
+	0x204, 0x208, 0x20c, 0x220, 0x224, 0x228, 0x22c, 0x230, 0x234, 0x250,
+	0x260, 0x264, 0x300, 0x304, 0x308, 0x30c, 0x310, 0x330, 0x334, 0x338,
+	0x350, 0x354, 0x358, 0x35c, 0x360, 0x364, 0x368, 0x3a0, 0x3c0, 0x3c4,
+};
+
+static int rxmon_regs_show(struct seq_file *s, void *unused)
+{
+	struct rxmon *rx = s->private;
+	int i;
+
+	mutex_lock(&rx->lock);
+	if (!rx->mac_on || rx->halted)
+		seq_puts(s, "MAC not running\n");
+	else
+		for (i = 0; i < ARRAY_SIZE(rxmon_dump_regs); i++)
+			seq_printf(s, "0x%03x=0x%08x\n", rxmon_dump_regs[i],
+				   mac_rd(rx, rxmon_dump_regs[i]));
+	mutex_unlock(&rx->lock);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rxmon_regs);
+
+/*
+ * Root-only bring-up probe: pop one 3-word message from the PLOAMd FIFO and
+ * report the FIFO status before and after, and the message's ONU-ID and
+ * type. The payload is not printed (Assign_ONU-ID carries other ONUs'
+ * serial numbers). Reading consumes the message; the poll loop does not
+ * see it.
+ */
+static int rxmon_ploam_probe_show(struct seq_file *s, void *unused)
+{
+	struct rxmon *rx = s->private;
+	u32 st0, st1, w0;
+
+	mutex_lock(&rx->lock);
+	if (!rx->mac_on || rx->halted) {
+		seq_puts(s, "MAC not running\n");
+	} else {
+		st0 = mac_rd(rx, GPON_PLOAMd_FIFO_STS);
+		w0 = mac_rd(rx, GPON_PLOAMd_RDATA);
+		mac_rd(rx, GPON_PLOAMd_RDATA);
+		mac_rd(rx, GPON_PLOAMd_RDATA);
+		st1 = mac_rd(rx, GPON_PLOAMd_FIFO_STS);
+		seq_printf(s, "sts_before=0x%08x sts_after=0x%08x onu=0x%02x type=0x%02x int=0x%08x\n",
+			   st0, st1, w0 >> 24, (w0 >> 16) & 0xff, mac_rd(rx, GPON_INT_STATUS));
+	}
+	mutex_unlock(&rx->lock);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rxmon_ploam_probe);
 
 static void rxmon_stop(void *data)
 {
@@ -643,6 +752,8 @@ static int rxmon_probe(struct platform_device *pdev)
 
 	rx->debugfs = debugfs_create_dir("gpon-rxmon", NULL);
 	debugfs_create_file("pon_id", 0400, rx->debugfs, rx, &rxmon_pon_id_fops);
+	debugfs_create_file("regs", 0400, rx->debugfs, rx, &rxmon_regs_fops);
+	debugfs_create_file("ploam_probe", 0400, rx->debugfs, rx, &rxmon_ploam_probe_fops);
 
 	rx->next_slow = jiffies;
 	schedule_delayed_work(&rx->poll, 0);

@@ -25,8 +25,15 @@
 //     ds_frames, ds_superframe_delta: number | null,
 //     ploam:        { total, broadcast, types: { name: count } } | null,
 //     upstream:     { mac_bursts, mac_gem, phy_frames, phy_bursts } | null, // must stay 0
-//     halted:       bool, halt_reason: string | null
+//     halted:       bool, halt_reason: string | null,
+//     onu:          {  // the transmit-capable ONU driver (gpon-onu), when bound
+//       state, onu_id, armed, laser, tx_power_uw, bias_ua,
+//       omci: { rx, tx }, data: { rx, tx, tx_drop }, alloc_ids,
+//       laser_on_total_ms, tx_window_remaining_s, deactivations
+//     } | null
 //   }
+// With gpon-onu bound, build is "onu-tx", laser and onu_state come from it
+// (O1..O7) and "upstream" is null: upstream bursts are expected there.
 //
 // Only reads files: the status files of the ux3320 and gpon-rxmon drivers,
 // /proc/modules and /sys/kernel/debug/gpio. No register, I2C or GPIO
@@ -35,6 +42,10 @@
 
 import { readfile, glob } from 'fs';
 import { log } from 'math';
+
+function round(x) {
+	return x < 0 ? -int(-x + 0.5) : int(x + 0.5);
+}
 
 function kv(path_glob) {
 	for (let p in glob(path_glob) ?? []) {
@@ -92,8 +103,9 @@ const methods = {
 	status: {
 		call: function() {
 			const mods = readfile('/proc/modules') ?? '';
-			const ux = kv('/sys/bus/i2c/drivers/ux3320b1/*/status');
+			const ux = kv('/sys/bus/i2c/drivers/ux3320b1/*/status') ?? kv('/sys/bus/i2c/drivers/ux3320-onu/*/status');
 			const rx = kv('/sys/bus/platform/drivers/gpon-rxmon/*/status');
+			const onu = kv('/sys/bus/platform/drivers/gpon-onu/*/status');
 			const out = {
 				build: 'rx-only',
 				laser: 'off (RX-only build)',
@@ -105,8 +117,8 @@ const methods = {
 				},
 				loaded: {
 					i2c: loaded(mods, 'i2c_en7528_sif'),
-					optics: loaded(mods, 'ux3320'),
-					phy: loaded(mods, 'phy_airoha_xpon_en7528'),
+					optics: loaded(mods, 'ux3320') || loaded(mods, 'ux3320_onu'),
+					phy: loaded(mods, 'phy_airoha_xpon_en7528') || loaded(mods, 'phy_airoha_xpon_en7528_onu'),
 					mac: !!(rx && rx.mac_state != 'off')
 				},
 				drivers: {
@@ -131,7 +143,7 @@ const methods = {
 
 				if (nw != null) {
 					out.rx_power_uw = nw / 1000;
-					out.rx_power_dbm = nw > 0 ? round(100 * 10 * log(nw / 1e6) / log(10)) / 100 : null;
+					out.rx_power_dbm = nw > 0 ? round(100 * 10 * log(nw / 1e6) / log(10)) / 100.0 : null;
 				}
 				out.temperature_c = mc != null ? mc / 1000 : null;
 				out.voltage_v = uv != null ? uv / 1e6 : null;
@@ -162,6 +174,37 @@ const methods = {
 						types[substr(k, 6)] = num(v);
 
 				out.ploam = { total: num(rx.ploam_total), broadcast: num(rx.ploam_broadcast), types };
+			}
+
+			// g2425g-fibre service (fibre at boot): phase and its last message
+			const ph = trim(readfile('/var/run/g2425g-fibre/phase') ?? '');
+			out.service = ph != '' ? { phase: ph, last: trim(readfile('/var/run/g2425g-fibre/last') ?? '') || null } : null;
+
+			out.onu = null;
+			if (onu) {
+				const st = onu.state;
+
+				out.build = 'onu-tx';
+				out.laser = onu.laser == 'on' ? 'on' : 'off';
+				out.loaded.mac = true;
+				out.drivers['gpon-onu'] = replace(onu.driver ?? '', /^gpon-onu /, '');
+				out.onu_state = st;
+				out.mac_state = st;
+				out.sync = onu.synced == '1' ? 'locked' : 'searching';
+				out.upstream = null;
+				out.halted = onu.halted == '1';
+				out.halt_reason = out.halted ? onu.halt_reason : null;
+				out.onu = {
+					state: st, onu_id: st == 'O5' || st == 'O4' ? num(onu.onu_id) : null,
+					armed: onu.armed == '1', laser: onu.laser == 'on',
+					tx_power_uw: ux ? num(ux.tx_power_uw) : null, bias_ua: ux ? num(ux.bias_ua) : null,
+					omci: { rx: num(onu.dp_rx_omci), tx: num(onu.dp_tx) },
+					data: { rx: num(onu.dp_rx_data), tx: num(onu.dp_tx_data), tx_drop: num(onu.dp_tx_drop) },
+					alloc_ids: num(onu.alloc_ids),
+					laser_on_total_ms: num(onu.laser_on_total_ms),
+					tx_window_remaining_s: num(onu.tx_window_remaining_s),
+					deactivations: num(onu.deactivations)
+				};
 			}
 
 			return out;

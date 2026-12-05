@@ -1,0 +1,23 @@
+table inet fwtest {
+	chain t_pre {
+		type filter hook prerouting priority -300; policy accept;
+		iifname "pppoe-wan" ip saddr 192.0.2.0/24 tcp flags & (fin|syn|rst|ack) == syn tcp dport 443 counter comment "syn-in"
+		iifname "pppoe-wan" ip6 saddr 2001:db8::/32 ip6 daddr != ff00::/8 meta l4proto != ipv6-icmp counter comment "fwd6-in"
+		iifname "pppoe-wan" counter comment "in-any"
+	}
+	chain t_fwd {
+		type filter hook forward priority 10; policy accept;
+		ip saddr 192.0.2.0/24 oifname "br-lan" counter comment "fwd4-lan"
+		ip6 saddr 2001:db8::/32 oifname "br-lan" counter comment "fwd6-out-lan"
+	}
+	chain t_out {
+		type filter hook output priority 300; policy accept;
+		ip daddr 192.0.2.0/24 icmp type echo-reply counter comment "reply4-icmp"
+		ip daddr 192.0.2.0/24 tcp flags & rst == rst counter comment "reply4-rst"
+		ip daddr 192.0.2.0/24 icmp type destination-unreachable counter comment "reply4-unreach"
+		ip6 daddr 2001:db8::/32 icmpv6 type echo-reply counter comment "reply6-icmp"
+		ip6 daddr 2001:db8::/32 tcp flags & rst == rst counter comment "reply6-rst"
+		ip6 daddr 2001:db8::/32 icmpv6 type destination-unreachable counter comment "reply6-unreach"
+		oifname "pppoe-wan" counter comment "out-any"
+	}
+}
