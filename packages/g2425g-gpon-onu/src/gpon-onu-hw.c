@@ -334,6 +334,8 @@ struct gpon_onu {
 	typeof(&g2425g_omci_rx) omci_rx;
 	typeof(&g2425g_omci_set_xmit) omci_set_xmit;
 	bool dp_up;
+	bool xmit_hooked;	/* g2425g_omci_set_xmit(onu_omci_xmit) done */
+	bool xmit_pending;	/* provider found after probe: hook it from onu_poll */
 	int omcc_rx_port;		/* -1: none; read in softirq */
 	unsigned long gem_encrypt[BITS_TO_LONGS(GPON_MAX_GEM_ID)];
 	unsigned long gem_valid[BITS_TO_LONGS(GPON_MAX_GEM_ID)];
@@ -1167,6 +1169,11 @@ static void onu_dp_up(struct gpon_onu *o)
 		return;
 	}
 	o->dp_up = true;
+	/* kmod-g2425g-omci loaded after the probe: the transmit hook takes
+	 * the OMCI tx_lock, which ranks above o->lock (onu_omci_xmit), so
+	 * onu_poll installs it once o->lock is dropped */
+	if (o->omci_set_xmit && !o->xmit_hooked)
+		o->xmit_pending = true;
 	/* stock O4 -> O5: gponDevMbiStop(XPON_DISABLE), MAC <-> frame engine */
 	mac_rmw(o, GPON_MBI_MPI_STOP, MBI_TX_STOP | MBI_RX_STOP, 0);
 	dev_info(o->dev, "O5: GEM datapath up (mbi/mpi=%#x), OMCI %s\n",
@@ -1975,7 +1982,7 @@ static void onu_poll(struct work_struct *work)
 {
 	struct gpon_onu *o = container_of(to_delayed_work(work), struct gpon_onu, poll);
 	struct onu_readings r;
-	bool slow;
+	bool slow, hook;
 
 	mutex_lock(&o->lock);
 	if (o->stopping) {
@@ -1994,7 +2001,19 @@ static void onu_poll(struct work_struct *work)
 	if (slow && !o->omci_set_link)
 		o->omci_set_link = symbol_get(g2425g_omci_set_link);
 	onu_omci_report(o, false);
+	hook = o->xmit_pending && o->omci_set_xmit && o->pon_xmit;
+	if (hook) {
+		o->xmit_pending = false;
+		o->xmit_hooked = true;
+	}
 	mutex_unlock(&o->lock);
+
+	/* outside o->lock (see onu_dp_up); teardown sets o->stopping and
+	 * cancels this work before its own set_xmit(NULL) */
+	if (hook) {
+		o->omci_set_xmit(onu_omci_xmit, o);
+		dev_info(o->dev, "OMCI transmit hooked up (provider loaded after probe)\n");
+	}
 
 	schedule_delayed_work(&o->poll, 1);
 }
@@ -2445,11 +2464,13 @@ static int onu_probe(struct platform_device *pdev)
 	memset(o->tcont_alloc, 0xff, sizeof(o->tcont_alloc));
 	if (omci_path)
 		onu_dp_get_syms(o);
+	o->xmit_hooked = !ret && o->omci_set_xmit && o->pon_xmit;
 	o->next_slow = jiffies;
 	mutex_unlock(&o->lock);
 	if (ret)
 		return dev_err_probe(dev, ret, "start\n");
-	if (o->omci_set_xmit && o->pon_xmit)
+	/* before onu_poll runs, so it never races the late hookup there */
+	if (o->xmit_hooked)
 		o->omci_set_xmit(onu_omci_xmit, o);
 	if (omci_path && pon_netdev && o->pon_xmit) {
 		ret = onu_ndev_create(o);
