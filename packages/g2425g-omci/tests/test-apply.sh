@@ -1,0 +1,62 @@
+#!/bin/sh
+# omci-apply.uc against the real g2425g-cwmp planner, uci stubbed (the
+# g2425g-cwmp test stub: committed state in $G2425G_CWMP_TEST_ROOT/uci.json).
+#   test-apply.sh HOST_UCODE_DIR DATAPATH_JSON
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+U=$1 DP=$2
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+passed=0 failed=0
+mkdir -p "$tmp/mods/g2425g" "$tmp/state" "$tmp/root"
+ln -s "$root/packages/g2425g-cwmp/files/cwmp.uc" "$tmp/mods/g2425g/cwmp.uc"
+ln -s "$root/packages/g2425g-voice/files/voice.uc" "$tmp/mods/g2425g/voice.uc"
+cp "$root/packages/g2425g-cwmp/tests/stubs/uci.uc" "$tmp/mods/uci.uc"
+cp "$DP" "$tmp/state/datapath.json"
+
+run() { # initial uci.json
+	printf '%s' "$1" > "$tmp/root/uci.json"
+	G2425G_CWMP_TEST_ROOT="$tmp/root" G2425G_OMCI_STATE="$tmp/state" G2425G_OMCI_TEST=1 \
+		LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$tmp/mods" \
+		"$here/../files/omci-apply.uc" 2>"$tmp/err"
+}
+q() { # python expression over d (uci.json) and a (apply.json)
+	python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1])); a = json.load(open(sys.argv[2]))
+sys.exit(0 if eval(sys.argv[3]) else 1)' "$tmp/root/uci.json" "$tmp/state/apply.json" "$1"
+}
+ok() {
+	if q "$1"; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: $2" >&2; sed 's/^/  /' "$tmp/err" >&2; fi
+}
+
+FW='"firewall":{"wan":{".type":"zone",".index":1,"name":"wan","network":["wan","wan6"]}},"igmpproxy":{"x":{".type":"phyint",".index":2,"direction":"downstream","network":"lan","zone":"lan"}}'
+
+# fibre WAN chosen with PPPoE credentials typed in locally
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe","username":"u","password":"p"}},'"$FW"'}'
+ok 'd["network"]["wan"]["device"] == "pon0.4051" and d["network"]["wan"]["proto"] == "pppoe"' "WAN moved to pon0.4051, PPPoE"
+ok 'd["network"]["wan"]["username"] == "u" and d["network"]["wan"]["password"] == "p"' "local PPPoE credentials kept"
+ok 'd["network"]["iptv"]["device"] == "pon0.4052" and d["network"]["iptv"]["proto"] == "dhcp"' "DHCP WAN on pon0.4052 (network.iptv)"
+ok '"iptv" in d["firewall"]["wan"]["network"]' "iptv joined the wan zone"
+ok 'any(s.get("direction") == "upstream" and s.get("network") == "wan" for s in d["igmpproxy"].values())' "IGMP proxy upstream = wan (multicast on VLAN 4051)"
+ok 'd["firewall"]["isp_iptv_mcast"]["dest_ip"] == "224.0.0.0/4"' "multicast firewall rule"
+cp "$tmp/root/uci.json" "$tmp/first.json"
+# second run on the result: nothing changes
+G2425G_CWMP_TEST_ROOT="$tmp/root" G2425G_OMCI_STATE="$tmp/state" G2425G_OMCI_TEST=1 \
+	LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$tmp/mods" "$here/../files/omci-apply.uc" 2>"$tmp/err"
+ok 'not any(a["changed"].values())' "idempotent: second run changes nothing"
+
+# no PPPoE user name yet: WAN left alone
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe"}},'"$FW"'}'
+ok 'd["network"]["wan"]["device"] == "pon0"' "no PPPoE user name: network.wan unchanged"
+ok 'any("user name" in n for n in a["notes"])' "the reason is noted"
+
+# WAN on Ethernet: nothing applied
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
+ok 'd["network"]["wan"]["device"] == "eth1" and "iptv" not in d["network"]' "WAN not on pon0: nothing written"
+
+# TR-069 provisions the WAN: TR-069 wins
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe","username":"u"}},"g2425g-cwmp":{"main":{".type":"cwmp",".index":5,"mode":"provision"},"c1":{".type":"isp_conn",".index":6,"services":"INTERNET"}},'"$FW"'}'
+ok 'd["network"]["wan"]["device"] == "pon0" and any("TR-069" in n for n in a["notes"])' "ACS-provisioned WAN: OMCI defers"
+
+echo "apply: $passed passed, $failed failed"
+[ "$failed" = 0 ]
