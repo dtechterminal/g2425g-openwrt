@@ -1,0 +1,308 @@
+From e96d405db583eb2dc1acd1b8734103092c2faed4 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Sat, 5 Dec 2026 22:10:53 +0530
+Subject: [PATCH] econet-eth: PON client API for QDMA1 (GPON ONU data path)
+
+QDMA1 serves GDM2, which on the Nokia G-2425G carries the GPON MAC.
+Patch 112 lets an ONU driver attach to the engine when the DT has no
+GDM2 netdev: en75_pon_attach() hands every received frame (OMCI and
+GEM data, with the raw RX message that carries the GEM port) to the
+client, en75_pon_xmit() queues a frame with a caller-built TX message
+(GEM port, T-CONT channel, queue, fport), en75_pon_detach() hands the
+engine back. Nothing changes until a client attaches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../patches/112-pon-client-api.patch          | 280 ++++++++++++++++++
+ 1 file changed, 280 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/112-pon-client-api.patch
+
+diff --git a/package/kernel/econet-eth/patches/112-pon-client-api.patch b/package/kernel/econet-eth/patches/112-pon-client-api.patch
+new file mode 100644
+index 0000000000..79575ffe6b
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/112-pon-client-api.patch
+@@ -0,0 +1,280 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: PON client API for QDMA1
++
++QDMA1 serves GDM2, which on a GPON board carries the PON MAC. When the DT
++has no GDM2 netdev, let a GPON ONU driver take the engine:
++
++- en75_pon_attach(rx, arg) enables QDMA1 and hands every frame it
++  receives (OMCI, GEM data) to rx() in softirq context, together with the
++  raw 4-word RX message, which carries the GEM port;
++- en75_pon_xmit(skb, msg) queues a frame on TX ring 0 with a TX message
++  the caller built (GEM port, OAM bit, T-CONT channel, queue, fport);
++- en75_pon_detach() hands the engine back.
++
++TX completion and en75_qdma_xmit() now cope with an skb that has no
++netdev, and a GDM2 frame with no GDM2 netdev is dropped instead of
++dereferencing NULL. Nothing changes until a client attaches.
++
++---
++diff -u a/econet_eth.c b/econet_eth.c
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -47,6 +47,7 @@
++ #include "qdma_desc.h"
++ #include "qdma_regs.h"
++ #include "econet_eth.h"
+++#include "econet_qos.h"
++ 
++ /* With it on, every received frame goes through the PPE and the flowtable
++  * offload (nft "flags offload", fw4 flow_offloading_hw) can bind flows into
++@@ -181,6 +182,9 @@
++ 	struct net_device *port;
++ 
++ 	port = en75_get_sport_dev(ep, sport);
+++	/* GDM2 without a netdev (no WAN port in the DT, no PON client) */
+++	if (unlikely(!port))
+++		return -ENODEV;
++ 
++ 	skb->dev = port;
++ 	skb->protocol = eth_type_trans(skb, port);
++@@ -305,6 +309,96 @@
++ 	cfg->soc = soc;
++ }
++ 
+++/*
+++ * PON client API. QDMA1 serves GDM2, which on a GPON board carries the PON
+++ * MAC. When the DT has no GDM2 netdev, a GPON ONU driver may take the engine:
+++ * en75_pon_attach() enables it and sends its RX frames (OMCI and GEM data,
+++ * with the raw RX message that carries the GEM port) to @rx;
+++ * en75_pon_xmit() queues a frame with a caller-built TX message (GEM port,
+++ * OAM bit, channel, queue, fport). Nothing changes until a client attaches.
+++ */
+++static DEFINE_MUTEX(en75_pon_lock);
+++static struct en75_eth_pvt *en75_pon_eth;
+++static bool en75_pon_attached;
+++
+++static struct en75_qdma *en75_pon_qdma(void)
+++{
+++	struct en75_eth_pvt *eth = READ_ONCE(en75_pon_eth);
+++
+++	if (!eth || eth->ports[1] || EN75_NUM_QDMA < 2)
+++		return NULL;
+++	return eth->qdma[1];
+++}
+++
+++int en75_pon_attach(void (*rx)(void *arg, struct sk_buff *skb,
+++			       const u32 *msg), void *arg)
+++{
+++	struct en75_qdma *qdma;
+++	int err;
+++
+++	if (!rx)
+++		return -EINVAL;
+++	guard(mutex)(&en75_pon_lock);
+++	qdma = en75_pon_qdma();
+++	if (!qdma)
+++		return -ENODEV;
+++	if (en75_pon_attached)
+++		return -EBUSY;
+++	en75_qdma_set_pon_rx(qdma, rx, arg);
+++	err = en75_qdma_use(qdma);
+++	if (err) {
+++		en75_qdma_set_pon_rx(qdma, NULL, NULL);
+++		return err;
+++	}
+++	en75_pon_attached = true;
+++	dev_info(en75_pon_eth->pub.dev, "QDMA1 attached to a PON client\n");
+++	return 0;
+++}
+++EXPORT_SYMBOL_GPL(en75_pon_attach);
+++
+++void en75_pon_detach(void)
+++{
+++	struct en75_qdma *qdma;
+++
+++	guard(mutex)(&en75_pon_lock);
+++	if (!en75_pon_attached)
+++		return;
+++	qdma = en75_pon_qdma();
+++	en75_pon_attached = false;
+++	if (!qdma)
+++		return;
+++	en75_qdma_unuse(qdma);
+++	en75_qdma_set_pon_rx(qdma, NULL, NULL);
+++	dev_info(en75_pon_eth->pub.dev, "QDMA1 PON client detached\n");
+++}
+++EXPORT_SYMBOL_GPL(en75_pon_detach);
+++
+++/*
+++ * Queue @skb on QDMA1 TX ring 0 with the 4-word TX message @msg. Returns 0
+++ * when the engine took the skb (it is freed on completion), else a negative
+++ * error (-EBUSY: ring full) and the caller still owns the skb.
+++ */
+++int en75_pon_xmit(struct sk_buff *skb, const u32 *msg)
+++{
+++	struct en75_qdma *qdma;
+++	union desc_msg m;
+++	int i;
+++
+++	if (!READ_ONCE(en75_pon_attached))
+++		return -ENODEV;
+++	qdma = en75_pon_qdma();
+++	if (!qdma)
+++		return -ENODEV;
+++	if (skb_linearize(skb))
+++		return -ENOMEM;
+++	for (i = 0; i < ARRAY_SIZE(m.raw); i++)
+++		m.raw[i] = msg[i];
+++	skb->dev = NULL;
+++	EN75_QOS_TX_CB(skb) = 0;
+++	return en75_qdma_xmit(qdma, skb, &m, 0, NULL);
+++}
+++EXPORT_SYMBOL_GPL(en75_pon_xmit);
+++
++ static void en75_remove(struct platform_device *pdev)
++ {
++ 	struct en75_eth_pvt *eth = platform_get_drvdata(pdev);
++@@ -313,6 +407,9 @@
++ 	if (!eth)
++ 		return;
++ 
+++	en75_pon_detach();
+++	WRITE_ONCE(en75_pon_eth, NULL);
+++
++ 	if (eth->ppe)
++ 		for (i = 0; i < ARRAY_SIZE(eth->ports); i++)
++ 			if (eth->ports[i])
++@@ -437,6 +534,7 @@
++ 	}
++ 
++ 	eth->debug = en75_debugfs_init(&debug_conf);
+++	WRITE_ONCE(en75_pon_eth, eth);
++ 
++ 	/* Whatever ran before this probe (an earlier instance of this
++ 	 * driver with en75_ppe=1, another driver, the boot loader) may have
++diff -u a/econet_eth.h b/econet_eth.h
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -209,6 +209,16 @@
++ void en75_port_tx_free(struct sk_buff *skb);
++ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
++ 		   union desc_msg *msg, int qid, struct netdev_queue *txq);
+++void en75_qdma_set_pon_rx(struct en75_qdma *qdma,
+++			  void (*cb)(void *arg, struct sk_buff *skb,
+++				     const u32 *msg),
+++			  void *arg);
+++
+++/* PON client API (GPON ONU driver), exported; see econet_eth.c */
+++int en75_pon_attach(void (*rx)(void *arg, struct sk_buff *skb,
+++			       const u32 *msg), void *arg);
+++void en75_pon_detach(void);
+++int en75_pon_xmit(struct sk_buff *skb, const u32 *msg);
++ 
++ 
++ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++diff -u a/econet_qdma.c b/econet_qdma.c
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -235,6 +235,13 @@
++ 
++ 	/* RX delay interrupt (coalescing) setting, under @lock */
++ 	u32				rx_int_delay;
+++
+++	/* PON client (GPON ONU driver) taking this engine's RX frames;
+++	 * set with en75_qdma_set_pon_rx(), read in the RX softirq.
+++	 */
+++	void				(*pon_rx)(void *arg, struct sk_buff *skb,
+++						  const u32 *msg);
+++	void				*pon_rx_arg;
++ };
++ 
++ static void en75_fill_rx_queue(struct en75_q_rx *q, u32 end_i)
++@@ -353,6 +360,19 @@
++ 		rx_csum_sw++;
++ 	}
++ 
+++	{
+++		void (*pon_rx)(void *, struct sk_buff *, const u32 *);
+++
+++		/* A PON engine has no GDM netdev: its frames (OMCI, GEM
+++		 * data) go to the registered client with the raw message.
+++		 */
+++		pon_rx = smp_load_acquire(&q->qdma->pon_rx);
+++		if (pon_rx) {
+++			pon_rx(READ_ONCE(q->qdma->pon_rx_arg), skb, desc.msg.raw);
+++			return;
+++		}
+++	}
+++
++ 	hash = get_erx_ppe_entry(&desc.msg.erx);
++ 	crsn = get_erx_crsn(&desc.msg.erx);
++ 	ppe = en75_eth_ppe(q->qdma->eth);
++@@ -682,9 +702,12 @@
++ 		q->freelist_tail = index;
++ 		q->nfree++;
++ 
++-		txq = netdev_get_tx_queue(skb->dev,
++-					  skb_get_queue_mapping(skb));
++-		netdev_tx_completed_queue(txq, 1, skb->len);
+++		/* A PON client frame (en75_pon_xmit) has no netdev */
+++		if (skb->dev) {
+++			txq = netdev_get_tx_queue(skb->dev,
+++						  skb_get_queue_mapping(skb));
+++			netdev_tx_completed_queue(txq, 1, skb->len);
+++		}
++ 
++ 		/* The ring is shared by all TX queues of the netdev, and the
++ 		 * queue that was stopped may have nothing in flight, so no
++@@ -768,8 +791,10 @@
++ 	index = q->freelist_head;
++ 	next_index = index == 0xffff ? 0xffff : q->entry[index].freelist_next;
++ 	if (next_index == 0xffff) {
++-		netif_tx_stop_queue(txq);
++-		q->txq_stopped = true;
+++		if (txq) {
+++			netif_tx_stop_queue(txq);
+++			q->txq_stopped = true;
+++		}
++ 		return -EBUSY;
++ 	}
++ 
++@@ -808,7 +833,7 @@
++ 		q->debug_tx_cnt[chq]++;
++ 	}
++ 
++-	if (q->nfree < EN75_TX_STOP_THRESH) {
+++	if (txq && q->nfree < EN75_TX_STOP_THRESH) {
++ 		netif_tx_stop_queue(txq);
++ 		q->txq_stopped = true;
++ 	}
++@@ -816,6 +841,29 @@
++ 	return 0;
++ }
++ 
+++/**
+++ * en75_qdma_set_pon_rx() - hand this engine's RX frames to a PON client
+++ *
+++ * With @cb set, every frame received on @qdma goes to @cb (softirq context)
+++ * with the raw 4-word RX message, instead of a GDM netdev; @cb owns the skb.
+++ * With @cb NULL the engine is handed back; this waits until no RX poll is
+++ * still inside the old callback.
+++ */
+++void en75_qdma_set_pon_rx(struct en75_qdma *qdma,
+++			  void (*cb)(void *arg, struct sk_buff *skb,
+++				     const u32 *msg),
+++			  void *arg)
+++{
+++	if (cb) {
+++		WRITE_ONCE(qdma->pon_rx_arg, arg);
+++		smp_store_release(&qdma->pon_rx, cb);
+++	} else {
+++		WRITE_ONCE(qdma->pon_rx, NULL);
+++		synchronize_net();
+++		WRITE_ONCE(qdma->pon_rx_arg, NULL);
+++	}
+++}
+++
++ /* Init functions, no locks, assumed non-concurrent */
++ 
++ static int en75_init_rx_queue(struct en75_q_rx *q,
++Common subdirectories: a/.pkgdir and b/.pkgdir
+-- 
+2.56.1
+
