@@ -1,0 +1,39 @@
+#!/bin/sh
+# DNS for the router and its clients (owner request, 2026-12-06):
+# - upstream over DNS over HTTPS (https-dns-proxy: Cloudflare and Google,
+#   reached over IPv4 and IPv6), so lookups no longer depend on the LAN
+#   gateway or go out in plain text; the ISP's servers from PPPoE are used
+#   only while the DoH proxies are down (https-dns-proxy keeps dnsmasq's
+#   fallback);
+# - a bigger cache: 4000 entries, a 5-minute floor on short CDN TTLs, and
+#   expired answers served at once while dnsmasq refreshes them, so sites
+#   used often answer from the router.
+# Port 53 redirection stays with adblock-fast; https-dns-proxy's own
+# redirect (it also blocks DoT on 853, which breaks Android Private DNS)
+# is off.
+# Runs once (marker cortex_dns).
+[ "$(uci -q get dhcp.@dnsmasq[0].cortex_dns)" = 1 ] && exit 0
+uci -q get dhcp.@dnsmasq[0] >/dev/null || exit 0
+
+uci set dhcp.@dnsmasq[0].cachesize=4000
+uci set dhcp.@dnsmasq[0].min_cache_ttl=300
+uci set dhcp.@dnsmasq[0].extraconftext='use-stale-cache=86400'
+uci set dhcp.@dnsmasq[0].cortex_dns=1
+uci commit dhcp
+
+# PPPoE: take the ISP's DNS (the fallback above) instead of ignoring it
+[ "$(uci -q get network.wan.proto)" = pppoe ] && [ "$(uci -q get network.wan.peerdns)" = 0 ] && {
+	uci set network.wan.peerdns=1
+	uci commit network
+}
+
+if [ -f /etc/config/https-dns-proxy ]; then
+	uci set https-dns-proxy.config.force_dns=0
+	# the package default polls its author's domain; use a resolver's own
+	uci set https-dns-proxy.config.heartbeat_domain=cloudflare-dns.com
+	uci set https-dns-proxy.config.canary_domains_icloud=0
+	uci set https-dns-proxy.config.force_ip_family=auto
+	uci commit https-dns-proxy
+	/etc/init.d/https-dns-proxy enable
+fi
+exit 0
