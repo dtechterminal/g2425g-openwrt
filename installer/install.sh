@@ -188,6 +188,18 @@ if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((0x2200000)) ]; then
 fi
 say "flash layout: stock G-2425G-A (15 partitions, slot A = mtd2 \"linux\", slot B = mtd4 \"image1\")"
 
+# Something mounted over a flash node, such as /dev/null bound over
+# /dev/mtd4 to keep the ISP from rewriting slot B while stock runs, would
+# swallow or block the write (slotwrite refuses it). Undo it first.
+if [ "$TEST" != 1 ]; then
+	for _ in 1 2 3; do
+		for m in $(sed -n 's|^[^ ]* \(/dev/mtd[a-z]*[0-9]*\) .*|\1|p' /proc/mounts); do
+			umount "$m" 2>/dev/null && say "removed a mount over $m"
+		done
+	done
+	grep -q ' /dev/mtd' /proc/mounts && die "something is still mounted over /dev/mtd*; unmount it, then run this again."
+fi
+
 for n in 2 3 4 10 11 12; do
 	if [ "$TEST" = 1 ]; then
 		[ -f "$DEV/mtd$n" ] || die "$DEV/mtd$n missing."

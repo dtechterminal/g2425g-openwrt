@@ -295,9 +295,14 @@ function Install-G2425GFromPC {
 				& $send $user
 				$t = & $pump 10000 '(?i)password\s*:\s*$'
 				if ($t -match '(?i)password\s*:\s*$') { & $send $pass }
-				$t = & $pump 10000 '[#$>]\s*$'
-				if ($t -match '(?i)incorrect|denied|fail') { Write-Host '  Telnet: wrong login name or password.' -ForegroundColor Yellow; return $false }
-				if ($t -notmatch '[#$>]\s*$') { Write-Host '  Telnet: logged in, but no shell prompt.'; return $false }
+				# a shell prompt ends in ']#', '~#', 'name$' and the like. Nokia's
+				# telnet echoes the password as '####', which must not count.
+				$prompt = '[\]\w~)]\s?[#$>]\s*$'
+				$t = & $pump 15000 "$prompt|(?i)(incorrect|denied|invalid)[^\n]*\n.*$"
+				if ($t -notmatch $prompt) {
+					if ($t -match '(?i)incorrect|denied|invalid') { Write-Host '  Telnet: wrong login name or password.' -ForegroundColor Yellow; return 'auth' }
+					Write-Host '  Telnet: logged in, but no shell prompt.'; return $false
+				}
 				& $send $cmd
 				# show the installer's output until the box restarts and drops the session
 				$t0 = [DateTime]::Now
@@ -330,31 +335,44 @@ function Install-G2425GFromPC {
 		if (($has22 -or $has23) -and -not $user) { $user = (Read-Host '  Stock login name (press Enter for ONTUSER)').Trim() }
 		if (-not $user) { $user = 'ONTUSER' }
 
+		# Telnet first: it can be driven from here with the password typed
+		# once. SSH (ssh.exe asks for the password itself) only if telnet is
+		# not offered or does not log in.
+		if ($has23) {
+			for ($try = 1; $try -le 3 -and -not $installed; $try++) {
+				$sec = Read-Host "  Password for $user (the one you use for telnet)" -AsSecureString
+				$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+				try { $pass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+				Write-Host "  Logging in to $user@$Box over telnet..."
+				$r = TelnetRun $user $pass $line
+				$pass = $null
+				if ($r -eq $true) {
+					Write-Host '  Waiting for the box to restart...'
+					$installed = WaitDown 60
+					if (-not $installed) { Write-Host '  The box did not restart, so the install did not finish over telnet (see above).' -ForegroundColor Yellow }
+					break
+				}
+				if ($r -ne 'auth') { break }
+			}
+		}
 		$ssh = Get-Command ssh.exe -ErrorAction SilentlyContinue
-		if ($has22 -and $ssh -and ((& $ssh.Source -Q kex 2>$null) -join "`n") -match '(?m)^diffie-hellman-group1-sha1$') {
+		if (-not $installed -and $has22 -and $ssh -and ((& $ssh.Source -Q kex 2>$null) -join "`n") -match '(?m)^diffie-hellman-group1-sha1$') {
 			Write-Host "  Logging in to $user@$Box over SSH. Type that login's password when asked."
 			Write-Host ''
 			# the stock SSH server only speaks old algorithms; a throw-away
 			# known_hosts, so the OpenWrt host key later is no conflict
 			& $ssh.Source -tt -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa `
 				-o StrictHostKeyChecking=no -o UserKnownHostsFile="$Dir\known_hosts" -o ConnectTimeout=10 `
-				"$user@$Box" $line
+				-o NumberOfPasswordPrompts=3 "$user@$Box" $line
+			$rc = $LASTEXITCODE
 			Write-Host ''
-			Write-Host '  Waiting for the box to restart...'
-			$installed = WaitDown 60
-			if (-not $installed) { Write-Host '  The box did not restart, so the install did not run over SSH (see above).' -ForegroundColor Yellow }
-		}
-		if (-not $installed -and $has23) {
-			$sec = Read-Host "  Password for $user (telnet)" -AsSecureString
-			$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-			try { $pass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-			Write-Host "  Logging in to $user@$Box over telnet..."
-			if (TelnetRun $user $pass $line) {
+			# 255: ssh itself failed (password refused, no connection): the
+			# command never ran, so there is no restart to wait for
+			if ($rc -ne 255) {
 				Write-Host '  Waiting for the box to restart...'
 				$installed = WaitDown 60
 			}
-			$pass = $null
-			if (-not $installed) { Write-Host '  The box did not restart, so the install did not run over telnet (see above).' -ForegroundColor Yellow }
+			if (-not $installed) { Write-Host '  The install did not run over SSH (see above).' -ForegroundColor Yellow }
 		}
 
 		if (-not $installed) {
