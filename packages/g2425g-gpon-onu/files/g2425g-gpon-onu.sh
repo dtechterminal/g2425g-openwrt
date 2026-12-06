@@ -64,10 +64,20 @@ identity() {
 	d=$(onu_dir) || die "gpon-onu not bound"
 	serial=$(uci -q get g2425g-gpon.identity.serial)
 	pw=$(uci -q get g2425g-gpon.identity.ploam_password)
-	# empty values: the driver takes them from `ri`
-	printf 'serial=%s\npassword=%s\n' "$serial" "$pw" > "$d/identity" 2>/dev/null
+	# empty values: the driver takes them from `ri`. One write(): every
+	# write to the file loads an identity, and printf flushes line by line,
+	# so the password line would load `ri` over the serial. echo writes once.
+	local t ovr= ret=0
+	[ -n "$serial$pw" ] && ovr=1
+	t=$(printf 'serial=%s\npassword=%s' "$serial" "$pw")
 	unset serial pw
+	echo -n "$t" > "$d/identity" 2>/dev/null || ret=1
+	unset t
 	onu_status | grep -E '^identity_(loaded|source)='
+	[ "$ret" = 0 ] || { echo "g2425g-gpon-onu: the driver refused the identity (see dmesg)" >&2; return 1; }
+	[ -n "$ovr" ] && [ "$(onu_field identity_source)" = ri ] &&
+		{ echo "g2425g-gpon-onu: the identity override was not applied" >&2; return 1; }
+	return 0
 }
 
 load() {

@@ -92,6 +92,7 @@ int onu_parse_identity_text(const char *buf, size_t len,
 			    struct onu_identity_text *out)
 {
 	size_t pos = 0;
+	bool keys = false;
 
 	memset(out, 0, sizeof(*out));
 	while (pos < len) {
@@ -111,6 +112,7 @@ int onu_parse_identity_text(const char *buf, size_t len,
 		klen = (size_t)(val - line);
 		val++;
 		vlen = n - klen - 1;
+		keys = true;
 		if (klen == 6 && !memcmp(line, "serial", 6)) {
 			if (vlen) {
 				if (onu_parse_serial(val, vlen, out->sn))
@@ -127,6 +129,10 @@ int onu_parse_identity_text(const char *buf, size_t len,
 			goto bad;
 		}
 	}
+	/* each write loads an identity: a stray fragment with no key (the
+	 * tail of a split write) must not reset it to `ri` */
+	if (!keys)
+		goto bad;
 	return 0;
 bad:
 	onu_memzero(out, sizeof(*out));
