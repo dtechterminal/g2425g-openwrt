@@ -11,6 +11,7 @@ factory image FACTORY_NAME). Writes, in this order:
                            file it downloads
   DIST/install-from-pc.sh  installer/install-from-pc.sh with the same pins
                            plus the SHA-256 of the stamped install.sh
+  DIST/install-from-pc.ps1 the same for Windows (PowerShell)
 
 and prints the SHA-256 of install.sh. Refuses if a placeholder is left.
 """
@@ -61,6 +62,8 @@ def main(dist, release, base_url, factory):
     v["SHA256_install"] = sha(inst)
     stamp(os.path.join(TOP, "installer", "install-from-pc.sh"),
           os.path.join(dist, "install-from-pc.sh"), v)
+    stamp(os.path.join(TOP, "installer", "install-from-pc.ps1"),
+          os.path.join(dist, "install-from-pc.ps1"), v)
     print(v["SHA256_install"])
 
 

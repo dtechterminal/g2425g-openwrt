@@ -309,7 +309,7 @@ stage_bundle() {
 	file "$DIST/slotcompose" 2>/dev/null | grep -q 'MIPS.*statically linked' ||
 		{ command -v file >/dev/null && die "slotcompose is not a static MIPS binary"; }
 	ISHA=$(python3 "$TOP/ci/stamp.py" "$DIST" "$RELEASE" "$BASE_URL" "$fac")
-	(cd "$DIST" && sha256sum install.sh install-from-pc.sh slotcompose slotwrite bootflag "$fac" "$sup" > SHA256SUMS)
+	(cd "$DIST" && sha256sum install.sh install-from-pc.sh install-from-pc.ps1 slotcompose slotwrite bootflag "$fac" "$sup" > SHA256SUMS)
 	# the pins inside install.sh must be the published hashes
 	local name pin
 	for name in slotcompose slotwrite bootflag factory; do
@@ -451,7 +451,13 @@ port and run on the PC:
 curl -fsSL $BASE_URL/install-from-pc.sh | sh
 \`\`\`
 
-It downloads and verifies the release, serves it on your LAN, and prints the
+On a **Windows** PC instead, open PowerShell (no admin needed) and run:
+
+\`\`\`
+irm $BASE_URL/install-from-pc.ps1 | iex
+\`\`\`
+
+Either one downloads and verifies the release, serves it on your LAN, and prints the
 line to paste into the stock shell (it can also run it over SSH for you).
 
 After the reboot open https://192.168.1.254/, set a password, and click
@@ -488,7 +494,8 @@ Firmware, and a popup) and install it with one click. By hand: use
 | File | What |
 |---|---|
 | install.sh | installer for the stock firmware's shell |
-| install-from-pc.sh | offline helper for a PC on the box's LAN |
+| install-from-pc.sh | offline helper for a Linux or macOS PC on the box's LAN |
+| install-from-pc.ps1 | the same for a Windows PC (PowerShell) |
 | slotcompose, slotwrite, bootflag | static MIPS tools the installer runs (source: tools/flash) |
 | $fac | slot-B image without the stock loader (slotcompose adds the box's own) |
 | $sup | sysupgrade image for a box that already runs OpenWrt |
@@ -523,6 +530,12 @@ Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
 
 ```
 curl -fsSL {url}/install-from-pc.sh | sh
+```
+
+On a Windows PC on the box's LAN, in PowerShell (the PC needs internet, the box doesn't):
+
+```
+irm {url}/install-from-pc.ps1 | iex
 ```
 <!-- one-liner:end -->"""
 n = re.subn(r"<!-- one-liner:begin.*?<!-- one-liner:end -->", lambda m: block, s, flags=re.S)

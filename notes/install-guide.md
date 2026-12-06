@@ -66,6 +66,13 @@ give it a stock SSH user, it can run that line over SSH itself, with the old alg
 the stock dropbear needs. Otherwise paste it. It needs `curl`, `sha256sum` (or
 `shasum`) and Python 3.
 
+**On Windows**, run this in PowerShell instead (no admin, nothing to install; the PC
+needs internet, the box doesn't): `irm <release-url>/install-from-pc.ps1 | iex`. It
+does the same: downloads and verifies the release, serves it on the LAN, prints the
+line to paste, and can run it over the built-in OpenSSH client. Allow PowerShell
+through Windows Firewall on private networks when asked. From the release after
+v2026.12.10 on.
+
 **Why this is safe:**
 - **Slot A (stock) is never written**, and neither are the bootloader or the per-unit
   partitions (`ri`, `bosa`, `romfile`).
@@ -89,8 +96,12 @@ Release images behave like a stock router's LAN side, so a PC cabled to a LAN po
 works:
 - LAN `192.168.1.254/24` with the **DHCP server on**. dnsmasq stays quiet if it sees
   another DHCP server. IPv6 RA/DHCPv6 are as in stock OpenWrt.
-- **No WAN**: GPON does not work yet. To use the box behind your router, set the LAN
-  gateway and DNS, and turn DHCP off if your router serves it (Settings → Networks).
+- **Fibre (GPON)**: the box can be the ONT itself. With the WAN on the fibre port
+  (`pon0`) and your provider's PPPoE login set, the fibre comes up at boot; tested
+  on one provider (Nokia OLT, PPPoE), see [GPON notes](research/gpon.md). Fibre
+  traffic still goes through the CPU (no hardware NAT for it yet).
+- **Behind another router** instead: set the LAN gateway and DNS, and turn DHCP off
+  if your router serves it (Settings → Networks).
 - Wi-Fi is configured but **disabled**. Turn it on under Settings → WiFi.
 - SSH: the normal dropbear on port **22**, password login. Root has no password until
   you set one.
