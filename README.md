@@ -8,8 +8,9 @@ the box's second firmware slot. Stock stays in slot A, and the box goes back to 
 OpenWrt fails to boot.
 
 > **Experimental.** It works as a router or access point, and since v2026.12.9 it can run the
-> Internet over GPON fibre itself, without the ONT. Fibre is tested on one provider's line (Nokia OLT,
-> PPPoE) ([details](notes/research/gpon.md#133-o5-omci-data-path-and-pppoe-gpon-works-end-to-end-2026-12-05-1900-2230)).
+> Internet over GPON fibre itself, without the ONT. Fibre works on Tata Play Fiber (Nokia OLT, PPPoE),
+> tested by us, and on Airtel, reported by a user. Since v2026.12.19 fibre traffic runs through the
+> hardware NAT engine in both directions ([details](notes/research/gpon.md#133-o5-omci-data-path-and-pppoe-gpon-works-end-to-end-2026-12-05-1900-2230)).
 
 ## Why this firmware
 
@@ -26,7 +27,7 @@ OpenWrt fails to boot.
 | Board LEDs and buttons | ✅ | ❌ LEDs unmapped | ✅ |
 | Offload | ✅ hardware NAT, QoS | ❌ | ✅ hardware NAT (turns itself off if it gets stuck), flow offload, crypto engine |
 | Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 your box's firmware + Asterisk |
-| GPON fibre | ✅ | ❌ | 🧪 PPPoE over GPON, one provider tested; no offload yet |
+| GPON fibre | ✅ | ❌ | 🧪 PPPoE over GPON (Tata Play Fiber, Airtel); hardware NAT both ways; laser calibration restored after a power cut |
 
 Details: [the community port](notes/research/community-port.md), [upstream OpenWrt](notes/research/upstream-openwrt.md).
 
@@ -87,7 +88,7 @@ Demo data. [How these are made](tools/ui/screenshots.py).
 | Cortex UI, speed test, latency monitor, update notifications | ✅ |
 | SQM, WireGuard, adblock-fast, UPnP, DDNS, bandwidth monitor | ✅ |
 | Phone port (FXS) and SIP | 🧪 needs firmware from your own box, see [Phone port](#phone-port-fxs) |
-| GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, [notes](notes/research/gpon.md) |
+| GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, hardware NAT, [notes](notes/research/gpon.md) |
 
 ## Install
 

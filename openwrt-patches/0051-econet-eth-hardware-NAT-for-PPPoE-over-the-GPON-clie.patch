@@ -1,0 +1,1078 @@
+From 9e419091862acd811e8fec12722f6017e03cfc67 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Mon, 7 Dec 2026 03:44:50 +0530
+Subject: [PATCH] econet-eth: hardware NAT for PPPoE over the GPON client (PON
+ <-> LAN)
+
+Flows between the LAN and pon0 (the gpon-onu client's netdev, PPPoE on a
+VLAN) bind in the PPE in both directions:
+
+- upstream: the entry goes out through the WAN QDMA (hardware forward)
+  with the GEM port, T-CONT channel, queue and wire VLAN the client gives
+  for the flow's VLAN (en75_pon_flow_set()); flushed when the client's
+  GEM ports, T-CONTs or VLAN rules change (en75_pon_flow_flush()).
+  PPE_GLO_CFG TSID_EN is set, as stock hw_nat does: without it bound
+  frames left on TX channel 0, the OMCC T-CONT, and were cut into GEM
+  fragments. ib1 VPM = 1 for an 0x8100 outer tag.
+- downstream: while a client is attached, GDM2 hands frames to the PPE
+  (fwd 0x4444, as stock at O5) instead of QDMA1's CPU port; misses still
+  reach the CPU through PPE_DFT_CPORT and commit pending flows.
+
+Measured on a Nokia OLT, PPPoE on VLAN 4051, IPv4 (NAT) and IPv6: about
+3-5% of the fibre's packets still reach the CPU (all of them before), at
+the line rate. Load-time and runtime knobs (en75_ppe_pon, pon_rx_ppe,
+ppe_glo_*/ppe_flow_*, pon_hwf_*, cdma2_fwd_15_12, en75_ppe_pon_bset/bclr)
+stay for diagnosis; the defaults are the tested setup.
+---
+ .../113-ppe-gpon-upstream-offload.patch       | 462 ++++++++++++++++++
+ ...on-test-knobs-and-page-pool-counters.patch | 162 ++++++
+ ...115-ppe-gpon-tpid-mode-and-hwf-knobs.patch | 121 +++++
+ .../patches/116-cdma2-fwd-cfg-knob.patch      |  44 ++
+ .../patches/117-ppe-glo-flow-cfg-knobs.patch  |  68 +++
+ .../patches/118-ppe-gpon-downstream.patch     |  87 ++++
+ .../patches/119-ppe-gpon-defaults-on.patch    |  47 ++
+ 7 files changed, 991 insertions(+)
+ create mode 100644 package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch
+ create mode 100644 package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch
+ create mode 100644 package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch
+ create mode 100644 package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch
+ create mode 100644 package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch
+ create mode 100644 package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch
+ create mode 100644 package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch
+
+diff --git a/package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch b/package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch
+new file mode 100644
+index 0000000000..270a7a18bd
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch
+@@ -0,0 +1,462 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: hardware NAT for flows out through the GPON client
++
++A GPON ONU driver that took QDMA1 (patch 112) can now register its netdev
++with en75_pon_flow_set(dev, egress, arg). Flows the flowtable offers with
++that netdev as output device are then bound in the PPE with destination
++port 6 (the WAN QDMA's hardware-forward path) instead of being refused:
++
++- egress(arg, vid) maps the VLAN the router pushes (pon0.<vid>) to the tag
++  on the wire, the GEM port, the T-CONT channel and the queue, as the
++  client's own transmit path does per frame;
++- en75_foe_entry_set_pon() writes them as the vendor's hardware NAT does:
++  queue in ib2 with PSE QoS on, channel in the UDF word, GEM port in the
++  halfword a DSA entry uses for the special tag;
++- en75_pon_flow_flush() unbinds every such flow (the client calls it when
++  a GEM port, T-CONT or VLAN rule changes); a flushed flow stays on the
++  CPU path until it ends.
++
++The UDF word's channel and TSID fields were swapped in econet_foe.h: the
++channel is bits 15:8. Upstream only: the downstream direction still goes
++GDM2 -> QDMA1 -> CPU. Module parameter en75_ppe_pon (default 1) stops
++new GPON binds; debugfs diag gains repl_pon, repl_rej_pon, pon_flushed.
++
++---
++diff -u a/econet_eth.c b/econet_eth.c
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -399,6 +399,41 @@
++ }
++ EXPORT_SYMBOL_GPL(en75_pon_xmit);
++ 
+++/*
+++ * Hardware NAT towards the PON client. @dev is the client's netdev (pon0;
+++ * flows offered to the PPE through a VLAN on it resolve to it), @egress
+++ * maps the VLAN the router pushes to the GEM port, T-CONT channel, queue and
+++ * wire VLAN (called in process context; it must not call back into this
+++ * API). @dev NULL unregisters. Returns -ENODEV when the PPE is off.
+++ */
+++int en75_pon_flow_set(struct net_device *dev,
+++		      int (*egress)(void *arg, u16 vid, struct en75_pon_egress *e),
+++		      void *arg)
+++{
+++	struct en75_eth_pvt *eth;
+++
+++	guard(mutex)(&en75_pon_lock);
+++	eth = READ_ONCE(en75_pon_eth);
+++	if (!eth || !eth->ppe)
+++		return dev ? -ENODEV : 0;
+++	return en75_ppe_pon_set(eth->ppe, dev, egress, arg);
+++}
+++EXPORT_SYMBOL_GPL(en75_pon_flow_set);
+++
+++/* Unbind every flow towards the PON client (its GEM, T-CONT or VLAN map
+++ * changed). Sleeps.
+++ */
+++void en75_pon_flow_flush(void)
+++{
+++	struct en75_eth_pvt *eth;
+++
+++	guard(mutex)(&en75_pon_lock);
+++	eth = READ_ONCE(en75_pon_eth);
+++	if (eth && eth->ppe)
+++		en75_ppe_pon_flush(eth->ppe);
+++}
+++EXPORT_SYMBOL_GPL(en75_pon_flow_flush);
+++
++ static void en75_remove(struct platform_device *pdev)
++ {
++ 	struct en75_eth_pvt *eth = platform_get_drvdata(pdev);
++@@ -408,6 +443,8 @@
++ 		return;
++ 
++ 	en75_pon_detach();
+++	if (eth->ppe)
+++		en75_ppe_pon_set(eth->ppe, NULL, NULL, NULL);
++ 	WRITE_ONCE(en75_pon_eth, NULL);
++ 
++ 	if (eth->ppe)
++diff -u a/econet_eth.h b/econet_eth.h
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -219,6 +219,11 @@
++ 			       const u32 *msg), void *arg);
++ void en75_pon_detach(void);
++ int en75_pon_xmit(struct sk_buff *skb, const u32 *msg);
+++struct en75_pon_egress;
+++int en75_pon_flow_set(struct net_device *dev,
+++		      int (*egress)(void *arg, u16 vid, struct en75_pon_egress *e),
+++		      void *arg);
+++void en75_pon_flow_flush(void);
++ 
++ 
++ struct net_device *en75_alloc_gdm_port(struct en75_eth *eth,
++diff -u a/econet_foe.c b/econet_foe.c
++--- a/econet_foe.c
+++++ b/econet_foe.c
++@@ -319,6 +319,48 @@
++ }
++ 
++ /**
+++ * en75_foe_entry_set_pon() - egress a bound flow through the WAN QDMA to a
+++ * GPON GEM port.
+++ * @pse_port: the WAN QDMA's hardware-forward port (EN75_PPE_PSE_QDMA_WAN_HWF).
+++ * @gem:      GEM port ID (12 bits).
+++ * @chan:     QDMA TX channel: the T-CONT slot of the GEM port's Alloc-ID.
+++ * @queue:    QDMA queue in that channel (0-7).
+++ *
+++ * The GEM port goes where the etype (the MTK special tag of a DSA entry)
+++ * otherwise sits, the channel into the UDF word and the queue into ib2 with
+++ * PSE QoS on, so the QDMA queues the frame as the CPU path's TX message
+++ * would. Call after en75_foe_entry_set_vlan()/_set_pppoe(): it replaces the
+++ * etype they may have set. The VLAN tag flag is cleared as for a special
+++ * tag; the VLAN layer count and the PPPoE flag stay.
+++ */
+++int en75_foe_entry_set_pon(struct en75_foe_entry *entry, u8 pse_port,
+++			   u16 gem, u8 chan, u8 queue)
+++{
+++	int type = en75_get_ib1_pkt_type(entry->ib1);
+++	struct en75_foe_mac_info *l2 = en75_foe_entry_l2(entry);
+++	u32 *ib2 = en75_foe_entry_ib2(entry);
+++	u32 *udf;
+++
+++	if (type == EN75_PPE_PKT_TYPE_BRIDGE || gem > 0xfff || chan > 31 ||
+++	    queue > 7)
+++		return -EINVAL;
+++	udf = type >= EN75_PPE_PKT_TYPE_IPV4_DSLITE ? &entry->ipv6.udf :
+++						      &entry->ipv4.udf_tsid;
+++
+++	*ib2 &= ~(EN75_FOE_IB2_DEST_PORT | EN75_FOE_IB2_PSE_QOS |
+++		  EN75_FOE_IB2_QID);
+++	*ib2 |= FIELD_PREP(EN75_FOE_IB2_DEST_PORT, pse_port) |
+++		EN75_FOE_IB2_PSE_QOS | FIELD_PREP(EN75_FOE_IB2_QID, queue);
+++	*udf &= ~(EN75_FOE_UDF_CHANNEL | EN75_FOE_UDF_TSID);
+++	*udf |= FIELD_PREP(EN75_FOE_UDF_CHANNEL, chan);
+++	l2->w0 &= ~EN75_MAC_INFO_ETYPE;
+++	l2->w0 |= FIELD_PREP(EN75_MAC_INFO_ETYPE, gem);
+++	entry->ib1 &= ~EN75_FOE_IB1_BIND_VLAN_TAG;
+++
+++	return 0;
+++}
+++
+++/**
++  * en75_foe_entry_hash() - FOE table index for an entry.
++  *
++  * Reproduces the vendor/mainline v1 hash so a flow lands in the same bucket
++diff -u a/econet_foe.h b/econet_foe.h
++--- a/econet_foe.h
+++++ b/econet_foe.h
++@@ -141,13 +141,14 @@
++ 	u16 _rsv_ts;
++ 	u16 _rsv0[3];
++ 
++-	/* Unused by this driver; no current setter. Byte layout per upstream
++-	 * review: act_dp [7:0], tsid [15:8], channel [23:16] (useful for
++-	 * traffic shaping), reserved [31:24].
+++	/* act_dp [7:0], channel [15:8], tsid [23:16], reserved [31:24]:
+++	 * byte 41 of the entry is the QDMA channel (the GPON T-CONT for an
+++	 * entry that egresses the WAN QDMA), byte 42 the TSID. Set by
+++	 * en75_foe_entry_set_pon(); the IPv6 body has the same word at +52.
++ 	 */
++ #define EN75_FOE_UDF_ACT_DP	GENMASK(7, 0)
++-#define EN75_FOE_UDF_TSID	GENMASK(15, 8)
++-#define EN75_FOE_UDF_CHANNEL	GENMASK(23, 16)
+++#define EN75_FOE_UDF_CHANNEL	GENMASK(15, 8)
+++#define EN75_FOE_UDF_TSID	GENMASK(23, 16)
++ 	u32 udf_tsid;
++ 
++ 	struct en75_foe_mac_info l2;
++@@ -200,6 +201,8 @@
++ int en75_foe_entry_set_vlan(struct en75_foe_entry *entry, int vid);
++ int en75_foe_entry_set_dsa(struct en75_foe_entry *entry, int port);
++ int en75_foe_entry_set_pppoe(struct en75_foe_entry *entry, int sid);
+++int en75_foe_entry_set_pon(struct en75_foe_entry *entry, u8 pse_port,
+++			   u16 gem, u8 chan, u8 queue);
++ u32 en75_foe_entry_hash(struct en75_foe_entry *entry);
++ 
++ #endif /* ECONET_FOE_H */
++diff -u a/econet_ppe.h b/econet_ppe.h
++--- a/econet_ppe.h
+++++ b/econet_ppe.h
++@@ -161,6 +161,9 @@
++ #define EN75_PPE_PSE_CPU_PORT		0
++ #define EN75_PPE_PSE_GDM1_PORT		1
++ #define EN75_PPE_PSE_GDM2_PORT		2
+++/* the WAN QDMA's hardware-forward input (stock: "QDMA_WAN HWF"): a GPON
+++ * upstream flow is queued there on the GEM port's T-CONT channel */
+++#define EN75_PPE_PSE_QDMA_WAN_HWF	6
++ 
++ #include "econet_foe.h"
++ 
++@@ -196,10 +199,27 @@
++ 	EN75_DIAG_SCAN_RUN,
++ 	EN75_DIAG_SCAN_HIT,
++ 	EN75_DIAG_RXC_HASH4,
+++	EN75_DIAG_REPL_PON,
+++	EN75_DIAG_REPL_REJ_PON,
+++	EN75_DIAG_PON_FLUSHED,
++ 	EN75_DIAG_COUNT,
++ };
++ 
++ struct en75_flow_entry;
+++/*
+++ * Where a flow leaving through the GPON client's netdev goes on the fibre,
+++ * filled in by the client's egress callback: the VLAN tag on the wire (TCI:
+++ * priority and VID), the GEM port, the QDMA channel (T-CONT slot) and queue.
+++ * Shared with the GPON ONU driver (package g2425g-gpon-onu): keep the layout.
+++ */
+++struct en75_pon_egress {
+++	u16 tci;
+++	u16 gem;
+++	u8 chan;
+++	u8 queue;
+++	u8 rsv[2];
+++};
+++
++ struct en75_ppe {
++ 	struct device		*dev;
++ 	/* GDM1's netdev (LAN, the MT7530 behind it) and GDM2's (WAN/PON), the
++@@ -244,6 +264,14 @@
++ 	struct list_head	scan_wait;
++ 	struct delayed_work	scan_work;
++ 	unsigned long		scan_next;
+++	/* GPON client (en75_pon_flow_set()): its netdev and the
+++	 * callback that resolves a flow's GEM port, T-CONT channel, queue and
+++	 * wire VLAN. Under en75_flow_offload_mutex.
+++	 */
+++	struct net_device	*pon_dev;
+++	int			(*pon_egress)(void *arg, u16 vid,
+++					      struct en75_pon_egress *e);
+++	void			*pon_arg;
++ };
++ 
++ /**
++@@ -328,6 +356,10 @@
++ /* nf_flowtable / TC flower offload (econet_ppe_offload.c). */
++ int en75_ppe_offload_init(struct en75_ppe *ppe);
++ void en75_ppe_offload_deinit(struct en75_ppe *ppe);
+++int en75_ppe_pon_set(struct en75_ppe *ppe, struct net_device *dev,
+++		     int (*egress)(void *arg, u16 vid, struct en75_pon_egress *e),
+++		     void *arg);
+++void en75_ppe_pon_flush(struct en75_ppe *ppe);
++ int en75_ppe_offload_cmd(struct en75_ppe *ppe, struct flow_cls_offload *cls);
++ 
++ /**
++diff -u a/econet_ppe_offload.c b/econet_ppe_offload.c
++--- a/econet_ppe_offload.c
+++++ b/econet_ppe_offload.c
++@@ -47,6 +47,14 @@
++ module_param(en75_ppe_acnt, uint, 0444);
++ MODULE_PARM_DESC(en75_ppe_acnt, "PPE accounting groups used for per-flow counters (0-63, default 63)");
++ 
+++/* Flows out to the GPON client's netdev (pon0) bind through the WAN QDMA.
+++ * Writable at runtime: 0 stops new GPON binds (flows already bound stay
+++ * until they end or the client flushes them).
+++ */
+++static bool en75_ppe_pon = true;
+++module_param(en75_ppe_pon, bool, 0644);
+++MODULE_PARM_DESC(en75_ppe_pon, "bind flows that leave through the GPON client's netdev (WAN QDMA, GEM port); default 1");
+++
++ struct en75_flow_data {
++ 	struct ethhdr eth;
++ 
++@@ -98,6 +106,7 @@
++ 	EN75_FLOW_PENDING,	/* staged, awaiting the hardware slot */
++ 	EN75_FLOW_COMMITTED,	/* published at ->hash */
++ 	EN75_FLOW_DEAD,		/* torn down; awaiting RCU free */
+++	EN75_FLOW_STALE,	/* GPON path changed: never bound again */
++ };
++ 
++ struct en75_flow_entry {
++@@ -109,6 +118,7 @@
++ 	struct en75_foe_entry foe;	/* prebuilt; committed lazily by RX */
++ 	u32 hash;			/* slot, valid once COMMITTED */
++ 	enum en75_flow_state state;
+++	bool pon;			/* egresses the GPON client (WAN QDMA) */
++ 	unsigned long last_scan;	/* jiffies of last engine-slot scan */
++ 	unsigned long scan_delay;	/* bind retry backoff, see arm_scan */
++ 	u32 scan_slot;			/* en75_ppe_scan_work() result */
++@@ -589,6 +599,7 @@
++ {
++ 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
++ 	struct en75_flow_data data = {};
+++	struct en75_pon_egress pon = {};
++ 	struct en75_flow_tuple keytuple;
++ 	struct net_device *odev = NULL;
++ 	struct flow_action_entry *act;
++@@ -705,6 +716,24 @@
++ 	if (pse_port == EN75_PPE_PSE_GDM2_PORT)
++ 		ppe->diag[EN75_DIAG_REPL_GDM2]++;
++ 
+++	/* GPON: the client maps the router's VLAN (the one pushed for
+++	 * pon0.<vid>) to the GEM port, T-CONT channel, queue and the VLAN the
+++	 * OLT expects on the wire, as its CPU transmit path does per frame.
+++	 * Only a single-tagged upstream is encoded so far.
+++	 */
+++	if (pse_port == EN75_PPE_PSE_QDMA_WAN_HWF) {
+++		if (!READ_ONCE(en75_ppe_pon) || data.vlan.num != 1 ||
+++		    !ppe->pon_egress ||
+++		    ppe->pon_egress(ppe->pon_arg, data.vlan.vlans[0].id, &pon) ||
+++		    !(pon.tci & VLAN_VID_MASK) ||
+++		    (pon.tci & VLAN_VID_MASK) == VLAN_VID_MASK) {
+++			ppe->diag[EN75_DIAG_REPL_REJ_PON]++;
+++			return -EOPNOTSUPP;
+++		}
+++		/* the whole tag: the rule may also set the priority */
+++		data.vlan.vlans[0].id = pon.tci;
+++	}
+++
++ 	if (!is_valid_ether_addr(data.eth.h_source) ||
++ 	    !is_valid_ether_addr(data.eth.h_dest)) {
++ 		ppe->diag[EN75_DIAG_REPL_REJ_MAC]++;
++@@ -800,6 +829,15 @@
++ 	if (data.pppoe.num == 1)
++ 		en75_foe_entry_set_pppoe(&foe, data.pppoe.sid);
++ 
+++	if (pse_port == EN75_PPE_PSE_QDMA_WAN_HWF) {
+++		err = en75_foe_entry_set_pon(&foe, pse_port, pon.gem, pon.chan,
+++					     pon.queue);
+++		if (err) {
+++			ppe->diag[EN75_DIAG_REPL_REJ_PON]++;
+++			return err;
+++		}
+++	}
+++
++ 	/* Stamp the bind timestamp so the aging scan does not cull the entry
++ 	 * the moment it is committed.
++ 	 */
++@@ -811,6 +849,7 @@
++ 		return -ENOMEM;
++ 
++ 	entry->cookie = f->cookie;
+++	entry->pon = pse_port == EN75_PPE_PSE_QDMA_WAN_HWF;
++ 	entry->tuple = keytuple;
++ 	entry->foe = foe;
++ 	entry->acnt = EN75_PPE_ACNT_NONE;
++@@ -844,6 +883,8 @@
++ 	}
++ 
++ 	ppe->diag[keytuple.is_v6 ? EN75_DIAG_REPL_OK6 : EN75_DIAG_REPL_OK4]++;
+++	if (entry->pon)
+++		ppe->diag[EN75_DIAG_REPL_PON]++;
++ 
++ 	return 0;
++ }
++@@ -1237,6 +1278,10 @@
++ 	 */
++ 	if (dev == ppe->wan_ndev)
++ 		return EN75_PPE_PSE_GDM2_PORT;
+++	/* the GPON client's netdev: through the WAN QDMA (stock hw_nat binds
+++	 * GPON upstream flows to this port, never to GDM2) */
+++	if (ppe->pon_dev && dev == ppe->pon_dev)
+++		return EN75_PPE_PSE_QDMA_WAN_HWF;
++ 	return -EOPNOTSUPP;
++ }
++ 
++@@ -1362,6 +1407,96 @@
++ 
++ static DEFINE_MUTEX(en75_flow_offload_mutex);
++ 
+++/* Caller holds en75_flow_offload_mutex. Unbind every GPON flow and keep it
+++ * from binding again: its GEM port, channel or VLAN may no longer be what
+++ * the client uses. The kernel flowtable keeps the flow on the CPU path until
+++ * it ends; the next connection gets a fresh entry.
+++ */
+++static void __en75_ppe_pon_flush(struct en75_ppe *ppe)
+++{
+++	struct rhashtable_iter it;
+++	struct en75_flow_entry *e;
+++	unsigned long flags;
+++	u32 n = 0;
+++
+++	if (!ppe->flow_table_ready)
+++		return;
+++
+++	rhashtable_walk_enter(&ppe->flow_table, &it);
+++	rhashtable_walk_start(&it);
+++	while ((e = rhashtable_walk_next(&it))) {
+++		if (IS_ERR(e)) {
+++			if (PTR_ERR(e) == -EAGAIN)
+++				continue;
+++			break;
+++		}
+++		if (!e->pon)
+++			continue;
+++		spin_lock_irqsave(&ppe->foe_lock, flags);
+++		if (e->state == EN75_FLOW_COMMITTED)
+++			__en75_ppe_foe_clear(ppe, e->hash);
+++		if (e->state == EN75_FLOW_COMMITTED ||
+++		    e->state == EN75_FLOW_PENDING) {
+++			e->state = EN75_FLOW_STALE;
+++			list_del_init(&e->scan_node);
+++			en75_acnt_release(ppe, e);
+++			n++;
+++		}
+++		spin_unlock_irqrestore(&ppe->foe_lock, flags);
+++	}
+++	rhashtable_walk_stop(&it);
+++	rhashtable_walk_exit(&it);
+++	ppe->diag[EN75_DIAG_PON_FLUSHED] += n;
+++}
+++
+++/**
+++ * en75_ppe_pon_flush() - unbind all flows that egress the GPON client.
+++ *
+++ * For the client to call whenever a GEM port, T-CONT or VLAN rule changes,
+++ * and when the data path goes down. Sleeps.
+++ */
+++void en75_ppe_pon_flush(struct en75_ppe *ppe)
+++{
+++	if (IS_ERR_OR_NULL(ppe))
+++		return;
+++	mutex_lock(&en75_flow_offload_mutex);
+++	__en75_ppe_pon_flush(ppe);
+++	mutex_unlock(&en75_flow_offload_mutex);
+++}
+++
+++/**
+++ * en75_ppe_pon_set() - register (or with @dev NULL, remove) the GPON client.
+++ *
+++ * Flows whose output device is @dev bind through the WAN QDMA; @egress
+++ * resolves each one when it is offered (process context, under the offload
+++ * mutex: it must not wait for anything that takes that mutex). Removing the
+++ * client flushes its flows first. Sleeps.
+++ */
+++int en75_ppe_pon_set(struct en75_ppe *ppe, struct net_device *dev,
+++		     int (*egress)(void *arg, u16 vid, struct en75_pon_egress *e),
+++		     void *arg)
+++{
+++	if (IS_ERR_OR_NULL(ppe))
+++		return -ENODEV;
+++	if (dev && !egress)
+++		return -EINVAL;
+++
+++	mutex_lock(&en75_flow_offload_mutex);
+++	if (dev && ppe->pon_dev && ppe->pon_dev != dev) {
+++		mutex_unlock(&en75_flow_offload_mutex);
+++		return -EBUSY;
+++	}
+++	__en75_ppe_pon_flush(ppe);
+++	ppe->pon_dev = dev;
+++	ppe->pon_egress = dev ? egress : NULL;
+++	ppe->pon_arg = dev ? arg : NULL;
+++	mutex_unlock(&en75_flow_offload_mutex);
+++	if (dev)
+++		dev_info(ppe->dev, "GPON client %s: flows to it bind through the WAN QDMA\n",
+++			 netdev_name(dev));
+++	return 0;
+++}
+++
++ int en75_ppe_offload_cmd(struct en75_ppe *ppe, struct flow_cls_offload *cls)
++ {
++ 	int err;
++@@ -1538,6 +1673,9 @@
++ 	[EN75_DIAG_SCAN_RUN]	  = "scan_run",
++ 	[EN75_DIAG_SCAN_HIT]	  = "scan_hit",
++ 	[EN75_DIAG_RXC_HASH4]	  = "rxc_hash4",
+++	[EN75_DIAG_REPL_PON]	  = "repl_pon",
+++	[EN75_DIAG_REPL_REJ_PON]  = "repl_rej_pon",
+++	[EN75_DIAG_PON_FLUSHED]	  = "pon_flushed",
++ };
++ 
++ static int en75_diag_show(struct seq_file *m, void *v)
+diff --git a/package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch b/package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch
+new file mode 100644
+index 0000000000..d50296cb2e
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch
+@@ -0,0 +1,162 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: GPON bind test knobs and page-pool counters
++
++Bring-up aids:
++- en75_ppe_pon_bset / en75_ppe_pon_bclr (4 words each, writable): bits set
++  and cleared in ib1, ib2, the UDF word and L2 word 0 of every new GPON
++  FOE entry, to try encodings without rebuilding;
++- pp_inflight (read-only): pages each QDMA RX page pool has handed out and
++  not had back, to find skbs that are never freed.
++
++GPON binds (en75_ppe_pon) now start off and are switched on at runtime.
++
++---
++diff -u a/econet_eth.c b/econet_eth.c
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -321,6 +321,30 @@
++ static struct en75_eth_pvt *en75_pon_eth;
++ static bool en75_pon_attached;
++ 
+++/* read-only: in-flight pages of every QDMA RX page pool (leak hunting) */
+++static int en75_pp_inflight_get(char *buf, const struct kernel_param *kp)
+++{
+++	struct en75_eth_pvt *eth = READ_ONCE(en75_pon_eth);
+++	int i, n = 0;
+++
+++	if (!eth)
+++		return sysfs_emit(buf, "none\n");
+++	for (i = 0; i < EN75_NUM_QDMA; i++) {
+++		if (!eth->qdma[i])
+++			continue;
+++		n += scnprintf(buf + n, PAGE_SIZE - n, "qdma%d:", i);
+++		n += en75_qdma_pp_inflight(eth->qdma[i], buf + n, PAGE_SIZE - n);
+++		n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
+++	}
+++	return n;
+++}
+++
+++static const struct kernel_param_ops en75_pp_inflight_ops = {
+++	.get = en75_pp_inflight_get,
+++};
+++module_param_cb(pp_inflight, &en75_pp_inflight_ops, NULL, 0444);
+++MODULE_PARM_DESC(pp_inflight, "pages each QDMA RX page pool has out (read-only)");
+++
++ static struct en75_qdma *en75_pon_qdma(void)
++ {
++ 	struct en75_eth_pvt *eth = READ_ONCE(en75_pon_eth);
++diff -u a/econet_eth.h b/econet_eth.h
++--- a/econet_eth.h
+++++ b/econet_eth.h
++@@ -219,6 +219,7 @@
++ 			       const u32 *msg), void *arg);
++ void en75_pon_detach(void);
++ int en75_pon_xmit(struct sk_buff *skb, const u32 *msg);
+++int en75_qdma_pp_inflight(struct en75_qdma *qdma, char *buf, int size);
++ struct en75_pon_egress;
++ int en75_pon_flow_set(struct net_device *dev,
++ 		      int (*egress)(void *arg, u16 vid, struct en75_pon_egress *e),
++diff -u a/econet_foe.c b/econet_foe.c
++--- a/econet_foe.c
+++++ b/econet_foe.c
++@@ -361,6 +361,26 @@
++ }
++ 
++ /**
+++ * en75_foe_entry_tweak() - test hook: clear then set bits of ib1, ib2, the
+++ * UDF word and L2 word 0 (index 0..3), after the entry is fully built.
+++ */
+++void en75_foe_entry_tweak(struct en75_foe_entry *entry, const u32 set[4],
+++			  const u32 clr[4])
+++{
+++	int type = en75_get_ib1_pkt_type(entry->ib1);
+++	struct en75_foe_mac_info *l2 = en75_foe_entry_l2(entry);
+++	u32 *ib2 = en75_foe_entry_ib2(entry);
+++	u32 *udf = type >= EN75_PPE_PKT_TYPE_IPV4_DSLITE ? &entry->ipv6.udf :
+++							   &entry->ipv4.udf_tsid;
+++
+++	entry->ib1 = (entry->ib1 & ~clr[0]) | set[0];
+++	*ib2 = (*ib2 & ~clr[1]) | set[1];
+++	if (type != EN75_PPE_PKT_TYPE_BRIDGE)
+++		*udf = (*udf & ~clr[2]) | set[2];
+++	l2->w0 = (l2->w0 & ~clr[3]) | set[3];
+++}
+++
+++/**
++  * en75_foe_entry_hash() - FOE table index for an entry.
++  *
++  * Reproduces the vendor/mainline v1 hash so a flow lands in the same bucket
++diff -u a/econet_foe.h b/econet_foe.h
++--- a/econet_foe.h
+++++ b/econet_foe.h
++@@ -203,6 +203,8 @@
++ int en75_foe_entry_set_pppoe(struct en75_foe_entry *entry, int sid);
++ int en75_foe_entry_set_pon(struct en75_foe_entry *entry, u8 pse_port,
++ 			   u16 gem, u8 chan, u8 queue);
+++void en75_foe_entry_tweak(struct en75_foe_entry *entry, const u32 set[4],
+++			  const u32 clr[4]);
++ u32 en75_foe_entry_hash(struct en75_foe_entry *entry);
++ 
++ #endif /* ECONET_FOE_H */
++diff -u a/econet_ppe_offload.c b/econet_ppe_offload.c
++--- a/econet_ppe_offload.c
+++++ b/econet_ppe_offload.c
++@@ -51,10 +51,21 @@
++  * Writable at runtime: 0 stops new GPON binds (flows already bound stay
++  * until they end or the client flushes them).
++  */
++-static bool en75_ppe_pon = true;
+++static bool en75_ppe_pon;	/* bring-up: off until switched on at runtime */
++ module_param(en75_ppe_pon, bool, 0644);
++ MODULE_PARM_DESC(en75_ppe_pon, "bind flows that leave through the GPON client's netdev (WAN QDMA, GEM port); default 1");
++ 
+++/* Bring-up aid for GPON binds: bits cleared, then set, in ib1, ib2, the UDF
+++ * word and L2 word 0 of every new GPON entry (all 0 by default).
+++ */
+++static u32 en75_pon_bset[4];
+++static u32 en75_pon_bclr[4];
+++static int en75_pon_nbset, en75_pon_nbclr;
+++module_param_array_named(en75_ppe_pon_bset, en75_pon_bset, uint, &en75_pon_nbset, 0644);
+++MODULE_PARM_DESC(en75_ppe_pon_bset, "GPON entries: bits set in ib1,ib2,udf,l2w0 (test)");
+++module_param_array_named(en75_ppe_pon_bclr, en75_pon_bclr, uint, &en75_pon_nbclr, 0644);
+++MODULE_PARM_DESC(en75_ppe_pon_bclr, "GPON entries: bits cleared in ib1,ib2,udf,l2w0 (test)");
+++
++ struct en75_flow_data {
++ 	struct ethhdr eth;
++ 
++@@ -836,6 +847,7 @@
++ 			ppe->diag[EN75_DIAG_REPL_REJ_PON]++;
++ 			return err;
++ 		}
+++		en75_foe_entry_tweak(&foe, en75_pon_bset, en75_pon_bclr);
++ 	}
++ 
++ 	/* Stamp the bind timestamp so the aging scan does not cull the entry
++diff -u a/econet_qdma.c b/econet_qdma.c
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -864,6 +864,24 @@
++ 	}
++ }
++ 
+++/* Diagnostics: pages each RX page pool has handed out and not had back
+++ * (on the RX ring, or held by skbs anywhere in the stack). */
+++int en75_qdma_pp_inflight(struct en75_qdma *qdma, char *buf, int size)
+++{
+++	int i, n = 0;
+++
+++	for (i = 0; i < QDMA_NUM_CHAINS; i++) {
+++		struct page_pool *pp = qdma->q_rx[i].page_pool;
+++
+++		if (IS_ERR_OR_NULL(pp))
+++			continue;
+++		n += scnprintf(buf + n, size - n, " rx%d=%d", i,
+++			       (int)(READ_ONCE(pp->pages_state_hold_cnt) -
+++				     atomic_read(&pp->pages_state_release_cnt)));
+++	}
+++	return n;
+++}
+++
++ /* Init functions, no locks, assumed non-concurrent */
++ 
++ static int en75_init_rx_queue(struct en75_q_rx *q,
+diff --git a/package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch b/package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch
+new file mode 100644
+index 0000000000..7aa1290c0d
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch
+@@ -0,0 +1,121 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: name the outer TPID of GPON entries; QDMA1 HWF knobs
++
++A GPON entry carries the GEM port where a DSA entry's special tag (and
++otherwise the outer TPID) sits. On EN7528, ib1 bits 21:20 then select the
++outer TPID (0 special tag, 1 0x8100, 2 0x88a8, 3 FE+0xf18), as the
++vendor's bind sets them. With them 0 no bound frame got an answer; with 1
++small frames do. Set 1 for a tagged upstream. Large frames still fail
++(the GPON MAC sends several frames for each), so GPON binds stay off by
++default.
++
++Bring-up: pon_hwf_descs, pon_hwf_low_th, pon_hwf_overhead and
++pon_hwf_overhead_en (load time, QDMA1 only; -1 keeps the defaults) set
++up the hardware-forward ring the PPE hands GPON frames to.
++
++---
++diff -u a/econet_foe.c b/econet_foe.c
++--- a/econet_foe.c
+++++ b/econet_foe.c
++@@ -330,8 +330,8 @@
++  * otherwise sits, the channel into the UDF word and the queue into ib2 with
++  * PSE QoS on, so the QDMA queues the frame as the CPU path's TX message
++  * would. Call after en75_foe_entry_set_vlan()/_set_pppoe(): it replaces the
++- * etype they may have set. The VLAN tag flag is cleared as for a special
++- * tag; the VLAN layer count and the PPPoE flag stay.
+++ * etype they may have set. ib1[21:20] then names the 0x8100 outer tag (the
+++ * GEM port holds its place); the VLAN layer count and the PPPoE flag stay.
++  */
++ int en75_foe_entry_set_pon(struct en75_foe_entry *entry, u8 pse_port,
++ 			   u16 gem, u8 chan, u8 queue)
++@@ -355,7 +355,12 @@
++ 	*udf |= FIELD_PREP(EN75_FOE_UDF_CHANNEL, chan);
++ 	l2->w0 &= ~EN75_MAC_INFO_ETYPE;
++ 	l2->w0 |= FIELD_PREP(EN75_MAC_INFO_ETYPE, gem);
++-	entry->ib1 &= ~EN75_FOE_IB1_BIND_VLAN_TAG;
+++	/* The GEM port sits where the outer TPID would: name the TPID in
+++	 * ib1 instead, or the engine sends the frame without it. */
+++	entry->ib1 &= ~EN75_FOE_IB1_BIND_VPM;
+++	if (FIELD_GET(EN75_FOE_IB1_BIND_VLAN_LAYER, entry->ib1))
+++		entry->ib1 |= FIELD_PREP(EN75_FOE_IB1_BIND_VPM,
+++					 EN75_FOE_VPM_8021Q);
++ 
++ 	return 0;
++ }
++diff -u a/econet_foe.h b/econet_foe.h
++--- a/econet_foe.h
+++++ b/econet_foe.h
++@@ -27,6 +27,10 @@
++ #define EN75_FOE_IB1_BIND_VLAN_LAYER	GENMASK(18, 16)
++ #define EN75_FOE_IB1_BIND_PPPOE		BIT(19)
++ #define EN75_FOE_IB1_BIND_VLAN_TAG	BIT(20)
+++/* EN7528 GPON entries: ib1[21:20] select the outer tag's TPID (0: special
+++ * tag, 1: 0x8100, 2: 0x88a8, 3: FE+0xf18), as the vendor's bind does */
+++#define EN75_FOE_IB1_BIND_VPM		GENMASK(21, 20)
+++#define EN75_FOE_VPM_8021Q		1
++ #define EN75_FOE_IB1_BIND_PKT_SAMPLE	BIT(21)
++ #define EN75_FOE_IB1_BIND_CACHE		BIT(22)
++ #define EN75_FOE_IB1_BIND_TUNNEL_DECAP	BIT(23)
++diff -u a/econet_qdma.c b/econet_qdma.c
++--- a/econet_qdma.c
+++++ b/econet_qdma.c
++@@ -75,6 +75,20 @@
++ /* Diagnostic: print the raw RX descriptor message words of the next N frames. */
++ static int rx_desc_dump;
++ module_param(rx_desc_dump, int, 0644);
+++
+++/* QDMA1 (GPON) hardware-forward ring, bring-up: -1 keeps the defaults */
+++static int pon_hwf_descs = -1;
+++module_param(pon_hwf_descs, int, 0444);
+++MODULE_PARM_DESC(pon_hwf_descs, "QDMA1 hardware-forward descriptors (16-2048; default 256)");
+++static int pon_hwf_low_th = -1;
+++module_param(pon_hwf_low_th, int, 0444);
+++MODULE_PARM_DESC(pon_hwf_low_th, "QDMA1 hardware-forward low threshold (0-8191; default 32)");
+++static int pon_hwf_overhead = -1;
+++module_param(pon_hwf_overhead, int, 0444);
+++MODULE_PARM_DESC(pon_hwf_overhead, "QDMA1 hardware-forward overhead bytes (0-255; default 20)");
+++static int pon_hwf_overhead_en = -1;
+++module_param(pon_hwf_overhead_en, int, 0444);
+++MODULE_PARM_DESC(pon_hwf_overhead_en, "QDMA1 hardware-forward overhead enable (0/1; default: left as found)");
++ MODULE_PARM_DESC(rx_desc_dump, "Log the RX descriptor message words of the next N frames (diagnostic)");
++ 
++ /*
++@@ -1074,12 +1088,21 @@
++ {
++ 	enum qregs_hwf_cfg_pkt_sz buf_size_cfg = QREGS_HWF_CFG_PKT_SZ_2048;
++ 	int ret, size, index, num_desc = qdma->cfg.num_fwd_descs;
+++	bool pon = qdma->id == 1;
+++	u32 low_th = qdma->cfg.fwd_low_threshold, overhead = 0x14;
++ 	struct qregs_hwf_cfg1 cfg1;
++ 	dma_addr_t dma_addr;
++ 	u32 buf_size = 2048;
++ 	struct hwf_cfg cfg;
++ 	const char *name;
++ 
+++	if (pon && pon_hwf_descs >= 16 && pon_hwf_descs <= 2048)
+++		num_desc = pon_hwf_descs;
+++	if (pon && pon_hwf_low_th >= 0 && pon_hwf_low_th <= 8191)
+++		low_th = pon_hwf_low_th;
+++	if (pon && pon_hwf_overhead >= 0 && pon_hwf_overhead <= 255)
+++		overhead = pon_hwf_overhead;
+++
++ 	name = devm_kasprintf(qdma->dev, GFP_KERNEL, "qdma%d-buf", qdma->id);
++ 	if (!name)
++ 		return -ENOMEM;
++@@ -1141,12 +1164,14 @@
++ 
++ 	cfg = en75_rreg(&qdma->regs->hwf_cfg);
++ 	set_qregs_hwf_cfg_pkt_sz(&cfg, buf_size_cfg);
++-	set_qregs_hwf_cfg_low_th(&cfg, qdma->cfg.fwd_low_threshold);
+++	set_qregs_hwf_cfg_low_th(&cfg, low_th);
++ 	en75_wreg(cfg, &qdma->regs->hwf_cfg);
++ 
++ 	cfg1 = en75_rreg(&qdma->regs->hwf_cfg1);
++ 	set_qregs_hwf_cfg1_fwd_desc_n(&cfg1, num_desc);
++-	set_qregs_hwf_cfg1_overhead(&cfg1, 0x14);
+++	set_qregs_hwf_cfg1_overhead(&cfg1, overhead);
+++	if (pon && (pon_hwf_overhead_en == 0 || pon_hwf_overhead_en == 1))
+++		set_qregs_hwf_cfg1_overhead_en(&cfg1, pon_hwf_overhead_en);
++ 	set_qregs_hwf_cfg1_start(&cfg1, true);
++ 	en75_wreg(cfg1, &qdma->regs->hwf_cfg1);
++ 
+diff --git a/package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch b/package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch
+new file mode 100644
+index 0000000000..ffc56fbc48
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch
+@@ -0,0 +1,44 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: knob for CDMA2_FWD_CFG bits 15:12
++
++The vendor frame-engine setup sets CDMA2_FWD_CFG (FE+0x1408) bits 15:12
++to 0xf on EN7528. With the reset value 1, frames the PPE hands to the WAN
++QDMA reach the GPON MAC in pieces of about 128 bytes. cdma2_fwd_15_12
++(load time; -1 leaves the register alone) sets the field.
++
++---
++diff -u a/econet_eth.c b/econet_eth.c
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -56,6 +56,15 @@
++  * or reload the module by hand: runtime PPE reloads wedge the box.
++  */
++ static bool en75_ppe;
+++
+++/* CDMA2_FWD_CFG (FE+0x1408) bits 15:12, which the vendor's frame-engine
+++ * setup sets to 0xf on EN7528. With the reset value 1, frames the PPE hands
+++ * to the WAN QDMA reached the GPON MAC in ~128-byte pieces, one GEM frame
+++ * each. -1 leaves the register alone (bring-up).
+++ */
+++static int cdma2_fwd_15_12 = -1;
+++module_param(cdma2_fwd_15_12, int, 0444);
+++MODULE_PARM_DESC(cdma2_fwd_15_12, "CDMA2_FWD_CFG bits 15:12 (0-15; default -1: leave as found)");
++ module_param(en75_ppe, bool, 0444);
++ MODULE_PARM_DESC(en75_ppe, "Bring up the PPE for hardware flow offload (module default off; firmware sets it from /etc/econet-ppe at preinit)");
++ 
++@@ -624,6 +633,15 @@
++ 				en75_port_enable_ppe_fwd(eth->ports[i], eth->ppe);
++ 	}
++ 
+++	if (cdma2_fwd_15_12 >= 0 && cdma2_fwd_15_12 <= 15) {
+++		u32 __iomem *r = &regs->port1.words[0x8 / 4];
+++		u32 old = readl(r);
+++
+++		writel((old & ~GENMASK(15, 12)) |
+++		       FIELD_PREP(GENMASK(15, 12), cdma2_fwd_15_12), r);
+++		dev_info(&pdev->dev, "CDMA2_FWD_CFG %08x -> %08x\n", old, readl(r));
+++	}
+++
++ 	/* Configure the MT7530 as a dumb switch, unless it is managed by DSA */
++ 	if (eth->has_switch_regs) {
++ 		en75_wreg(EN75_PMCR_CONFIG, &regs->switch_regs[MT753X_PMCR_P(5) / 4]);
+diff --git a/package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch b/package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch
+new file mode 100644
+index 0000000000..2270add2a4
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch
+@@ -0,0 +1,68 @@
++From: Ankur Pandey <ankurpandeyvns@gmail.com>
++Subject: [PATCH] econet-eth: PPE GLO_CFG/FLOW_CFG test knobs
++
++Frames the PPE binds towards the WAN QDMA leave on QDMA channel 0 (the
++OMCC T-CONT) although the FOE entry names the data T-CONT's channel, so
++the GPON MAC cuts them into small GEM fragments. Stock's PPE enable on
++EN7528 sets PPE_GLO_CFG bits 1, 6, 8 and 15 and PPE_FLOW_CFG bits 19 and
++20, which this driver does not. ppe_glo_set/ppe_glo_clr and
++ppe_flow_set/ppe_flow_clr (load time, default 0) set or clear bits on top
++of the driver's values so each can be tried.
++
++---
++diff -u a/econet_ppe.c b/econet_ppe.c
++--- a/econet_ppe.c
+++++ b/econet_ppe.c
++@@ -12,6 +12,7 @@
++ #include <linux/io.h>
++ #include <linux/iopoll.h>
++ #include <linux/kernel.h>
+++#include <linux/module.h>
++ #include <linux/debugfs.h>
++ #include <linux/slab.h>
++ #include <linux/delay.h>
++@@ -21,6 +22,23 @@
++ 
++ #define EN75_PPE_WAIT_TIMEOUT_US	1000000
++ 
+++/*
+++ * Test knobs (load time): bits to set and clear in PPE_GLO_CFG and
+++ * PPE_FLOW_CFG after the driver's own values. Stock hw_nat's PPE enable on
+++ * chip 0xb leaves GLO_CFG bits 0, 1, 6, 8, 9 and 15 set and bits 2-5 clear,
+++ * and sets FLOW_CFG bits 19 and 20; which of them the GPON upstream needs
+++ * (bound frames leave on QDMA channel 0 instead of the entry's) is open.
+++ */
+++static uint ppe_glo_set, ppe_glo_clr, ppe_flow_set, ppe_flow_clr;
+++module_param(ppe_glo_set, uint, 0444);
+++MODULE_PARM_DESC(ppe_glo_set, "PPE_GLO_CFG bits to set at start (test, default 0)");
+++module_param(ppe_glo_clr, uint, 0444);
+++MODULE_PARM_DESC(ppe_glo_clr, "PPE_GLO_CFG bits to clear at start (test, default 0)");
+++module_param(ppe_flow_set, uint, 0444);
+++MODULE_PARM_DESC(ppe_flow_set, "PPE_FLOW_CFG bits to set at start (test, default 0)");
+++module_param(ppe_flow_clr, uint, 0444);
+++MODULE_PARM_DESC(ppe_flow_clr, "PPE_FLOW_CFG bits to clear at start (test, default 0)");
+++
++ /* en75_rreg()/en75_wreg() (econet_eth.h) are the one place in the driver
++  * that knows how to do a plain 32-bit MMIO access; reuse them here instead
++  * of a second, PPE-local readl/writel wrapper.
++@@ -255,6 +273,7 @@
++ 	      EN75_PPE_FLOW_CFG_IP4_UDP_FRAG |
++ 	      EN75_PPE_FLOW_CFG_UDP_IP4 |
++ 	      EN75_PPE_FLOW_CFG_FOE_EBL;
+++	val = (val & ~ppe_flow_clr) | ppe_flow_set;
++ 	ppe_w32(ppe, EN75_PPE_FLOW_CFG, val);
++ 
++ 	/* Airoha vendor sets this alongside FLOW_CFG (PpeParseLayerInfo). */
++@@ -287,7 +306,12 @@
++ 	      EN75_PPE_GLO_CFG_IP4_L4_CS_DROP |
++ 	      EN75_PPE_GLO_CFG_IP4_CS_DROP |
++ 	      EN75_PPE_GLO_CFG_FLOW_DROP_UPDATE;
+++	val = (val & ~(ppe_glo_clr & ~EN75_PPE_GLO_CFG_EN)) | ppe_glo_set;
++ 	ppe_w32(ppe, EN75_PPE_GLO_CFG, val);
+++	if (ppe_glo_set | ppe_glo_clr | ppe_flow_set | ppe_flow_clr)
+++		pr_info("econet-eth: PPE GLO_CFG %#x FLOW_CFG %#x (test knobs)\n",
+++			ppe_r32(ppe, EN75_PPE_GLO_CFG),
+++			ppe_r32(ppe, EN75_PPE_FLOW_CFG));
++ 
++ 	/*
++ 	 * Default CPU port for punted (unbound / miss) traffic. Vendor writes
+diff --git a/package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch b/package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch
+new file mode 100644
+index 0000000000..a222ca3be4
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch
+@@ -0,0 +1,87 @@
++Index: econet-eth-2026.07.21~3ba0abe3/econet_eth.c
++===================================================================
++--- econet-eth-2026.07.21~3ba0abe3.orig/econet_eth.c
+++++ econet-eth-2026.07.21~3ba0abe3/econet_eth.c
++@@ -65,6 +65,16 @@ static bool en75_ppe;
++ static int cdma2_fwd_15_12 = -1;
++ module_param(cdma2_fwd_15_12, int, 0444);
++ MODULE_PARM_DESC(cdma2_fwd_15_12, "CDMA2_FWD_CFG bits 15:12 (0-15; default -1: leave as found)");
+++/* GPON downstream through the PPE: while a PON client is attached and the
+++ * PPE runs, GDM2 (the PON MAC) hands every frame class to the PPE (fport 4)
+++ * instead of straight to the WAN QDMA's CPU port (5), as stock hw_nat does on
+++ * a non-Ethernet WAN (GDM2 fwd 0x4444 at O5). Misses still reach QDMA1's CPU
+++ * port through PPE_DFT_CPORT (0x500: source port 2 -> 5), and the RX path
+++ * commits pending downstream flows from them.
+++ */
+++static bool pon_rx_ppe;
+++module_param(pon_rx_ppe, bool, 0444);
+++MODULE_PARM_DESC(pon_rx_ppe, "send GPON downstream through the PPE so PON -> LAN flows can bind (test, default 0)");
++ module_param(en75_ppe, bool, 0444);
++ MODULE_PARM_DESC(en75_ppe, "Bring up the PPE for hardware flow offload (module default off; firmware sets it from /etc/econet-ppe at preinit)");
++ 
++@@ -354,6 +364,21 @@ static const struct kernel_param_ops en7
++ module_param_cb(pp_inflight, &en75_pp_inflight_ops, NULL, 0444);
++ MODULE_PARM_DESC(pp_inflight, "pages each QDMA RX page pool has out (read-only)");
++ 
+++/* GDM2 (FE+0x1500) forwarding for every frame class: @fport 4 = PPE, 5 = WAN QDMA CPU */
+++static void en75_pon_gdm2_fwd(struct en75_eth_pvt *eth, u8 fport)
+++{
+++	struct fwd_cfg fc, old;
+++
+++	fc = old = en75_rreg(&eth->regs->port1.regs.fwd_cfg);
+++	set_gdm_fwd_cfg_mymac_fport(&fc, fport);
+++	set_gdm_fwd_cfg_bcast_fport(&fc, fport);
+++	set_gdm_fwd_cfg_mcast_fport(&fc, fport);
+++	set_gdm_fwd_cfg_default_fport(&fc, fport);
+++	en75_wreg(fc, &eth->regs->port1.regs.fwd_cfg);
+++	dev_info(eth->pub.dev, "GDM2 fwd_cfg %08x -> %08x\n", old.word,
+++		 en75_rreg(&eth->regs->port1.regs.fwd_cfg).word);
+++}
+++
++ static struct en75_qdma *en75_pon_qdma(void)
++ {
++ 	struct en75_eth_pvt *eth = READ_ONCE(en75_pon_eth);
++@@ -385,6 +410,8 @@ int en75_pon_attach(void (*rx)(void *arg
++ 	}
++ 	en75_pon_attached = true;
++ 	dev_info(en75_pon_eth->pub.dev, "QDMA1 attached to a PON client\n");
+++	if (pon_rx_ppe && en75_pon_eth->ppe)
+++		en75_pon_gdm2_fwd(en75_pon_eth, ETX_FPORT_PPE);
++ 	return 0;
++ }
++ EXPORT_SYMBOL_GPL(en75_pon_attach);
++@@ -400,6 +427,8 @@ void en75_pon_detach(void)
++ 	en75_pon_attached = false;
++ 	if (!qdma)
++ 		return;
+++	if (pon_rx_ppe && en75_pon_eth->ppe)
+++		en75_pon_gdm2_fwd(en75_pon_eth, ETX_FPORT_QDMA1_CPU);
++ 	en75_qdma_unuse(qdma);
++ 	en75_qdma_set_pon_rx(qdma, NULL, NULL);
++ 	dev_info(en75_pon_eth->pub.dev, "QDMA1 PON client detached\n");
++Index: econet-eth-2026.07.21~3ba0abe3/econet_qdma.c
++===================================================================
++--- econet-eth-2026.07.21~3ba0abe3.orig/econet_qdma.c
+++++ econet-eth-2026.07.21~3ba0abe3/econet_qdma.c
++@@ -382,6 +382,21 @@ static void en75_qdma_rx_process_one(str
++ 		 */
++ 		pon_rx = smp_load_acquire(&q->qdma->pon_rx);
++ 		if (pon_rx) {
+++			/* GPON downstream through the PPE (pon_rx_ppe): a miss
+++			 * on a pending flow commits it at the slot the engine
+++			 * reports, as for the LAN; the frame itself still goes
+++			 * to the client, untouched.
+++			 */
+++			ppe = en75_eth_ppe(q->qdma->eth);
+++			if (!IS_ERR_OR_NULL(ppe)) {
+++				crsn = get_erx_crsn(&desc.msg.erx);
+++				ppe->diag_crsn[crsn]++;
+++				if (crsn == EN75_PPE_CRSN_UN_HIT ||
+++				    crsn == EN75_PPE_CRSN_HIT_UNBIND ||
+++				    crsn == EN75_PPE_CRSN_HIT_UNBIND_RATE_REACHED)
+++					en75_ppe_offload_rx_commit(ppe, skb,
+++						get_erx_ppe_entry(&desc.msg.erx), true);
+++			}
++ 			pon_rx(READ_ONCE(q->qdma->pon_rx_arg), skb, desc.msg.raw);
++ 			return;
++ 		}
+diff --git a/package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch b/package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch
+new file mode 100644
+index 0000000000..2f7e289fe2
+--- /dev/null
++++ b/package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch
+@@ -0,0 +1,47 @@
++--- a/econet_eth.c
+++++ b/econet_eth.c
++@@ -72,9 +72,9 @@ MODULE_PARM_DESC(cdma2_fwd_15_12, "CDMA2
++  * port through PPE_DFT_CPORT (0x500: source port 2 -> 5), and the RX path
++  * commits pending downstream flows from them.
++  */
++-static bool pon_rx_ppe;
+++static bool pon_rx_ppe = true;
++ module_param(pon_rx_ppe, bool, 0444);
++-MODULE_PARM_DESC(pon_rx_ppe, "send GPON downstream through the PPE so PON -> LAN flows can bind (test, default 0)");
+++MODULE_PARM_DESC(pon_rx_ppe, "send GPON downstream through the PPE so PON -> LAN flows can bind (default 1)");
++ module_param(en75_ppe, bool, 0444);
++ MODULE_PARM_DESC(en75_ppe, "Bring up the PPE for hardware flow offload (module default off; firmware sets it from /etc/econet-ppe at preinit)");
++ 
++--- a/econet_ppe.c
+++++ b/econet_ppe.c
++@@ -303,6 +303,7 @@ void en75_ppe_start(struct en75_ppe *ppe
++ 	ppe_w32(ppe, EN75_PPE_BIND_RATE, val);
++ 
++ 	val = EN75_PPE_GLO_CFG_EN |
+++	      EN75_PPE_GLO_CFG_TSID_EN |
++ 	      EN75_PPE_GLO_CFG_IP4_L4_CS_DROP |
++ 	      EN75_PPE_GLO_CFG_IP4_CS_DROP |
++ 	      EN75_PPE_GLO_CFG_FLOW_DROP_UPDATE;
++--- a/econet_ppe.h
+++++ b/econet_ppe.h
++@@ -33,6 +33,9 @@ struct dentry;
++ /* Register offsets, relative to the start of the ppe[] window. */
++ #define EN75_PPE_GLO_CFG		0x200
++ #define EN75_PPE_GLO_CFG_EN			BIT(0)
+++/* stock hw_nat sets it; without it bound frames to the WAN QDMA leave on
+++ * TX channel 0 (the GPON OMCC T-CONT) instead of the entry's channel */
+++#define EN75_PPE_GLO_CFG_TSID_EN		BIT(1)
++ #define EN75_PPE_GLO_CFG_IP4_L4_CS_DROP		BIT(2)
++ #define EN75_PPE_GLO_CFG_IP4_CS_DROP		BIT(3)
++ #define EN75_PPE_GLO_CFG_FLOW_DROP_UPDATE	BIT(9)
++--- a/econet_ppe_offload.c
+++++ b/econet_ppe_offload.c
++@@ -51,7 +51,7 @@ MODULE_PARM_DESC(en75_ppe_acnt, "PPE acc
++  * Writable at runtime: 0 stops new GPON binds (flows already bound stay
++  * until they end or the client flushes them).
++  */
++-static bool en75_ppe_pon;	/* bring-up: off until switched on at runtime */
+++static bool en75_ppe_pon = true;
++ module_param(en75_ppe_pon, bool, 0644);
++ MODULE_PARM_DESC(en75_ppe_pon, "bind flows that leave through the GPON client's netdev (WAN QDMA, GEM port); default 1");
++ 
+-- 
+2.56.1
+

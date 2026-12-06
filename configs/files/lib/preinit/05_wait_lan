@@ -116,6 +116,10 @@ g2425g_ppe_decide() {
 		mode=$(cat /etc/econet-ppe 2>/dev/null)
 	fi
 	[ -e "$up/econet-ppe.running" ] && latch=1
+	# bring-up options for the fibre hardware path, one name=value per
+	# line; only these names are passed on
+	eth_opts=$(grep -E '^(pon_hwf_[a-z_]+|en75_ppe_pon[a-z_]*|cdma2_[a-z0-9_]+|ppe_(glo|flow)_(set|clr)|pon_rx_ppe)=[0-9a-fA-Fx,]+$' \
+		"$up/econet-eth.opts" 2>/dev/null | tr '\n' ' ')
 
 	if [ "$mode" = on ] || [ "$latch" = 1 ]; then
 		mount -o remount,rw "$m" 2>/dev/null && mkdir -p "$up" && rw=1
@@ -181,7 +185,9 @@ g2425g_eth_load() {
 	# earlier with another en75_ppe (kmod-econet-eth must not autoload from
 	# modules-boot.d). A later kmodloader entry for it is harmless, as
 	# kmodloader skips modules already loaded.
-	insmod econet-eth en75_ppe="$ppe_enabled"
+	[ -n "$eth_opts" ] && g2425g_kmsg "econet-eth options: $eth_opts"
+	# shellcheck disable=SC2086
+	insmod econet-eth en75_ppe="$ppe_enabled" $eth_opts
 	touch /tmp/g2425g-eth.loaded
 	while [ ! -e /sys/class/net/lan1 ] && [ $i -lt 10 ]; do
 		sleep 1

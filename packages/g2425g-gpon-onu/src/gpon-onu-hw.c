@@ -248,6 +248,9 @@ MODULE_PARM_DESC(stock_reset, "before O1 do what stock gponDevResetCtrl/gponDevR
 static uint stock_pre_o3 = 3;
 module_param(stock_pre_o3, uint, 0444);
 MODULE_PARM_DESC(stock_pre_o3, "stock gpon_init/gpon_init_qdma_tx_buff writes outside the MAC: bit0 chip SCU 0x1fa200e4|=0x100 and 0x1fa200ec|=0x2, bit1 QDMA1 buf_usage_cfg=0x800400e0, bit2 QDMA1 TX/RX DMA enable; restored at unload (default 3)");
+static bool qdma_txbuf_tcont = true;
+module_param(qdma_txbuf_tcont, bool, 0444);
+MODULE_PARM_DESC(qdma_txbuf_tcont, "on every T-CONT add and remove set QDMA1 buf_usage_cfg as stock xpon_reset_qdma_tx_buf does: enable, bit 29, min(128 / T-CONTs, 32) << 16, 0xe0 (needs stock_pre_o3 bit 1; default 1)");
 MODULE_PARM_DESC(mbi_tx_release, "also release MBI TX while the laser is on (default 0; MBI RX is never released)");
 
 /*
@@ -271,6 +274,28 @@ int en75_pon_attach(void (*rx)(void *arg, struct sk_buff *skb, const u32 *msg),
 		    void *arg);
 void en75_pon_detach(void);
 int en75_pon_xmit(struct sk_buff *skb, const u32 *msg);
+
+/*
+ * econet-eth hardware NAT towards pon0 (patch 113), optional: flows the
+ * router sends out through pon0 are bound in the PPE and leave through the
+ * WAN QDMA with the GEM port, channel and queue onu_flow_egress() gives,
+ * as onu_ndev_xmit() would pick them. Same layout as econet_ppe.h.
+ */
+struct en75_pon_egress {
+	u16 tci;	/* VLAN tag on the wire: priority and VID */
+	u16 gem;
+	u8 chan;
+	u8 queue;
+	u8 rsv[2];
+};
+int en75_pon_flow_set(struct net_device *dev,
+		      int (*egress)(void *arg, u16 vid, struct en75_pon_egress *e),
+		      void *arg);
+void en75_pon_flow_flush(void);
+
+static bool hw_nat = true;
+module_param(hw_nat, bool, 0444);
+MODULE_PARM_DESC(hw_nat, "let econet-eth's PPE forward flows out through pon0 in hardware (default 1)");
 
 static bool pon_netdev = true;
 module_param(pon_netdev, bool, 0444);
@@ -346,10 +371,18 @@ struct gpon_onu {
 	typeof(&g2425g_omci_set_dp) omci_set_dp;
 	struct onu_dp_tbl __rcu *tbl;
 	u16 tcont_alloc[16];		/* Alloc-ID per T-CONT slot, 0xffff free */
+	u32 qdma_txbuf_force;		/* QDMA1 buf_usage_cfg override (test), 0 = stock rule */
 	unsigned long gem_data[BITS_TO_LONGS(GPON_MAX_GEM_ID)];	/* valid in the MAC */
 	struct net_device *ndev;
 	u32 dp_rx_data, dp_rx_vlan_miss, dp_tx_data, dp_tx_drop, dp_commits;
 	u8 rx_dump;
+
+	/* econet-eth hardware NAT through pon0 */
+	typeof(&en75_pon_flow_set) flow_set;
+	typeof(&en75_pon_flow_flush) flow_flush;
+	struct work_struct flow_flush_work;
+	bool flow_on;			/* pon0 registered with the PPE */
+	u32 flow_ok, flow_miss, flow_flushes;
 
 	/* OMCI provider */
 	typeof(&g2425g_omci_set_link) omci_set_link;
@@ -926,6 +959,127 @@ drop:
 	return NETDEV_TX_OK;
 }
 
+/*
+ * econet-eth (process context, under its offload mutex): where a flow the
+ * router sends on pon0 with VLAN @vid goes, picked as onu_ndev_xmit() picks
+ * it for every frame. RCU and READ_ONCE only: never o->lock.
+ */
+static int onu_flow_egress(void *arg, u16 vid, struct en75_pon_egress *e)
+{
+	struct gpon_onu *o = arg;
+	const struct g2425g_omci_gem *g;
+	const struct g2425g_omci_vlan *v;
+	const struct onu_dp_tbl *t;
+	u16 gem = 0, net_vid;
+	int chan, pcp = 0, ret = -ENOENT;
+	unsigned int i;
+
+	if (!READ_ONCE(o->dp_up) || READ_ONCE(o->ctl.pp.state) != ONU_O5)
+		goto out;
+	rcu_read_lock();
+	t = rcu_dereference(o->tbl);
+	v = t ? dp_vlan_us(t, true, vid) : NULL;
+	if (!v)
+		goto unlock;
+	if (v->pcp_mode == G2425G_PCP_FIXED)
+		pcp = v->pcp & 7;
+	switch (v->action) {
+	case G2425G_VLAN_TRANSLATE:
+		net_vid = v->net_vid;
+		break;
+	case G2425G_VLAN_TRANSPARENT:
+		net_vid = vid;
+		break;
+	default:	/* drop, or a push onto an already tagged frame */
+		goto unlock;
+	}
+	if (net_vid < 1 || net_vid > 4094)
+		goto unlock;	/* untagged on the wire: not encoded */
+	gem = v->gem_by_pcp[pcp];
+	for (i = 0; !gem && i < 8; i++)
+		gem = v->gem_by_pcp[i];
+	g = gem ? dp_gem(t, gem) : NULL;
+	if (!g || g->direction == G2425G_GEM_DS)
+		goto unlock;
+	chan = onu_tcont_chan(o, g->alloc_id);
+	if (chan <= 0 || chan > 31)	/* 0 is the OMCC's */
+		goto unlock;
+	e->tci = (pcp << VLAN_PRIO_SHIFT) | net_vid;
+	e->gem = gem;
+	e->chan = chan;
+	e->queue = g->us_priority_queue <= 7 ? g->us_priority_queue : 0;
+	ret = 0;
+unlock:
+	rcu_read_unlock();
+out:
+	if (ret)
+		o->flow_miss++;
+	else
+		o->flow_ok++;
+	return ret;
+}
+
+/* the GEM ports, T-CONTs or VLAN rules changed, or the data path went
+ * down: unbind the flows (any context; the flush itself sleeps) */
+static void onu_flow_flush_work(struct work_struct *w)
+{
+	struct gpon_onu *o = container_of(w, struct gpon_onu, flow_flush_work);
+
+	if (READ_ONCE(o->flow_on) && o->flow_flush) {
+		o->flow_flush();
+		o->flow_flushes++;
+	}
+}
+
+static void onu_flow_changed(struct gpon_onu *o)
+{
+	if (READ_ONCE(o->flow_on))
+		schedule_work(&o->flow_flush_work);
+}
+
+/* after pon0 is registered, outside o->lock */
+static void onu_flow_start(struct gpon_onu *o)
+{
+	int ret;
+
+	if (!hw_nat || !o->ndev)
+		return;
+	o->flow_set = symbol_get(en75_pon_flow_set);
+	o->flow_flush = symbol_get(en75_pon_flow_flush);
+	if (!o->flow_set || !o->flow_flush)
+		goto put;
+	ret = o->flow_set(o->ndev, onu_flow_egress, o);
+	if (!ret) {
+		WRITE_ONCE(o->flow_on, true);
+		dev_info(o->dev, "pon0: hardware NAT through the PPE\n");
+		return;
+	}
+	dev_info(o->dev, "pon0: no hardware NAT (%d)\n", ret);
+put:
+	if (o->flow_set)
+		symbol_put(en75_pon_flow_set);
+	if (o->flow_flush)
+		symbol_put(en75_pon_flow_flush);
+	o->flow_set = NULL;
+	o->flow_flush = NULL;
+}
+
+/* before pon0 goes away, outside o->lock */
+static void onu_flow_stop(struct gpon_onu *o)
+{
+	if (READ_ONCE(o->flow_on)) {
+		o->flow_set(NULL, NULL, NULL);	/* unbinds its flows */
+		WRITE_ONCE(o->flow_on, false);
+	}
+	cancel_work_sync(&o->flow_flush_work);
+	if (o->flow_set) {
+		symbol_put(en75_pon_flow_set);
+		symbol_put(en75_pon_flow_flush);
+		o->flow_set = NULL;
+		o->flow_flush = NULL;
+	}
+}
+
 static int onu_ndev_open(struct net_device *nd)
 {
 	netif_start_queue(nd);
@@ -1036,6 +1190,7 @@ static void onu_dp_commit(void *arg, const struct g2425g_omci_gem *gem, unsigned
 	onu_gem_sync(o, o->ctl.pp.state == ONU_O5);
 	mutex_unlock(&o->lock);
 	dev_info(o->dev, "datapath from omcid: %u GEM ports, %u VLAN rules\n", t->ngem, t->nvl);
+	onu_flow_changed(o);
 	if (old)
 		kfree_rcu(old, rcu);
 }
@@ -1191,11 +1346,13 @@ static void onu_dp_down(struct gpon_onu *o)
 			MBI_TX_STOP | MBI_RX_STOP);
 	o->pon_detach();
 	o->dp_up = false;
+	onu_flow_changed(o);
 	dev_info(o->dev, "GEM datapath down (rx %u, omci %u, tx %u)\n",
 		 o->dp_rx, o->dp_rx_omci, o->dp_tx);
 }
 
 static void hw_tcont_slot(struct gpon_onu *o, int n, u16 alloc_id, bool valid);
+static void onu_qdma_txbuf(struct gpon_onu *o);
 #define GPON_TCONT_SLOTS		16
 
 static void hw_set_activation(void *hw, enum onu_state state)
@@ -1244,6 +1401,8 @@ static void hw_set_activation(void *hw, enum onu_state state)
 				hw_tcont_slot(o, i, 0, false);
 				WRITE_ONCE(o->tcont_alloc[i], 0xffff);
 			}
+			onu_qdma_txbuf(o);
+			onu_flow_changed(o);
 		}
 	}
 	if (state == ONU_O2) {
@@ -1495,6 +1654,8 @@ static int hw_alloc_id(void *hw, u16 alloc_id, bool allocate)
 			if (!allocate) {
 				hw_tcont_slot(o, n, 0, false);
 				WRITE_ONCE(o->tcont_alloc[n], 0xffff);
+				onu_qdma_txbuf(o);
+				onu_flow_changed(o);
 			} else {
 				WRITE_ONCE(o->tcont_alloc[n], alloc_id);
 			}
@@ -1509,6 +1670,8 @@ static int hw_alloc_id(void *hw, u16 alloc_id, bool allocate)
 		return -ENOSPC;
 	hw_tcont_slot(o, free_n, alloc_id, true);
 	WRITE_ONCE(o->tcont_alloc[free_n], alloc_id);
+	onu_qdma_txbuf(o);
+	onu_flow_changed(o);
 	return free_n;
 }
 
@@ -1776,6 +1939,31 @@ static void onu_stock_pre_o3(struct gpon_onu *o)
 		onu_rmw_phys(o, 2, EN7528_QDMA1_BUF_USAGE, ~0U, QDMA_BUF_USAGE_STOCK);
 	if (stock_pre_o3 & BIT(2))
 		onu_rmw_phys(o, 3, EN7528_QDMA1_CFG, QDMA_CFG_DMA_EN, QDMA_CFG_DMA_EN);
+}
+
+/*
+ * Stock xpon_reset_qdma_tx_buf (from xmcs_create/remove_tcont_info): the
+ * per-channel field of QDMA1 buf_usage_cfg (23:16) becomes
+ * min(128 / active T-CONTs, 32), the count kept at least 1; bit 29 is what
+ * stock's QDMA init adds. The activation value (4) stays only until the
+ * first T-CONT. o->qdma_txbuf_force, when set, is written instead (test).
+ */
+static void onu_qdma_txbuf(struct gpon_onu *o)
+{
+	unsigned int i, n = 0;
+	u32 v = o->qdma_txbuf_force;
+
+	if (!(stock_pre_o3 & BIT(1)))
+		return;
+	if (!v) {
+		if (!qdma_txbuf_tcont)
+			return;
+		for (i = 1; i < GPON_TCONT_SLOTS; i++)
+			if (READ_ONCE(o->tcont_alloc[i]) != 0xffff)
+				n++;
+		v = BIT(31) | BIT(29) | (min(128U / max(n, 1U), 32U) << 16) | 0xe0;
+	}
+	onu_rmw_phys(o, 2, EN7528_QDMA1_BUF_USAGE, ~0U, v);
 }
 
 static int onu_mac_start(struct gpon_onu *o)
@@ -2048,6 +2236,7 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 		"alloc_ids=%u\nmac_int_seen=0x%08x\nupstream_overhead_seen=%u\nupstream_overhead_valid=%u\n"
 		"ebl_valid=%u\nomci_provider=%u\ndp_up=%u\ndp_rx=%u\ndp_rx_omci=%u\ndp_rx_other=%u\ndp_rx_bad=%u\ndp_last_gem=%u\ndp_tx=%u\ndp_tx_err=%u\n"
 		"dp_commits=%u\ndp_rx_data=%u\ndp_rx_vlan_miss=%u\ndp_tx_data=%u\ndp_tx_drop=%u\n"
+		"hw_nat=%u\nhw_nat_flows=%u\nhw_nat_misses=%u\nhw_nat_flushes=%u\n"
 		"optics_valid=%u\ntx_power_uw=%u\nbias_ua=%u\nrx_power_nw=%u\nsoft_tx_disable=%u\n"
 		"tx_disable_gpio=%s\ntx_power_gpio=%s\nint_delay=%u\nguard_bits=%u\n"
 		"cnt_on_mac_bursts=%u\ncnt_on_phy_bursts=%u\ncnt_off_mac_bursts=%u\ncnt_off_phy_bursts=%u\ncnt_off_phy_frames=%u\n",
@@ -2065,6 +2254,7 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 		c->ebl_valid, !!o->omci_set_link, o->dp_up, o->dp_rx, o->dp_rx_omci,
 		o->dp_rx_other, o->dp_rx_bad, o->dp_last_gem, o->dp_tx, o->dp_tx_err,
 		o->dp_commits, o->dp_rx_data, o->dp_rx_vlan_miss, o->dp_tx_data, o->dp_tx_drop,
+		READ_ONCE(o->flow_on), o->flow_ok, o->flow_miss, o->flow_flushes,
 		o->ddm_valid, o->ddm.tx_power_uw, o->ddm.bias_ua, o->ddm.rx_power_nw,
 		o->ddm.soft_tx_disable,
 		txdis_pin_is(o, true) ? "high (laser off)" : "low (laser released)",
@@ -2277,9 +2467,42 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char
 }
 static DEVICE_ATTR_ADMIN_RO(regs);
 
+/* QDMA1 buf_usage_cfg: read it; write a value to force it, 0 = stock rule */
+static ssize_t qdma_txbuf_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	void __iomem *va = ioremap(EN7528_QDMA1_BUF_USAGE, 4);
+	u32 v;
+
+	if (!va)
+		return -ENOMEM;
+	v = readl(va);
+	iounmap(va);
+	return sysfs_emit(buf, "0x%08x\n", v);
+}
+
+static ssize_t qdma_txbuf_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct gpon_onu *o = dev_get_drvdata(dev);
+	u32 v;
+	int ret = kstrtou32(buf, 0, &v);
+
+	if (ret)
+		return ret;
+	if (v && !(v & BIT(31)))
+		return -EINVAL;
+	mutex_lock(&o->lock);
+	o->qdma_txbuf_force = v;
+	onu_qdma_txbuf(o);
+	mutex_unlock(&o->lock);
+	return count;
+}
+static DEVICE_ATTR_ADMIN_RW(qdma_txbuf);
+
 static struct attribute *onu_attrs[] = {
 	&dev_attr_status.attr,
 	&dev_attr_regs.attr,
+	&dev_attr_qdma_txbuf.attr,
 	&dev_attr_arm.attr,
 	&dev_attr_dark_test.attr,
 	&dev_attr_halt.attr,
@@ -2309,6 +2532,7 @@ static void onu_teardown(void *data)
 		symbol_put(g2425g_omci_set_dp);
 		o->omci_set_dp = NULL;
 	}
+	onu_flow_stop(o);
 	if (o->ndev) {
 		struct net_device *nd = o->ndev;
 
@@ -2395,6 +2619,7 @@ static int onu_probe(struct platform_device *pdev)
 	o->dev = dev;
 	mutex_init(&o->lock);
 	INIT_DELAYED_WORK(&o->poll, onu_poll);
+	INIT_WORK(&o->flow_flush_work, onu_flow_flush_work);
 	onu_ctl_init(&o->ctl, &onu_hw_ops, o, &p);
 	platform_set_drvdata(pdev, o);
 
@@ -2479,6 +2704,7 @@ static int onu_probe(struct platform_device *pdev)
 		o->omci_set_dp = symbol_get(g2425g_omci_set_dp);
 		if (o->omci_set_dp)
 			o->omci_set_dp(onu_dp_commit, o);
+		onu_flow_start(o);
 		ret = 0;
 	}
 
