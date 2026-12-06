@@ -19,6 +19,7 @@
 #
 # Optional, set before running:
 #   $env:G2425G_SSH    = 'ONTUSER'   stock login name (default: asks, ONTUSER)
+#   $env:G2425G_BOX    = '192.168.1.1'   the stock box's address (default: found)
 #   $env:G2425G_BUNDLE = 'C:\path'   use release files already in that folder
 #   $env:G2425G_IP     = '192.168.1.10'  this PC's address on the box's LAN
 #   $env:G2425G_PORT   = '8000'      port to share on (default: any free one)
@@ -39,7 +40,8 @@ function Install-G2425GFromPC {
 	$Pins[$FACTORY] = '@SHA256_factory@'
 	# ------------------------------------------------------------------------
 
-	$Box = '192.168.1.254'
+	$Box = $null				# the stock box: found below
+	$OpenWrtIP = '192.168.1.254'	# where OpenWrt comes up
 	$ErrorActionPreference = 'Stop'
 	$ProgressPreference = 'SilentlyContinue'	# Invoke-WebRequest is very slow with it
 
@@ -82,6 +84,82 @@ function Install-G2425GFromPC {
 			if ($got -ne $Pins[$f]) { Fail "${f}: SHA-256 mismatch (got $got, expected $($Pins[$f]))." }
 			Write-Host "  ok  $f"
 		}
+
+		# ---- find the box ----------------------------------------------------------
+		# Stock's LAN address depends on its settings (192.168.1.254 by default,
+		# 192.168.1.1 with operator ID ALCL, ...). Try this PC's gateways and the
+		# usual addresses, and pick the one that looks like a Nokia ONT.
+		function Ping1($ip) {
+			try { return (New-Object Net.NetworkInformation.Ping).Send($ip, 1000).Status -eq 'Success' } catch { return $false }
+		}
+		function Port1($ip, $p) {
+			$t = New-Object Net.Sockets.TcpClient
+			try { return $t.ConnectAsync($ip, $p).Wait(1500) -and $t.Connected } catch { return $false } finally { $t.Close() }
+		}
+		function ProbeBox($ip) {	# 0 no box, 1 something with SSH/telnet, 2-3 looks like a Nokia ONT
+			if (-not (Ping1 $ip)) { return 0 }
+			$score = 0
+			$t = New-Object Net.Sockets.TcpClient
+			try {
+				if ($t.ConnectAsync($ip, 23).Wait(1500) -and $t.Connected) {
+					$score = 1
+					$st = $t.GetStream()
+					$b = New-Object byte[] 2048
+					$txt = ''
+					$end = [DateTime]::Now.AddSeconds(3)
+					while ([DateTime]::Now -lt $end -and $txt -notmatch '(?i)login|password') {
+						if ($st.DataAvailable) {
+							$n = $st.Read($b, 0, $b.Length)
+							if ($n -le 0) { break }
+							for ($i = 0; $i -lt $n; $i++) { if ($b[$i] -ge 32 -and $b[$i] -lt 127) { $txt += [char]$b[$i] } }
+						} else { Start-Sleep -Milliseconds 100 }
+					}
+					if ($txt -match '(?i)AONT|Nokia|G-?2425|ALCL') { $score = 3 }
+				}
+			} catch { } finally { $t.Close() }
+			if ($score -eq 0 -and (Port1 $ip 22)) { $score = 1 }
+			if ($score -lt 3) {
+				$page = ''
+				try {
+					$r = Invoke-WebRequest -UseBasicParsing -Uri "http://$ip/" -TimeoutSec 4 -MaximumRedirection 0 -ErrorAction Stop
+					$page = $r.Content + ' ' + ($r.Headers['Location'] -join ' ')
+				} catch {
+					try { $page = [string]$_.Exception.Response.Headers['Location'] } catch { }
+				}
+				if ($page -match '(?i)Nokia|G-?2425|ALCL|AONT') { $score = [Math]::Max($score, 2) }
+			}
+			return $score
+		}
+
+		Step 'Finding the box'
+		if ($env:G2425G_BOX) {
+			$Box = $env:G2425G_BOX
+		} else {
+			$cands = @()
+			try {
+				$cands += [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+					Where-Object { $_.OperationalStatus -eq 'Up' } |
+					ForEach-Object { $_.GetIPProperties().GatewayAddresses } |
+					ForEach-Object { $_.Address } |
+					Where-Object { $_.AddressFamily -eq 'InterNetwork' -and $_.ToString() -ne '0.0.0.0' } |
+					ForEach-Object { $_.ToString() }
+			} catch { }
+			$cands += '192.168.1.254', '192.168.1.1', '192.168.18.1', '192.168.0.1'
+			$best = 0
+			foreach ($ip in ($cands | Select-Object -Unique)) {
+				$sc = ProbeBox $ip
+				if ($sc -gt $best) { $best = $sc; $Box = $ip }
+				if ($best -ge 3) { break }
+			}
+			if ($best -lt 1) { $Box = $null }
+		}
+		while (-not $Box -or -not (Ping1 $Box)) {
+			if ($Box) { Write-Host "  Nothing answers at $Box." -ForegroundColor Yellow }
+			else { Write-Host '  Could not find the box by itself.' -ForegroundColor Yellow }
+			$Box = (Read-Host "  The box's IP address (its web page address, e.g. 192.168.1.1)").Trim()
+			if ($Box -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $Box = $null }
+		}
+		Write-Host "  ok  the box is at $Box"
 
 		# ---- this PC's address on the box's LAN ------------------------------
 		$ip = $env:G2425G_IP
@@ -238,15 +316,9 @@ function Install-G2425GFromPC {
 
 		# ---- step 2: install ---------------------------------------------------
 		Step 'Step 2 of 2: install OpenWrt on the box'
-		if (-not (BoxPing)) {
-			Write-Host "  Waiting for the box at $Box (check the cable: PC to a LAN port of the box)..." -ForegroundColor Yellow
-			$t0 = [DateTime]::Now
-			while (-not (BoxPing) -and ([DateTime]::Now - $t0).TotalSeconds -lt 120) { Start-Sleep -Seconds 1 }
-			if (-not (BoxPing)) { Fail "the box does not answer at $Box. Is this PC cabled to one of its LAN ports?" }
-		}
 		$has22 = BoxUp 22
 		$has23 = BoxUp 23
-		Write-Host "  This writes OpenWrt to the box's second slot (slot B) and restarts it."
+		Write-Host "  This writes OpenWrt to the second slot (slot B) of the box at $Box and restarts it."
 		Write-Host '  Stock stays in slot A, and the box goes back to it by itself if you'
 		Write-Host '  do not keep OpenWrt within 15 minutes.'
 		do { $a = (Read-Host '  Install now? (y/n)').Trim().ToLower() } until ($a -in 'y', 'yes', 'n', 'no')
@@ -304,7 +376,9 @@ function Install-G2425GFromPC {
 		}
 
 		# ---- back up as OpenWrt ----------------------------------------------------
-		Write-Host '  Restarting into OpenWrt (about 2 minutes)...'
+		# OpenWrt comes up at its own address, whatever stock used
+		$Box = $OpenWrtIP
+		Write-Host "  Restarting into OpenWrt at $Box (about 2 minutes)..."
 		$up = $false
 		$t0 = [DateTime]::Now
 		while (-not $up -and ([DateTime]::Now - $t0).TotalSeconds -lt 300) {
@@ -316,7 +390,10 @@ function Install-G2425GFromPC {
 		Write-Host '  2. Log in as root with an empty password and set a password.'
 		Write-Host '  3. Click Keep OpenWrt. Otherwise the box goes back to stock by itself.'
 		if ($up) { try { Start-Process "https://$Box/" } catch { } }
-		else { Write-Host '  (The box is not answering yet. Give it another minute, then open the address.)' -ForegroundColor Yellow }
+		else {
+			Write-Host '  (The box is not answering yet. Give it another minute, then open the address.' -ForegroundColor Yellow
+			Write-Host '   If it still does not open, unplug and replug the cable so this PC gets a new address.)' -ForegroundColor Yellow
+		}
 		Write-Host ''
 		[void](Read-Host 'Press Enter to close')
 	} catch {
