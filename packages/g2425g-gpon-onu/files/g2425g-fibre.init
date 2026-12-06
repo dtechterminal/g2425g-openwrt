@@ -6,11 +6,9 @@ START=19
 STOP=91
 USE_PROCD=1
 
+# any interface on the fibre port (pon0 or a VLAN on it), whatever its name
 wan_on_pon() {
-	local dev
-	dev=$(uci -q get network.wan.device)
-	case "$dev" in pon0|pon0.*) return 0 ;; esac
-	return 1
+	uci -q show network | grep -qE "^network\.[^.]+\.device='pon0(\.[0-9]+)?'$"
 }
 
 start_service() {
@@ -19,7 +17,7 @@ start_service() {
 	config_get_bool enabled main enabled 0
 	config_get opts main onu_opts ''
 	[ "$enabled" = 1 ] || return 0
-	wan_on_pon || { logger -t g2425g-fibre "network.wan is not on pon0: fibre not started"; return 0; }
+	wan_on_pon || { logger -t g2425g-fibre "no interface is on pon0: fibre not started"; return 0; }
 
 	uci -q get g2425g-omci.main >/dev/null && [ "$(uci -q get g2425g-omci.main.enabled)" != 1 ] &&
 		{ uci set g2425g-omci.main.enabled=1; uci commit g2425g-omci; }
@@ -38,5 +36,6 @@ stop_service() {
 }
 
 service_triggers() {
-	procd_add_reload_trigger g2425g-fibre
+	# the setup wizard moves the WAN to the fibre: start then
+	procd_add_reload_trigger g2425g-fibre network
 }

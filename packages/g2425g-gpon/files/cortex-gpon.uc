@@ -30,7 +30,8 @@
 //       state, onu_id, armed, laser, tx_power_uw, bias_ua,
 //       omci: { rx, tx }, data: { rx, tx, tx_drop }, alloc_ids,
 //       laser_on_total_ms, tx_window_remaining_s, deactivations
-//     } | null
+//     } | null,
+//     provider_wan: { provisioned, vid, proto, omci } | null  // omcid's Internet service
 //   }
 // With gpon-onu bound, build is "onu-tx", laser and onu_state come from it
 // (O1..O7) and "upstream" is null: upstream bursts are expected there.
@@ -206,6 +207,20 @@ const methods = {
 					deactivations: num(onu.deactivations)
 				};
 			}
+
+			// the Internet service the provider set up over OMCI (omcid's
+			// datapath.json): VLAN and connection type, for the setup wizard
+			out.provider_wan = null;
+			const dp = json(readfile('/var/run/g2425g-omci/datapath.json') ?? 'null');
+			const w = type(dp?.wan) == 'array' ? dp.wan[0] : null;
+
+			if (w)
+				out.provider_wan = {
+					provisioned: dp.provisioned === true,
+					vid: type(w.vid) == 'int' && w.vid >= 1 && w.vid <= 4094 ? w.vid : null,
+					proto: w.proto in [ 'pppoe', 'dhcp', 'static' ] ? w.proto : null,
+					omci: w.omci === true
+				};
 
 			return out;
 		}
