@@ -3,7 +3,10 @@
 #
 # In PowerShell (no admin needed), on a PC cabled to a LAN port of the box:
 #
-#   irm <release-url>/install-from-pc.ps1 | iex
+#   irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/install-from-pc.ps1 | iex
+#
+# That link is always the latest release, and each release's copy is pinned
+# to that release's files, so it always installs the latest firmware.
 #
 # One run does everything: it downloads the release files with normal TLS
 # checks, verifies them against the SHA-256 values pinned below, shares them

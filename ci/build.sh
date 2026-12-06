@@ -519,6 +519,9 @@ stage_readme() {
 import re, sys
 p, rel, url, sha = sys.argv[1:]
 s = open(p).read()
+# the PC helpers go through GitHub's latest-release link: each release's
+# copy is pinned to that release, so they always install the newest one
+latest = url.rsplit("/download/", 1)[0] + "/latest/download"
 block = f"""<!-- one-liner:begin (ci/build.sh readme) -->
 Release **{rel}**. On the stock firmware's root shell, with internet:
 
@@ -529,13 +532,14 @@ cd /tmp && curl -kfsSLo i.sh {url}/install.sh && echo "{sha}  i.sh" > i.sum && s
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
 
 ```
-curl -fsSL {url}/install-from-pc.sh | sh
+curl -fsSL {latest}/install-from-pc.sh | sh
 ```
 
-On a Windows PC on the box's LAN, in PowerShell (the PC needs internet, the box doesn't):
+On a Windows PC on the box's LAN, in PowerShell (the PC needs internet, the box doesn't).
+One run does everything and always installs the latest release:
 
 ```
-irm {url}/install-from-pc.ps1 | iex
+irm {latest}/install-from-pc.ps1 | iex
 ```
 <!-- one-liner:end -->"""
 n = re.subn(r"<!-- one-liner:begin.*?<!-- one-liner:end -->", lambda m: block, s, flags=re.S)

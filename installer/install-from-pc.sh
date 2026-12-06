@@ -2,7 +2,7 @@
 # install-from-pc.sh - install OpenWrt on a Nokia G-2425G whose stock
 # firmware has no internet, with the help of a Linux or macOS PC on its LAN.
 #
-#   curl -fsSL <release-url>/install-from-pc.sh | sh
+#   curl -fsSL https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/install-from-pc.sh | sh   (latest release)
 #   sh install-from-pc.sh [--bundle DIR] [--ip ADDR] [--port N]
 #                         [--ssh USER | --no-ssh] [--serve-only]
 #

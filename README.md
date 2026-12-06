@@ -109,13 +109,14 @@ cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/rel
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
 
 ```
-curl -fsSL https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.10/install-from-pc.sh | sh
+curl -fsSL https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/install-from-pc.sh | sh
 ```
 
-On a Windows PC on the box's LAN, in PowerShell (the PC needs internet, the box doesn't):
+On a Windows PC on the box's LAN, in PowerShell (the PC needs internet, the box doesn't).
+One run does everything and always installs the latest release:
 
 ```
-irm https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.10/install-from-pc.ps1 | iex
+irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/install-from-pc.ps1 | iex
 ```
 <!-- one-liner:end -->
 

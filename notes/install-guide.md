@@ -67,7 +67,8 @@ the stock dropbear needs. Otherwise paste it. It needs `curl`, `sha256sum` (or
 `shasum`) and Python 3.
 
 **On Windows**, run this in PowerShell instead (no admin, nothing to install; the PC
-needs internet, the box doesn't): `irm <release-url>/install-from-pc.ps1 | iex`. One
+needs internet, the box doesn't): `irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/install-from-pc.ps1 | iex`
+(always the latest release). One
 run does it all: it downloads and verifies the release, shares it on the LAN, asks
 once, logs in to the stock firmware over SSH (type the stock login's password, e.g.
 `ONTUSER`), runs the installer, waits for the restart and opens the OpenWrt page.
