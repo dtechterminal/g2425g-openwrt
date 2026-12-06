@@ -3,7 +3,7 @@
  * UX3320 optics, G-2425G GPON ONU variant (ux3320-onu.ko): the interface
  * gpon-onu.ko uses. The only chip writes behind it are the bank selector
  * (0x7f) and the two stock values of A2 0x6e (0x42 soft TX disable on,
- * 0x02 off).
+ * 0x02 off). The TX calibration load runs only at bind (ux3320-onu.c).
  */
 #ifndef G2425G_UX3320_ONU_H
 #define G2425G_UX3320_ONU_H

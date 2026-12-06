@@ -8,31 +8,34 @@
  * Queiroga), by way of the RX-only ux3320.c of package g2425g-gpon. The A2
  * lower half is shared; 0x7f selects the upper 128-byte bank.
  *
- * What this variant may write, and nothing else (ux3320_onu_write()):
+ * At runtime this variant writes only (ux3320_onu_write()):
  *  - the bank selector 0x7f (restored after every banked read);
  *  - A2 0x6e = 0x42 (soft TX disable on) or 0x02 (off): the two values
  *    stock ux3320_chip_init() writes there.
- * It never writes laser calibration: no bank 3 calibration words, no
- * bias/modulation LUT (banks 4/5), no APC/closed-loop registers, no lower
- * page threshold, no NVM. The transmitter setup it runs with is the one
- * stock firmware left in the chip's volatile registers before a warm
- * reboot into OpenWrt; g2425g_ux3320_tx_calibrated() checks, read-only,
- * that it is there.
+ * At bind, if the chip's volatile registers hold no transmitter setup
+ * (power cut straight into OpenWrt), ux3320_tx_cal_load() loads it the way
+ * stock does at every boot: constant tables plus this unit's own values
+ * from the read-only "bosa" partition, with soft TX disable held on. It
+ * never writes the chip's NVM or any flash. g2425g_ux3320_tx_calibrated()
+ * checks, read-only, that a setup is there before gpon-onu may arm.
  *
  * Mutually exclusive with ux3320.ko (both bind "ux,ux3320b1"): the helper
  * unloads one before loading the other. The receive-side init (rx_init)
  * stays in the RX-only driver. No hwmon/optical_frontend registration: the
  * consumer is gpon-onu.ko, through the exported functions below.
  */
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/mtd/mtd.h>
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 
 #include "g2425g_onu.h"
 #include "ux3320-onu.h"
+#include "ux3320-tables.h"
 
 #define UX3320_PAGE_SELECT		0x7f
 #define UX3320_STATUS			0x6e
@@ -80,18 +83,22 @@ static bool ux3320_bank3_cal_reg(u8 reg)
 	}
 }
 
-/* The single write path: bank select, or 0x6e = 0x42 / 0x02. */
-static int ux3320_onu_write(struct g2425g_ux3320 *u, u8 reg, u8 val)
+static int ux3320_i2c_write(struct g2425g_ux3320 *u, u8 reg, u8 val)
 {
 	u8 buf[] = { reg, val };
-	int ret;
+	int ret = i2c_master_send(u->client, buf, sizeof(buf));
 
+	return ret == sizeof(buf) ? 0 : ret < 0 ? ret : -EIO;
+}
+
+/* The runtime write path: bank select, or 0x6e = 0x42 / 0x02. */
+static int ux3320_onu_write(struct g2425g_ux3320 *u, u8 reg, u8 val)
+{
 	if (WARN_ON_ONCE(reg != UX3320_PAGE_SELECT &&
 			 !(reg == UX3320_STATUS &&
 			   (val == UX3320_CTRL_TX_OFF || val == UX3320_CTRL_TX_ON))))
 		return -EPERM;
-	ret = i2c_master_send(u->client, buf, sizeof(buf));
-	return ret == sizeof(buf) ? 0 : ret < 0 ? ret : -EIO;
+	return ux3320_i2c_write(u, reg, val);
 }
 
 static int ux3320_onu_read(struct g2425g_ux3320 *u, u8 reg, void *data, u16 len)
@@ -225,6 +232,408 @@ int g2425g_ux3320_tx_calibrated(struct g2425g_ux3320 *u, struct g2425g_ux3320_ca
 }
 EXPORT_SYMBOL_GPL(g2425g_ux3320_tx_calibrated);
 
+/*
+ * TX calibration restore. The chip's registers are volatile: after a power
+ * cut they are blank, and stock firmware reloads them at every boot from
+ * the unit's own "bosa" partition plus constant tables (ux3320-tables.h).
+ * This is a clean-room implementation of that load, written from the
+ * documented sequence (notes/research/gpon.md 7) and checked against an
+ * emulation of stock on every branch and against a calibrated chip.
+ * Differences from stock: soft TX disable (0x6e = 0x42) stays on the whole
+ * time (stock ends by switching it off), a bosa partition with a bad head
+ * or CRC is refused (stock falls back to defaults), and every written byte
+ * that the chip does not update itself is read back and compared.
+ * Nothing per-unit is logged.
+ */
+static int tx_cal_restore = 1;
+module_param(tx_cal_restore, int, 0444);
+MODULE_PARM_DESC(tx_cal_restore,
+	"at bind, load the TX calibration from the bosa partition into the chip's volatile registers: 0 never, 1 if the chip holds none (default), 2 always");
+
+#define UX3320_BOSA_LEN		0x200
+#define UX3320_BOSA_HEAD	0x55aa
+#define UX3320_BOSA_LUT		0x100
+#define UX3320_BOSA_LUT_BASE	16	/* LE16 entries from here */
+#define UX3320_LUT_N		84	/* 10-bit entries in a 105-byte LUT */
+
+/* image slots: 0 = lower page, then banks 0, 3, 4, 5, 6 */
+struct ux3320_cal_ctx {
+	struct g2425g_ux3320 *u;
+	int bank;
+	int err;
+	u32 writes;
+	u8 img[6][128];
+	bool set[6][128];
+};
+
+static int ux3320_cal_slot(int bank)
+{
+	switch (bank) {
+	case 0: return 1;
+	case 3: return 2;
+	case 4: return 3;
+	case 5: return 4;
+	case 6: return 5;
+	default: return -1;
+	}
+}
+
+static void ux3320_cal_sel(struct ux3320_cal_ctx *c, u8 bank)
+{
+	if (c->err)
+		return;
+	if (ux3320_cal_slot(bank) < 0) {
+		c->err = -EINVAL;
+		return;
+	}
+	c->err = ux3320_i2c_write(c->u, UX3320_PAGE_SELECT, bank);
+	c->bank = bank;
+	c->writes++;
+}
+
+static void ux3320_cal_w(struct ux3320_cal_ctx *c, u8 reg, u8 val)
+{
+	int slot = reg < 0x80 ? 0 : ux3320_cal_slot(c->bank);
+
+	if (c->err)
+		return;
+	/* the laser stays gated: 0x6e only ever gets soft TX disable */
+	if (reg == UX3320_PAGE_SELECT || slot < 0 ||
+	    WARN_ON_ONCE(reg == UX3320_STATUS && val != UX3320_CTRL_TX_OFF)) {
+		c->err = -EPERM;
+		return;
+	}
+	c->err = ux3320_i2c_write(c->u, reg, val);
+	c->img[slot][reg & 0x7f] = val;
+	c->set[slot][reg & 0x7f] = true;
+	c->writes++;
+}
+
+static void ux3320_cal_wtab(struct ux3320_cal_ctx *c, const u8 *t, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		ux3320_cal_w(c, 0x80 + i, t[i]);
+}
+
+/* new = (old & keep) | or, in the selected bank */
+static void ux3320_cal_rmw(struct ux3320_cal_ctx *c, u8 reg, u8 keep, u8 or)
+{
+	u8 old;
+
+	if (c->err)
+		return;
+	c->err = ux3320_onu_read(c->u, reg, &old, 1);
+	ux3320_cal_w(c, reg, (old & keep) | or);
+}
+
+static void ux3320_unpack10(const u8 *b, u16 *v)
+{
+	int i;
+
+	for (i = 0; i < UX3320_LUT_N; i += 4, b += 5) {
+		v[i] = b[0] << 2 | b[1] >> 6;
+		v[i + 1] = (b[1] & 0x3f) << 4 | b[2] >> 4;
+		v[i + 2] = (b[2] & 0xf) << 6 | b[3] >> 2;
+		v[i + 3] = (b[3] & 3) << 8 | b[4];
+	}
+}
+
+static void ux3320_pack10(const u16 *v, u8 *b)
+{
+	int i;
+
+	for (i = 0; i < UX3320_LUT_N; i += 4, b += 5) {
+		b[0] = v[i] >> 2;
+		b[1] = (v[i] << 6) + (v[i + 1] >> 4);
+		b[2] = (v[i + 1] << 4) + (v[i + 2] >> 6);
+		b[3] = (v[i + 2] << 2) + (v[i + 3] >> 8);
+		b[4] = v[i + 3];
+	}
+}
+
+static u16 ux3320_crc16_modbus(const u8 *d, int n)
+{
+	u16 crc = 0xffff;
+	int i;
+
+	while (n--) {
+		crc ^= *d++;
+		for (i = 0; i < 8; i++)
+			crc = crc & 1 ? (crc >> 1) ^ 0xa001 : crc >> 1;
+	}
+	return crc;
+}
+
+static int ux3320_read_bosa(u8 *buf)
+{
+	struct mtd_info *mtd = get_mtd_device_nm("bosa");
+	size_t got = 0;
+	int ret;
+
+	if (IS_ERR(mtd))
+		return PTR_ERR(mtd);
+	ret = mtd_read(mtd, 0, UX3320_BOSA_LEN, &got, buf);
+	put_mtd_device(mtd);
+	if (mtd_is_bitflip(ret))
+		ret = 0;
+	if (!ret && got != UX3320_BOSA_LEN)
+		ret = -EIO;
+	if (ret)
+		return ret;
+	if (get_unaligned_le16(buf) != UX3320_BOSA_HEAD ||
+	    get_unaligned_le16(buf + 0x7e) != ux3320_crc16_modbus(buf, 0x7e))
+		return -EBADMSG;
+	return 0;
+}
+
+/* stock closed-loop setup for bosa param 87 == 0 (single loop) */
+static void ux3320_cal_single_loop(struct ux3320_cal_ctx *c, const u8 *p, const u8 *lut)
+{
+	u16 *v, *gen;
+	u8 *packed;
+	u32 tgt, idx, ref, scale, x;
+	int i;
+
+	ux3320_cal_sel(c, 3);
+	ux3320_cal_w(c, 0x89, 0xc0);
+	ux3320_cal_w(c, 0x91, 0xc8);
+	ux3320_cal_w(c, 0x8c, p[50]);
+	if (c->err)
+		return;
+
+	v = kcalloc(2 * UX3320_LUT_N, sizeof(*v), GFP_KERNEL);
+	packed = kzalloc(UX3320_LUT_LEN, GFP_KERNEL);
+	if (!v || !packed) {
+		c->err = -ENOMEM;
+		goto out;
+	}
+	gen = v + UX3320_LUT_N;
+	idx = p[47] | p[48] << 8;
+
+	/* modulation LUT: the unit's base LUT scaled to its target */
+	tgt = p[45] | p[46] << 8;
+	if (tgt < 1024 && idx < 256) {
+		/* stock indexes past the 120-entry table here; refuse instead */
+		i = ((idx - 65) & 0x1fe) / 2;
+		ref = i < 120 ? get_unaligned_le16(lut + UX3320_BOSA_LUT_BASE + 2 * i) : 0;
+		if (!ref) {
+			c->err = -EBADMSG;
+			goto out;
+		}
+		scale = tgt * 10000 / ref;
+		for (i = 0; i < UX3320_LUT_N; i++) {
+			x = get_unaligned_le16(lut + UX3320_BOSA_LUT_BASE + 2 * i) * scale + 5000;
+			v[i] = min_t(u32, 1023, (x / 10000) & 0xffff);
+		}
+		ux3320_pack10(v, packed);
+		ux3320_cal_sel(c, 5);
+		ux3320_cal_wtab(c, packed, UX3320_LUT_LEN);
+		ux3320_cal_sel(c, 3);
+		ux3320_cal_rmw(c, 0x82, 0xff, 0x40);
+	}
+
+	/* bias LUT: the generic table scaled to the unit's target */
+	tgt = p[88] | p[89] << 8;
+	if (tgt < 1024 && idx < 256) {
+		ux3320_unpack10(ux3320_t_bias, gen);
+		i = ((idx - 65) & 0x1fe) / 2;
+		ref = i < UX3320_LUT_N ? gen[i] : 0;
+		if (!ref) {
+			c->err = -EINVAL;
+			goto out;
+		}
+		scale = tgt * 10000 / ref;
+		if (scale < 1000 || scale >= 50001)
+			scale = 1;
+		for (i = 0; i < UX3320_LUT_N; i++)
+			v[i] = ((gen[i] * scale + 5000) / 10000) & 0xffff;
+		ux3320_pack10(v, packed);
+		ux3320_cal_sel(c, 4);
+		ux3320_cal_wtab(c, packed, UX3320_LUT_LEN);
+	}
+out:
+	kfree_sensitive(packed);
+	kfree_sensitive(v);
+}
+
+static void ux3320_cal_sequence(struct ux3320_cal_ctx *c, const u8 *bosa, bool s0)
+{
+	const u8 *p = bosa, *lut = bosa + UX3320_BOSA_LUT;
+	static const u8 v83[] = { 0x40, 0x00, 0x60 };
+	u16 a;
+	s16 v;
+	s32 q;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ux3320_t_ddm); i++)
+		ux3320_cal_w(c, i, i == UX3320_STATUS ? UX3320_CTRL_TX_OFF : ux3320_t_ddm[i]);
+	ux3320_cal_sel(c, 0);
+	ux3320_cal_wtab(c, ux3320_t_user, sizeof(ux3320_t_user));
+	ux3320_cal_sel(c, 4);
+	ux3320_cal_wtab(c, ux3320_t_bias, sizeof(ux3320_t_bias));
+	ux3320_cal_sel(c, 5);
+	ux3320_cal_wtab(c, ux3320_t_mod, sizeof(ux3320_t_mod));
+	if (p[42] == 2) {
+		ux3320_cal_sel(c, 6);
+		for (i = 0; i < sizeof(ux3320_t_apd); i++)
+			ux3320_cal_w(c, 0x80 + i, 0);
+	} else if (p[42] == 1) {
+		ux3320_cal_sel(c, 6);
+		ux3320_cal_wtab(c, ux3320_t_apd, sizeof(ux3320_t_apd));
+	}
+	ux3320_cal_sel(c, 3);
+	ux3320_cal_wtab(c, s0 ? ux3320_t_dev_s0 : ux3320_t_dev, 128);
+	if (p[42] == 2)
+		ux3320_cal_w(c, 0x98, 9);
+
+	if (p[87] == 0) {
+		ux3320_cal_single_loop(c, p, lut);
+	} else if (p[87] == 1) {
+		ux3320_cal_sel(c, 3);
+		ux3320_cal_w(c, 0x89, 0xe0);
+		ux3320_cal_w(c, 0x91, 0xcc);
+		ux3320_cal_w(c, 0x8c, p[50]);
+		ux3320_cal_rmw(c, 0x8f, 0x07, p[44] << 3);
+	}
+	/* stock writes this one into whichever bank is selected */
+	if (p[90] < ARRAY_SIZE(v83))
+		ux3320_cal_w(c, 0x83, v83[p[90]]);
+
+	ux3320_cal_sel(c, 3);
+	ux3320_cal_w(c, 0xc0, p[68]);
+	ux3320_cal_w(c, 0xc1, p[67]);
+	ux3320_cal_w(c, 0xc4, p[68]);
+	ux3320_cal_w(c, 0xc5, p[67]);
+	ux3320_cal_w(c, 0xc2, p[70]);
+	ux3320_cal_w(c, 0xc3, p[69]);
+	ux3320_cal_w(c, 0xc6, p[70]);
+	ux3320_cal_w(c, 0xc7, p[69]);
+	a = p[68] << 8 | p[67];
+	v = (s16)(p[70] << 8 | p[69]);
+	if (a) {
+		q = ((-(s32)v) * 256 + 8095) / (s32)a;
+		ux3320_cal_w(c, 0xce, q >> 8);
+		ux3320_cal_w(c, 0xcf, q);
+	}
+	/* 3162 - 100 * v is never zero for a 16-bit v */
+	q = (3162 * (s32)a) / (3162 - 100 * (s32)v);
+	ux3320_cal_w(c, 0xc8, q >> 8);
+	ux3320_cal_w(c, 0xc9, q);
+	ux3320_cal_w(c, 0xca, 0);
+	ux3320_cal_w(c, 0xcb, 0);
+	ux3320_cal_w(c, 0xbc, p[62]);
+	ux3320_cal_w(c, 0xbd, p[61]);
+	ux3320_cal_w(c, 0xbe, p[64]);
+	ux3320_cal_w(c, 0xbf, p[63]);
+	for (i = 0; i < 12; i += 4) {
+		ux3320_cal_w(c, 0xaa + i, p[77]);
+		ux3320_cal_w(c, 0xab + i, p[76]);
+	}
+	for (i = 0; i < 12; i += 4) {
+		ux3320_cal_w(c, 0xa8 + i, p[75]);
+		ux3320_cal_w(c, 0xa9 + i, p[74]);
+	}
+	ux3320_cal_w(c, 0xb6, p[91]);
+	ux3320_cal_w(c, 0xb7, p[92]);
+	if (p[94])
+		ux3320_cal_w(c, 0x95, p[93]);
+	if (p[94] >= 2 && s0)
+		ux3320_cal_w(c, 0x83, p[95]);
+	ux3320_cal_w(c, 0x9d, p[71]);
+}
+
+/* bytes the chip updates by itself (DDM, flags, status, IDs) are not compared */
+static bool ux3320_cal_live(int slot, int off)
+{
+	return (slot == 0 && off >= 0x60) || (slot == 2 && off >= 0xde - 0x80);
+}
+
+static int ux3320_cal_verify(struct ux3320_cal_ctx *c, u32 *bad)
+{
+	static const u8 banks[] = { 0, 3, 4, 5, 6 };
+	u8 rb[128];
+	int slot, i, ret = 0;
+
+	*bad = 0;
+	for (slot = 0; !ret && slot < 6; slot++) {
+		if (!slot) {
+			for (i = 0; !ret && i < 0x60; i += 16)
+				ret = ux3320_onu_read(c->u, i, rb + i, 16);
+		} else {
+			ret = ux3320_onu_read_bank(c->u, banks[slot - 1], rb, 128);
+		}
+		for (i = 0; !ret && i < 128; i++)
+			if (c->set[slot][i] && !ux3320_cal_live(slot, i) &&
+			    rb[i] != c->img[slot][i])
+				(*bad)++;
+	}
+	memzero_explicit(rb, sizeof(rb));
+	return ret;
+}
+
+static int ux3320_tx_cal_load(struct g2425g_ux3320 *u)
+{
+	struct device *dev = &u->client->dev;
+	struct ux3320_cal_ctx *c;
+	u8 *bosa, st = 0;
+	u32 bad = 0;
+	int ret, tries;
+
+	bosa = kzalloc(UX3320_BOSA_LEN, GFP_KERNEL);
+	c = kzalloc(sizeof(*c), GFP_KERNEL);
+	if (!bosa || !c) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = ux3320_read_bosa(bosa);
+	if (ret) {
+		dev_err(dev, "TX calibration: no valid bosa partition (%d); not loading\n", ret);
+		goto out;
+	}
+	c->u = u;
+	c->bank = -1;
+
+	mutex_lock(&u->lock);
+	for (tries = 0; tries < 200; tries++) {
+		ret = ux3320_onu_read(u, UX3320_STATUS, &st, 1);
+		if (ret || !(st & UX3320_DATA_NOT_READY))
+			break;
+		usleep_range(5000, 10000);
+	}
+	if (!ret && (st & UX3320_DATA_NOT_READY))
+		ret = -ETIMEDOUT;
+	if (!ret) {
+		ux3320_cal_sequence(c, bosa, !memcmp(u->chip_id, "UX3320S0", 8));
+		ret = c->err;
+	}
+	if (!ret)
+		ret = ux3320_cal_verify(c, &bad);
+	if (ux3320_onu_write(u, UX3320_PAGE_SELECT, u->bank_at_probe) && !ret)
+		ret = -EIO;
+	if (!ret && !bad) {
+		ret = ux3320_onu_read(u, UX3320_STATUS, &st, 1);
+		if (!ret && !(st & UX3320_SOFT_TX_DISABLE))
+			ret = -EIO;
+	}
+	mutex_unlock(&u->lock);
+
+	if (ret)
+		dev_err(dev, "TX calibration load failed after %u writes (%d)\n", c->writes, ret);
+	else if (bad)
+		dev_err(dev, "TX calibration load: %u bytes did not read back\n", bad);
+	else
+		dev_info(dev, "TX calibration loaded from the bosa partition (%u writes, readback OK, soft TX disable on)\n",
+			 c->writes);
+	if (!ret && bad)
+		ret = -EIO;
+out:
+	kfree_sensitive(c);
+	kfree_sensitive(bosa);
+	return ret;
+}
+
 struct g2425g_ux3320 *g2425g_ux3320_get(struct device_node *np, struct device **devp)
 {
 	struct i2c_client *client = of_find_i2c_device_by_node(np);
@@ -347,8 +756,21 @@ static int ux3320_onu_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set the soft TX disable\n");
 
-	dev_info(dev, "%s, " G2425G_ONU_BUILD " build: writes only 0x7f and 0x6e=0x42/0x02; soft TX disable on\n",
-		 u->chip_id);
+	dev_info(dev, "%s, " G2425G_ONU_BUILD " build; soft TX disable on\n", u->chip_id);
+
+	if (tx_cal_restore) {
+		struct g2425g_ux3320_cal cal;
+
+		ret = g2425g_ux3320_tx_calibrated(u, &cal);
+		if (ret == -ENODEV || tx_cal_restore == 2) {
+			dev_info(dev, "TX calibration %s: loading it\n",
+				 ret ? "missing (power cut?)" : "present, reload forced");
+			if (!ux3320_tx_cal_load(u))
+				ret = g2425g_ux3320_tx_calibrated(u, &cal);
+			dev_info(dev, "TX calibration check after load: %s\n",
+				 ret ? "still not calibrated" : "calibrated");
+		}
+	}
 	return 0;
 }
 
@@ -380,6 +802,6 @@ static struct i2c_driver ux3320_onu_driver = {
 };
 module_i2c_driver(ux3320_onu_driver);
 
-MODULE_DESCRIPTION("Xiamen UX UX3320 optics, G-2425G GPON ONU variant (no calibration writes)");
+MODULE_DESCRIPTION("Xiamen UX UX3320 optics, G-2425G GPON ONU variant");
 MODULE_VERSION(G2425G_ONU_VERSION);
 MODULE_LICENSE("GPL");
