@@ -118,7 +118,8 @@ while :; do
 	if echo 1 > "${D}arm" 2>/dev/null; then
 		echo registering > "$STATE/phase"
 	else
-		log "arm refused (see dmesg)"
+		why=$(dmesg | sed -n 's/.*arm refused: //p' | tail -1)
+		log "arm refused: ${why:-see dmesg}"
 	fi
 	fails=$((fails + 1))
 	delay=$((fails < 3 ? 2 : fails < 10 ? 30 : 300))
