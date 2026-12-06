@@ -100,10 +100,10 @@ You need a root shell on the stock firmware, but no UART
    slot B only and asks before writing and before rebooting.
 
 <!-- one-liner:begin (ci/build.sh readme) -->
-Release **v2026.12.12**. On the stock firmware's root shell, with internet:
+Release **v2026.12.13**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.12/install.sh && echo "445abc93cbdd90e6f34104913c1aebac55273e77ae71f0e964a7d1d9797ead87  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.13/install.sh && echo "8d5448ba9609b00d8ccab91a2e5137a85cf307bf73fde33c8961360bba12a606  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
 ```
 
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
