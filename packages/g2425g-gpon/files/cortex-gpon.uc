@@ -41,7 +41,7 @@
 // access, and no per-unit identity (serial, password, calibration, PON-ID).
 'use strict';
 
-import { readfile, glob } from 'fs';
+import { readfile, glob, access } from 'fs';
 import { log } from 'math';
 
 function round(x) {
@@ -179,6 +179,8 @@ const methods = {
 
 			// g2425g-fibre service (fibre at boot): phase and its last message
 			const ph = trim(readfile('/var/run/g2425g-fibre/phase') ?? '');
+			// the fibre service is installed: the link starts once a WAN is on pon0
+			out.fibre_service = access('/etc/init.d/g2425g-fibre') == true;
 			out.service = ph != '' ? { phase: ph, last: trim(readfile('/var/run/g2425g-fibre/last') ?? '') || null } : null;
 
 			out.onu = null;
