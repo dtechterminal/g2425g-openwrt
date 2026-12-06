@@ -206,7 +206,9 @@ const methods = {
 					alloc_ids: num(onu.alloc_ids),
 					laser_on_total_ms: num(onu.laser_on_total_ms),
 					tx_window_remaining_s: num(onu.tx_window_remaining_s),
-					deactivations: num(onu.deactivations)
+					deactivations: num(onu.deactivations),
+					// ri, uci (the owner's override), mixed or none
+					identity_source: onu.identity_source ?? null
 				};
 			}
 

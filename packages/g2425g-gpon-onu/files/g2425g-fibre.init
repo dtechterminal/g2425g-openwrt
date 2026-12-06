@@ -35,7 +35,24 @@ stop_service() {
 	/usr/sbin/g2425g-gpon-onu disarm >/dev/null 2>&1
 }
 
+id_sum() {
+	{ uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; } |
+		sha256sum | cut -d' ' -f1
+}
+
+# a changed ONU identity override (Settings > Internet) needs the link to
+# register again; other changes only start the service if it is not running
+reload_service() {
+	local f=/var/run/g2425g-fibre/identity.sum
+	if [ -s "$f" ] && [ "$(id_sum)" != "$(cat "$f")" ]; then
+		logger -t g2425g-fibre "ONU identity changed: restarting the fibre link"
+		restart
+	else
+		start
+	fi
+}
+
 service_triggers() {
 	# the setup wizard moves the WAN to the fibre: start then
-	procd_add_reload_trigger g2425g-fibre network
+	procd_add_reload_trigger g2425g-fibre network g2425g-gpon
 }

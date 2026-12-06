@@ -73,6 +73,19 @@ fi
 D=$(onu_dir)
 [ -n "$D" ] || { log "ONU driver did not bind"; exit 1; }
 
+# The identity (the owner's override in g2425g-gpon, else the unit's own).
+# A restart finds the driver already loaded, so write it on every start;
+# the driver takes it only while disarmed. The init script compares the
+# checksum to restart the link when the override changes.
+$ONU disarm >/dev/null 2>&1
+if $ONU identity >/dev/null 2>&1; then
+	log "ONU identity: $(field identity_source)"
+else
+	log "ONU identity not applied (see dmesg)"
+fi
+{ uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; } |
+	sha256sum | cut -d' ' -f1 > "$STATE/identity.sum"
+
 ip link set pon0 up 2>/dev/null
 /etc/init.d/g2425g-omci running 2>/dev/null || /etc/init.d/g2425g-omci start
 
