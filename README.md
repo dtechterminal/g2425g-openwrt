@@ -26,7 +26,7 @@ OpenWrt fails to boot.
 | Wi-Fi | ✅ | 🧪 WPA2, 2.4 GHz uncalibrated | ✅ WPA3, mainline mt76 |
 | Board LEDs and buttons | ✅ | ❌ LEDs unmapped | ✅ |
 | Offload | ✅ hardware NAT, QoS | ❌ | ✅ hardware NAT (turns itself off if it gets stuck), flow offload, crypto engine |
-| Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 your box's firmware + Asterisk |
+| Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 owner-tested; needs your box's voice firmware and the Asterisk packages, not in release images yet |
 | GPON fibre | ✅ | ❌ | 🧪 PPPoE over GPON (Tata Play Fiber, Airtel); hardware NAT both ways; laser calibration restored after a power cut |
 
 Details: [the community port](notes/research/community-port.md), [upstream OpenWrt](notes/research/upstream-openwrt.md).
@@ -87,7 +87,7 @@ Demo data. [How these are made](tools/ui/screenshots.py).
 | Safe install to slot B, automatic fallback to stock, sysupgrade | ✅ |
 | Cortex UI, speed test, latency monitor, update notifications | ✅ |
 | SQM, WireGuard, adblock-fast, UPnP, DDNS, bandwidth monitor | ✅ |
-| Phone port (FXS) and SIP | 🧪 needs firmware from your own box, see [Phone port](#phone-port-fxs) |
+| Phone port (FXS) and SIP | 🧪 works on a hand-set-up box; release images don't include Asterisk yet, see [Phone port](#phone-port-fxs) |
 | GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, hardware NAT, [notes](notes/research/gpon.md) |
 
 ## Install
@@ -98,7 +98,9 @@ You need a root shell on the stock firmware, but no UART
 1. **Back up** every flash partition to your PC ([commands](notes/install-guide.md#2-back-up-everything-first)).
    They hold your box's serials and calibration data. Don't share them.
 2. **Run the installer** on the stock shell. It checks the box and refuses anything unexpected. It writes
-   slot B only and asks before writing and before rebooting.
+   slot B only and asks before writing and before rebooting. The PC helpers log in to the stock
+   firmware for you (telnet first, then SSH): have the stock login (usually `ONTUSER`) and its
+   password ready.
 
 <!-- one-liner:begin (ci/build.sh readme) -->
 Release **v2026.12.18**. On the stock firmware's root shell, with internet:
@@ -129,15 +131,39 @@ boot is a one-shot trial, and after 9 failed boots in a row the box returns to s
 
 Updates come through Settings › System › Firmware. **Return to stock** is on the same page.
 
+**On fibre, unplug it before you go back to stock.** While the stock firmware runs with the fibre
+connected, your provider can push its own firmware into slot B and wipe OpenWrt. Plug it back in
+once you are on OpenWrt again.
+
 ## More
 
 - [Install guide](notes/install-guide.md): manual install, updating, going back to stock, building
   from source, recovery, repository layout.
 - [Notes](notes/): bootloader, hardware, GPON, FXS, UI.
 
+### Fibre (GPON)
+
+The box can replace your provider's ONT: plug the fibre into the box's fibre port, then in
+Settings › Internet put the WAN on the fibre port and enter your provider's PPPoE login. The
+fibre comes up at boot and registers again whenever the link
+drops.
+
+- Works on Tata Play Fiber (Nokia OLT, PPPoE on VLAN 4051) and on Airtel; other providers may
+  need work. IPv4 and IPv6 run through the hardware NAT engine.
+- The box uses its own GPON serial and password. Settings › Internet › Advanced can override
+  them if your provider registered a different ONT.
+- After a power cut the router reloads the optics' laser calibration from the box's own
+  factory data; nothing is written to flash.
+- It needs the box's usual optics (UX3320S0); with other optics Settings › Internet says so
+  and the laser stays off.
+
+[GPON notes](notes/research/gpon.md).
+
 ### Phone port (FXS)
 
-The voice chip's firmware isn't shipped. Copy it from your own box first:
+Working on the owner's box, not yet for release users: the voice chip's firmware isn't shipped
+(you copy it from your own box), and release images don't include Asterisk. A one-click voice
+add-on and SIP account setup are being built. Today's manual steps:
 [Phone port guide](notes/install-guide.md#phone-port-fxs).
 
 ## Credits

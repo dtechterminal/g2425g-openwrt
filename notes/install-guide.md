@@ -100,8 +100,9 @@ works:
   another DHCP server. IPv6 RA/DHCPv6 are as in stock OpenWrt.
 - **Fibre (GPON)**: the box can be the ONT itself. With the WAN on the fibre port
   (`pon0`) and your provider's PPPoE login set, the fibre comes up at boot; tested
-  on one provider (Nokia OLT, PPPoE), see [GPON notes](research/gpon.md). Fibre
-  traffic still goes through the CPU (no hardware NAT for it yet).
+  on Tata Play Fiber (Nokia OLT, PPPoE) and reported working on Airtel, see
+  [GPON notes](research/gpon.md). Fibre traffic (IPv4 and IPv6) goes through the
+  hardware NAT engine when flow offloading is "Hardware" (the default).
 - **Behind another router** instead: set the LAN gateway and DNS, and turn DHCP off
   if your router serves it (Settings → Networks).
 - Wi-Fi is configured but **disabled**. Turn it on under Settings → WiFi.
