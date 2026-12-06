@@ -11,14 +11,14 @@
 # One run does everything: it downloads the release files with normal TLS
 # checks, verifies them against the SHA-256 values pinned below, shares them
 # with the box over plain HTTP on the LAN, asks once, logs in to the stock
-# firmware over SSH (you type its password) and runs the installer, waits
+# firmware over SSH or telnet (you type its password) and runs the installer, waits
 # for the box to restart into OpenWrt and opens its web page. The command it
 # runs checks install.sh against its pinned SHA-256, and install.sh checks
 # every other file the same way, so plain HTTP on the LAN is fine. If SSH
 # cannot be used it puts that command on the clipboard to paste instead.
 #
 # Optional, set before running:
-#   $env:G2425G_SSH    = 'ONTUSER'   stock SSH login (default: asks, ONTUSER)
+#   $env:G2425G_SSH    = 'ONTUSER'   stock login name (default: asks, ONTUSER)
 #   $env:G2425G_BUNDLE = 'C:\path'   use release files already in that folder
 #   $env:G2425G_IP     = '192.168.1.10'  this PC's address on the box's LAN
 #   $env:G2425G_PORT   = '8000'      port to share on (default: any free one)
@@ -155,12 +155,97 @@ function Install-G2425GFromPC {
 			$t = New-Object Net.Sockets.TcpClient
 			try { return $t.ConnectAsync($Box, $p).Wait(1000) -and $t.Connected } catch { return $false } finally { $t.Close() }
 		}
+		function BoxPing {	# the box answers ping within a second
+			try { return (New-Object Net.NetworkInformation.Ping).Send($Box, 1000).Status -eq 'Success' } catch { return $false }
+		}
+		function WaitDown($secs) {	# 0 = forever; $true once the box stops answering ping
+			$t0 = [DateTime]::Now
+			while ($secs -eq 0 -or ([DateTime]::Now - $t0).TotalSeconds -lt $secs) {
+				$down = $true
+				for ($k = 0; $k -lt 3 -and $down; $k++) { if (BoxPing) { $down = $false } }
+				if ($down) { return $true }
+				Start-Sleep -Seconds 1
+			}
+			return $false
+		}
+
+		# Telnet login and command, for stock firmware that has telnet but no SSH.
+		# Every option the server offers is refused, so it is a plain text session.
+		function TelnetRun($user, $pass, $cmd) {
+			$c = New-Object Net.Sockets.TcpClient
+			try {
+				if (-not $c.ConnectAsync($Box, 23).Wait(5000)) { return $false }
+				$s = $c.GetStream()
+				$buf = New-Object byte[] 4096
+				$pump = {	# read for up to $ms, answer option requests, return the text
+					param([int]$ms, [string]$until)
+					$deadline = [DateTime]::Now.AddMilliseconds($ms)
+					$out = New-Object Text.StringBuilder
+					while ([DateTime]::Now -lt $deadline) {
+						if (-not $s.DataAvailable) {
+							if ($until -and $out.ToString() -match $until) { break }
+							if ($c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Client.Available -eq 0) { break }	# closed
+							Start-Sleep -Milliseconds 50
+							continue
+						}
+						$n = $s.Read($buf, 0, $buf.Length)
+						if ($n -le 0) { break }
+						$i = 0
+						while ($i -lt $n) {
+							if ($buf[$i] -eq 255 -and $i + 2 -lt $n -and $buf[$i + 1] -ge 251) {
+								$r = $null
+								if ($buf[$i + 1] -eq 253) { $r = 252 } elseif ($buf[$i + 1] -eq 251) { $r = 254 }	# DO->WONT, WILL->DONT
+								if ($r) { $s.Write([byte[]](255, $r, $buf[$i + 2]), 0, 3) }
+								$i += 3
+							} elseif ($buf[$i] -eq 255 -and $i + 1 -lt $n) {
+								$i += 2
+							} else {
+								[void]$out.Append([char]$buf[$i])
+								$i++
+							}
+						}
+					}
+					return $out.ToString()
+				}
+				$send = {
+					param($t)
+					$b = [Text.Encoding]::ASCII.GetBytes($t + "`r`n")
+					$s.Write($b, 0, $b.Length)
+				}
+				$t = & $pump 10000 '(?i)(login|user ?name)\s*:\s*$'
+				if ($t -notmatch '(?i)(login|user ?name)\s*:\s*$') { Write-Host '  Telnet: no login prompt.'; return $false }
+				& $send $user
+				$t = & $pump 10000 '(?i)password\s*:\s*$'
+				if ($t -match '(?i)password\s*:\s*$') { & $send $pass }
+				$t = & $pump 10000 '[#$>]\s*$'
+				if ($t -match '(?i)incorrect|denied|fail') { Write-Host '  Telnet: wrong login name or password.' -ForegroundColor Yellow; return $false }
+				if ($t -notmatch '[#$>]\s*$') { Write-Host '  Telnet: logged in, but no shell prompt.'; return $false }
+				& $send $cmd
+				# show the installer's output until the box restarts and drops the session
+				$t0 = [DateTime]::Now
+				while (([DateTime]::Now - $t0).TotalMinutes -lt 20) {
+					$t = & $pump 2000 ''
+					if ($t) { Write-Host -NoNewline $t }
+					if ($c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Client.Available -eq 0) { break }
+				}
+				Write-Host ''
+				return $true
+			} catch {
+				Write-Host ''
+				return $true	# the connection dropped: usually the restart
+			} finally { $c.Close() }
+		}
 
 		# ---- step 2: install ---------------------------------------------------
 		Step 'Step 2 of 2: install OpenWrt on the box'
-		if (-not (BoxUp 22)) {
-			Write-Host "  The box does not answer SSH at $Box yet. Check the cable (PC to a LAN port of the box)." -ForegroundColor Yellow
+		if (-not (BoxPing)) {
+			Write-Host "  Waiting for the box at $Box (check the cable: PC to a LAN port of the box)..." -ForegroundColor Yellow
+			$t0 = [DateTime]::Now
+			while (-not (BoxPing) -and ([DateTime]::Now - $t0).TotalSeconds -lt 120) { Start-Sleep -Seconds 1 }
+			if (-not (BoxPing)) { Fail "the box does not answer at $Box. Is this PC cabled to one of its LAN ports?" }
 		}
+		$has22 = BoxUp 22
+		$has23 = BoxUp 23
 		Write-Host "  This writes OpenWrt to the box's second slot (slot B) and restarts it."
 		Write-Host '  Stock stays in slot A, and the box goes back to it by itself if you'
 		Write-Host '  do not keep OpenWrt within 15 minutes.'
@@ -168,28 +253,36 @@ function Install-G2425GFromPC {
 		if ($a -in 'n', 'no') { Write-Host '  Nothing was changed on the box.'; return }
 
 		$installed = $false
-		$ssh = Get-Command ssh.exe -ErrorAction SilentlyContinue
 		$ErrorActionPreference = 'Continue'	# native stderr must not stop us
-		if ($ssh -and ((& $ssh.Source -Q kex 2>$null) -join "`n") -match '(?m)^diffie-hellman-group1-sha1$') {
-			$user = $env:G2425G_SSH
-			if (-not $user) { $user = (Read-Host '  Stock login name (press Enter for ONTUSER)').Trim() }
-			if (-not $user) { $user = 'ONTUSER' }
-			Write-Host "  Logging in to $user@$Box. Type that login's password when asked."
+		$user = $env:G2425G_SSH
+		if (($has22 -or $has23) -and -not $user) { $user = (Read-Host '  Stock login name (press Enter for ONTUSER)').Trim() }
+		if (-not $user) { $user = 'ONTUSER' }
+
+		$ssh = Get-Command ssh.exe -ErrorAction SilentlyContinue
+		if ($has22 -and $ssh -and ((& $ssh.Source -Q kex 2>$null) -join "`n") -match '(?m)^diffie-hellman-group1-sha1$') {
+			Write-Host "  Logging in to $user@$Box over SSH. Type that login's password when asked."
 			Write-Host ''
 			# the stock SSH server only speaks old algorithms; a throw-away
 			# known_hosts, so the OpenWrt host key later is no conflict
 			& $ssh.Source -tt -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa `
 				-o StrictHostKeyChecking=no -o UserKnownHostsFile="$Dir\known_hosts" -o ConnectTimeout=10 `
 				"$user@$Box" $line
-			# it worked if the box now restarts
 			Write-Host ''
 			Write-Host '  Waiting for the box to restart...'
-			for ($i = 0; $i -lt 30 -and -not $installed; $i++) {
-				if (-not (BoxUp 22)) { $installed = $true } else { Start-Sleep -Seconds 1 }
+			$installed = WaitDown 60
+			if (-not $installed) { Write-Host '  The box did not restart, so the install did not run over SSH (see above).' -ForegroundColor Yellow }
+		}
+		if (-not $installed -and $has23) {
+			$sec = Read-Host "  Password for $user (telnet)" -AsSecureString
+			$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+			try { $pass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+			Write-Host "  Logging in to $user@$Box over telnet..."
+			if (TelnetRun $user $pass $line) {
+				Write-Host '  Waiting for the box to restart...'
+				$installed = WaitDown 60
 			}
-			if (-not $installed) { Write-Host '  The box did not restart, so the install did not run (see the messages above).' -ForegroundColor Yellow }
-		} else {
-			Write-Host "  This PC's SSH client cannot log in to the stock firmware." -ForegroundColor Yellow
+			$pass = $null
+			if (-not $installed) { Write-Host '  The box did not restart, so the install did not run over telnet (see above).' -ForegroundColor Yellow }
 		}
 
 		if (-not $installed) {
@@ -197,23 +290,25 @@ function Install-G2425GFromPC {
 			$copied = $false
 			try { Set-Clipboard -Value $line; $copied = $true } catch { }
 			Write-Host ''
+			if (-not ($has22 -or $has23)) { Write-Host '  The box offers neither SSH nor telnet to this PC.' -ForegroundColor Yellow }
 			Write-Host '  Do it by hand instead:'
-			Write-Host '  1. Open the box''s root shell (telnet or SSH).'
+			Write-Host '  1. Open the box''s root shell (telnet, SSH or serial).'
 			if ($copied) { Write-Host '  2. Paste the command into it (it is on your clipboard) and press Enter.' }
 			else { Write-Host '  2. Copy the command below into it and press Enter.' }
 			Write-Host ''
 			Write-Host $line -ForegroundColor Cyan
 			Write-Host ''
 			Write-Host '  Waiting for the box to restart (Ctrl+C to give up)...'
-			while (BoxUp 22) { Start-Sleep -Seconds 2 }
+			[void](WaitDown 0)
 			$installed = $true
 		}
 
 		# ---- back up as OpenWrt ----------------------------------------------------
 		Write-Host '  Restarting into OpenWrt (about 2 minutes)...'
 		$up = $false
-		for ($i = 0; $i -lt 150 -and -not $up; $i++) {
-			if (BoxUp 443) { $up = $true } else { Start-Sleep -Seconds 1 }
+		$t0 = [DateTime]::Now
+		while (-not $up -and ([DateTime]::Now - $t0).TotalSeconds -lt 300) {
+			if ((BoxPing) -and (BoxUp 443)) { $up = $true } else { Start-Sleep -Seconds 2 }
 		}
 		Write-Host ''
 		Write-Host 'Almost done: keep OpenWrt within 15 minutes' -ForegroundColor Green
