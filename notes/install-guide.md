@@ -67,10 +67,12 @@ the stock dropbear needs. Otherwise paste it. It needs `curl`, `sha256sum` (or
 `shasum`) and Python 3.
 
 **On Windows**, run this in PowerShell instead (no admin, nothing to install; the PC
-needs internet, the box doesn't): `irm <release-url>/install-from-pc.ps1 | iex`. It
-does the same: downloads and verifies the release, serves it on the LAN, prints the
-line to paste, and can run it over the built-in OpenSSH client. Allow PowerShell
-through Windows Firewall on private networks when asked.
+needs internet, the box doesn't): `irm <release-url>/install-from-pc.ps1 | iex`. One
+run does it all: it downloads and verifies the release, shares it on the LAN, asks
+once, logs in to the stock firmware over SSH (type the stock login's password, e.g.
+`ONTUSER`), runs the installer, waits for the restart and opens the OpenWrt page.
+Allow PowerShell through Windows Firewall when asked. If SSH can't be used, it puts
+the command on the clipboard to paste into the stock shell instead.
 
 **Why this is safe:**
 - **Slot A (stock) is never written**, and neither are the bootloader or the per-unit

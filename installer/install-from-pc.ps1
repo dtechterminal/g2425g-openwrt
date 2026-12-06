@@ -5,17 +5,20 @@
 #
 #   irm <release-url>/install-from-pc.ps1 | iex
 #
-# It downloads the release files with normal TLS checks, verifies them
-# against the SHA-256 values pinned below, serves them over plain HTTP on
-# the LAN and prints the one line to paste into the stock firmware's root
-# shell. That line checks install.sh against its pinned SHA-256, and
-# install.sh checks every other file the same way, so plain HTTP on the LAN
-# is fine. If you give it a stock SSH user it runs that line over SSH.
+# One run does everything: it downloads the release files with normal TLS
+# checks, verifies them against the SHA-256 values pinned below, shares them
+# with the box over plain HTTP on the LAN, asks once, logs in to the stock
+# firmware over SSH (you type its password) and runs the installer, waits
+# for the box to restart into OpenWrt and opens its web page. The command it
+# runs checks install.sh against its pinned SHA-256, and install.sh checks
+# every other file the same way, so plain HTTP on the LAN is fine. If SSH
+# cannot be used it puts that command on the clipboard to paste instead.
 #
 # Optional, set before running:
-#   $env:G2425G_BUNDLE = 'C:\path'  use release files already in that folder
+#   $env:G2425G_SSH    = 'ONTUSER'   stock SSH login (default: asks, ONTUSER)
+#   $env:G2425G_BUNDLE = 'C:\path'   use release files already in that folder
 #   $env:G2425G_IP     = '192.168.1.10'  this PC's address on the box's LAN
-#   $env:G2425G_PORT   = '8000'      port to serve on (default: any free one)
+#   $env:G2425G_PORT   = '8000'      port to share on (default: any free one)
 #
 # Works with Windows PowerShell 5.1 (Windows 10/11) and PowerShell 7.
 
@@ -38,19 +41,21 @@ function Install-G2425GFromPC {
 	$ProgressPreference = 'SilentlyContinue'	# Invoke-WebRequest is very slow with it
 
 	function Fail($msg) { Write-Host ''; Write-Host "ERROR: $msg" -ForegroundColor Red; throw 'g2425g-stop' }
+	function Step($text) { Write-Host ''; Write-Host $text -ForegroundColor Green }
 
 	if (($RELEASE + $FACTORY + ($Pins.Values -join '')) -match '@') {
 		Write-Host 'ERROR: this is the unreleased template. Use install-from-pc.ps1 from a release (see README).' -ForegroundColor Red
 		return
 	}
-	Write-Host "OpenWrt for the Nokia G-2425G, release ${RELEASE}: offline install helper (Windows)"
+	Write-Host "OpenWrt $RELEASE for the Nokia G-2425G: install helper for a box without internet"
 
-	# ---- release files -------------------------------------------------------
 	$Dir = Join-Path ([IO.Path]::GetTempPath()) ("g2425g-$RELEASE-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 	New-Item -ItemType Directory -Path $Dir | Out-Null
 	$listener = $null
 	$ps = $null
 	try {
+		# ---- step 1: release files -----------------------------------------------
+		Step 'Step 1 of 2: downloading and checking the release (about 12 MB)'
 		try {
 			[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 		} catch { }
@@ -61,7 +66,6 @@ function Install-G2425GFromPC {
 				if (-not (Test-Path -LiteralPath $src)) { Fail "$src missing." }
 				Copy-Item -LiteralPath $src -Destination $dst
 			} else {
-				Write-Host "downloading $f"
 				$ok = $false
 				for ($i = 0; $i -lt 3 -and -not $ok; $i++) {
 					try {
@@ -73,10 +77,10 @@ function Install-G2425GFromPC {
 			}
 			$got = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLower()
 			if ($got -ne $Pins[$f]) { Fail "${f}: SHA-256 mismatch (got $got, expected $($Pins[$f]))." }
-			Write-Host "${f}: SHA-256 OK"
+			Write-Host "  ok  $f"
 		}
 
-		# ---- this PC's address on the box's LAN --------------------------------
+		# ---- this PC's address on the box's LAN ------------------------------
 		$ip = $env:G2425G_IP
 		if (-not $ip) {
 			# a connected UDP socket picks the route; nothing is sent
@@ -89,11 +93,8 @@ function Install-G2425GFromPC {
 		if (-not $ip -or $ip -eq '0.0.0.0') {
 			Fail "could not find this PC's address towards $Box. Is the PC cabled to the box? Set `$env:G2425G_IP to its address on the box's LAN."
 		}
-		if ($ip -notlike '192.168.1.*') {
-			Write-Host "Note: $ip is not in 192.168.1.0/24. The box must be able to reach it." -ForegroundColor Yellow
-		}
 
-		# ---- serve ---------------------------------------------------------------
+		# ---- share the files ----------------------------------------------------
 		$port = 0
 		if ($env:G2425G_PORT) { $port = [int]$env:G2425G_PORT }
 		$listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Parse($ip)), $port
@@ -139,51 +140,87 @@ function Install-G2425GFromPC {
 		[void]$ps.AddScript($server).AddArgument($listener).AddArgument($Dir).AddArgument([string[]]@($Pins.Keys))
 		[void]$ps.BeginInvoke()
 
+		# One command for the box: curl, else wget. Single quotes only, so it
+		# survives Windows PowerShell's argument passing to ssh.exe unchanged.
+		# -y: the one question is asked here, not on the box.
 		$pin = $Pins['install.sh']
-		$line = "curl -fsSo /tmp/i.sh $url/install.sh && echo `"$pin  /tmp/i.sh`" > /tmp/i.sum && sha256sum -c /tmp/i.sum && sh /tmp/i.sh --base-url $url"
-		$wline = "wget -qO /tmp/i.sh $url/install.sh && echo `"$pin  /tmp/i.sh`" > /tmp/i.sum && sha256sum -c /tmp/i.sum && sh /tmp/i.sh --base-url $url"
+		$line = "cd /tmp && (curl -fsSo i.sh $url/install.sh || wget -qO i.sh $url/install.sh) && echo '$pin  i.sh' > i.sum && sha256sum -c i.sum && sh i.sh -y --base-url $url"
+		Write-Host "  ok  shared from this PC at $url"
+		Write-Host '  If Windows Firewall asks about PowerShell, click Allow.' -ForegroundColor Yellow
 
-		Write-Host ''
-		Write-Host "Serving the release on $url"
-		Write-Host ''
-		Write-Host "Paste this into the stock firmware's root shell:"
-		Write-Host ''
-		Write-Host $line -ForegroundColor Cyan
-		Write-Host ''
-		Write-Host "(no curl on the box? use: $wline)"
-		Write-Host ''
-		Write-Host "If Windows asks whether PowerShell may accept connections, allow it on private networks."
-		Write-Host "If the box cannot connect, allow incoming TCP port $port in Windows Firewall."
-
-		# ---- optionally run it over SSH (Windows 10/11 ship an OpenSSH client) -----
-		$ssh = Get-Command ssh.exe -ErrorAction SilentlyContinue
-		# native tools write to stderr; under 'Stop' Windows PowerShell 5.1
-		# would turn that into a terminating error
-		$ErrorActionPreference = 'Continue'
-		if ($ssh) {
-			Write-Host ''
-			$user = Read-Host "Run it on the box over SSH now? Stock SSH user with a root shell (empty: skip)"
-			if ($user) {
-				$kex = (& $ssh.Source -Q kex 2>$null) -join "`n"
-				if ($kex -notmatch '(?m)^diffie-hellman-group1-sha1$') {
-					Write-Host "This OpenSSH cannot speak diffie-hellman-group1-sha1, which the stock"
-					Write-Host "firmware's SSH server needs. Log in some other way and paste the line above."
-				} else {
-					Write-Host "Connecting to $user@$Box (old algorithms the stock firmware needs)..."
-					& $ssh.Source -tt -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa `
-						-o PubkeyAcceptedAlgorithms=+ssh-rsa "$user@$Box" $line
-					if ($LASTEXITCODE -eq 0) {
-						Write-Host 'The installer on the box finished.'
-					} else {
-						Write-Host "SSH did not work or the installer stopped (exit $LASTEXITCODE). Paste the line"
-						Write-Host 'above into the stock shell instead; this PC keeps serving.'
-					}
-				}
-			}
+		function BoxUp($p) {	# TCP port $p on the box answers within a second
+			$t = New-Object Net.Sockets.TcpClient
+			try { return $t.ConnectAsync($Box, $p).Wait(1000) -and $t.Connected } catch { return $false } finally { $t.Close() }
 		}
 
+		# ---- step 2: install ---------------------------------------------------
+		Step 'Step 2 of 2: install OpenWrt on the box'
+		if (-not (BoxUp 22)) {
+			Write-Host "  The box does not answer SSH at $Box yet. Check the cable (PC to a LAN port of the box)." -ForegroundColor Yellow
+		}
+		Write-Host "  This writes OpenWrt to the box's second slot (slot B) and restarts it."
+		Write-Host '  Stock stays in slot A, and the box goes back to it by itself if you'
+		Write-Host '  do not keep OpenWrt within 15 minutes.'
+		do { $a = (Read-Host '  Install now? (y/n)').Trim().ToLower() } until ($a -in 'y', 'yes', 'n', 'no')
+		if ($a -in 'n', 'no') { Write-Host '  Nothing was changed on the box.'; return }
+
+		$installed = $false
+		$ssh = Get-Command ssh.exe -ErrorAction SilentlyContinue
+		$ErrorActionPreference = 'Continue'	# native stderr must not stop us
+		if ($ssh -and ((& $ssh.Source -Q kex 2>$null) -join "`n") -match '(?m)^diffie-hellman-group1-sha1$') {
+			$user = $env:G2425G_SSH
+			if (-not $user) { $user = (Read-Host '  Stock login name (press Enter for ONTUSER)').Trim() }
+			if (-not $user) { $user = 'ONTUSER' }
+			Write-Host "  Logging in to $user@$Box. Type that login's password when asked."
+			Write-Host ''
+			# the stock SSH server only speaks old algorithms; a throw-away
+			# known_hosts, so the OpenWrt host key later is no conflict
+			& $ssh.Source -tt -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa `
+				-o StrictHostKeyChecking=no -o UserKnownHostsFile="$Dir\known_hosts" -o ConnectTimeout=10 `
+				"$user@$Box" $line
+			# it worked if the box now restarts
+			Write-Host ''
+			Write-Host '  Waiting for the box to restart...'
+			for ($i = 0; $i -lt 30 -and -not $installed; $i++) {
+				if (-not (BoxUp 22)) { $installed = $true } else { Start-Sleep -Seconds 1 }
+			}
+			if (-not $installed) { Write-Host '  The box did not restart, so the install did not run (see the messages above).' -ForegroundColor Yellow }
+		} else {
+			Write-Host "  This PC's SSH client cannot log in to the stock firmware." -ForegroundColor Yellow
+		}
+
+		if (-not $installed) {
+			# Paste by hand instead. No trailing line break on the clipboard.
+			$copied = $false
+			try { Set-Clipboard -Value $line; $copied = $true } catch { }
+			Write-Host ''
+			Write-Host '  Do it by hand instead:'
+			Write-Host '  1. Open the box''s root shell (telnet or SSH).'
+			if ($copied) { Write-Host '  2. Paste the command into it (it is on your clipboard) and press Enter.' }
+			else { Write-Host '  2. Copy the command below into it and press Enter.' }
+			Write-Host ''
+			Write-Host $line -ForegroundColor Cyan
+			Write-Host ''
+			Write-Host '  Waiting for the box to restart (Ctrl+C to give up)...'
+			while (BoxUp 22) { Start-Sleep -Seconds 2 }
+			$installed = $true
+		}
+
+		# ---- back up as OpenWrt ----------------------------------------------------
+		Write-Host '  Restarting into OpenWrt (about 2 minutes)...'
+		$up = $false
+		for ($i = 0; $i -lt 150 -and -not $up; $i++) {
+			if (BoxUp 443) { $up = $true } else { Start-Sleep -Seconds 1 }
+		}
 		Write-Host ''
-		[void](Read-Host 'Keep this window open until the box has downloaded everything, then press Enter to stop serving')
+		Write-Host 'Almost done: keep OpenWrt within 15 minutes' -ForegroundColor Green
+		Write-Host "  1. Open https://$Box/ (your browser warns about the certificate: continue)."
+		Write-Host '  2. Log in as root with an empty password and set a password.'
+		Write-Host '  3. Click Keep OpenWrt. Otherwise the box goes back to stock by itself.'
+		if ($up) { try { Start-Process "https://$Box/" } catch { } }
+		else { Write-Host '  (The box is not answering yet. Give it another minute, then open the address.)' -ForegroundColor Yellow }
+		Write-Host ''
+		[void](Read-Host 'Press Enter to close')
 	} catch {
 		if ($_.Exception.Message -ne 'g2425g-stop') { Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red }
 	} finally {

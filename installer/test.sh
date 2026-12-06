@@ -163,6 +163,12 @@ printf 'n\n' > $T/ans; IN=$T/ans box "answer no to writing" 1 --
 untouched
 says "stopped at your request"
 fresh
+printf '\n\r\ny\r\nn\n' > $T/ans; IN=$T/ans box "stray empty lines (pasted CR LF) ask again" 0 --
+check "  armed, not rebooted" '[ "$(word $T/dev/mtd10 1)" = 1 ] && [ ! -e $T/reboot.log ]'
+fresh
+printf '\n' > $T/ans; IN=$T/ans box "empty line then end of input is no" 1 --
+untouched
+fresh
 printf 'y\nn\n' > $T/ans; IN=$T/ans box "write yes, reboot no" 0 --
 check "  armed, not rebooted" '[ "$(word $T/dev/mtd10 1)" = 1 ] && [ ! -e $T/reboot.log ]'
 says "Not rebooting"

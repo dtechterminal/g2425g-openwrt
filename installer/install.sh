@@ -108,13 +108,23 @@ case "$RELEASE$FACTORY$SIZE_factory$PIN_slotcompose$PIN_slotwrite$PIN_bootflag$P
 *@*) die "this is the unreleased template of install.sh. Download install.sh from a release (see README)." ;;
 esac
 
-ask() {	# ask QUESTION -> 0 for yes
+ask() {	# ask QUESTION -> 0 for yes, 1 for no (or end of input)
 	local a
 	[ "$YES" = 1 ] && return 0
-	printf '\n%s [y/N] ' "$1"
-	read -r a || a=
-	case "$a" in y|Y|yes|YES|Yes) return 0 ;; esac
-	return 1
+	# An empty line asks again: a line pasted from a Windows clipboard ends in
+	# CR LF, the terminal turns that into two line breaks, and the spare one
+	# would otherwise answer the first question before anyone sees it.
+	while :; do
+		printf '\n%s [y/n] ' "$1"
+		read -r a || return 1
+		a=$(printf '%s' "$a" | tr -d '\r ')
+		case "$a" in
+		y|Y|yes|YES|Yes) return 0 ;;
+		n|N|no|NO|No) return 1 ;;
+		'') ;;
+		*) printf 'Please answer y or n.' ;;
+		esac
+	done
 }
 
 sha256_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
