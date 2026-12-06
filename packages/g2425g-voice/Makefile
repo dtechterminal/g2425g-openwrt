@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-voice
 PKG_VERSION:=1.0
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -20,7 +20,7 @@ define Package/g2425g-voice
   CATEGORY:=Utilities
   SUBMENU:=Voice over IP
   TITLE:=G-2425G phone service (FXS line, SIP accounts, Asterisk config)
-  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +rpcd-mod-ucode +jsonfilter +g2425g-fxs
+  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +rpcd-mod-ucode +jsonfilter +g2425g-fxs +g2425g-dxs-extract
   PKGARCH:=all
 endef
 

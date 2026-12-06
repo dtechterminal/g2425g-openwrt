@@ -17,6 +17,10 @@
 //   set_softphone { enabled?, username?, extension?, line_extension?,
 //                   regenerate_password?, commit? }
 //   inform     {}              ask the running CWMP client for an Inform
+//   copy_firmware_from_stock {}  copy DXS_FW.bin + DXS_BBD_IBB12.bin from
+//              this router's stock firmware (slot A, read-only) into
+//              /lib/firmware/airoha-voice (g2425g-dxs-extract, SHA-256
+//              pinned); restarts g2425g-voice when it is enabled
 //
 // Writes go through rpcd's own "uci" object with the caller's
 // ubus_rpc_session, i.e. they are staged in the caller's session exactly
@@ -46,6 +50,8 @@ const DXS_FW_DIR = '/lib/firmware/airoha-voice';
 const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
 const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]+/), (n) => n != '');
 const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
+/* package g2425g-dxs-extract: reads the stock squashfs, never writes flash */
+const DXS_EXTRACT = '/usr/sbin/g2425g-dxs-extract';
 const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
 /* the CWMP firewall includes; $STATE/status.json names them, these are
  * the fallback for a g2425g-cwmp without status.json */
@@ -712,8 +718,55 @@ function set_line(req) {
 	return run_calls(req, [ ...section_calls(VCONF, id, 'line', c.get(VCONF, id) != null, values), ...commit_calls(req, VCONF) ]);
 }
 
+/*
+ * The phone port's firmware from this router's own stock firmware: the
+ * stock slot ("linux", else "image1") opened read-only, the two files
+ * written to DXS_FW_DIR (tmp + rename) only when their SHA-256 matches
+ * the stock G-2425G-A copies. Nothing is downloaded. A few seconds.
+ */
+function copy_firmware_from_stock() {
+	if (!access(DXS_EXTRACT, 'x'))
+		return err('package g2425g-dxs-extract is not installed');
+
+	let p = popen(`${DXS_EXTRACT} -o ${DXS_FW_DIR} 2>&1`);
+
+	if (!p)
+		return err('cannot run g2425g-dxs-extract');
+
+	let out = p.read('all') ?? '';
+	let rc = p.close();
+	let lines = filter(split(trim(out), '\n'), (l) => l != '');
+	let missing = filter(DXS_FW, (f) => !((stat(`${DXS_FW_DIR}/${f}`)?.size ?? 0) > 0));
+
+	if (rc != 0) {
+		/* g2425g-dxs-extract: 2 not found, 3 SHA-256 mismatch, else I/O */
+		let why = 'reading the stock firmware failed';
+
+		if (rc == 2)
+			why = 'the stock firmware or the files in it were not found on this router (slot A no longer holds the stock firmware?)';
+		else if (rc == 3)
+			why = 'the files in the stock firmware are not the expected version (SHA-256 mismatch); nothing was written';
+
+		return { ok: false, error: why, code: rc, output: lines, firmware_missing: missing };
+	}
+
+	/* the service does not start without the files: start it now */
+	let c = cursor();
+	let restarted = false;
+
+	if (!length(missing) && c.load(VCONF) && c.get(VCONF, 'main', 'enabled') == '1' && access('/etc/init.d/g2425g-voice')) {
+		system('/etc/init.d/g2425g-voice restart >/dev/null 2>&1 &');
+		restarted = true;
+	}
+
+	return { ok: length(missing) == 0, error: length(missing) ? 'files still missing after the copy' : null,
+		output: lines, firmware_missing: missing, service_restarted: restarted };
+}
+
 const methods = {
 	status: { call: () => status() },
+
+	copy_firmware_from_stock: { call: () => copy_firmware_from_stock() },
 
 	set_mode: {
 		args: { mode: 'mode', allow_firmware_download: false, voice_only_mgmt: false, apply_all: false, commit: false },

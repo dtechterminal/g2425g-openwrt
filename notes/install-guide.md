@@ -281,9 +281,27 @@ them from your own box once. Nothing loads the phone drivers at boot. Without th
 only the `identify` test works, the kernel log says `DXS firmware missing`, and
 Settings → Phone shows "Firmware missing".
 
-**Get the two files.** On a Linux PC on the box's LAN (needs `python3` and an
-`unsquashfs` built with the legacy LZMA compressor), with this repository
-checked out. Stock slot A is still on the box, so read it from OpenWrt:
+**Get the two files: one button.** Stock slot A is still on the box, and its root
+filesystem has both files. Open Settings → Phone and press **Copy the phone firmware from
+this router's stock firmware** (shown while the firmware is missing). The router reads
+slot A through the read-only flash device, decodes the two files from the stock
+squashfs (`g2425g-dxs-extract`; the stock image uses LZMA, which the OpenWrt kernel cannot
+mount) and writes them to `/lib/firmware/airoha-voice/` only if their SHA-256 matches the
+known stock G-2425G-A copies. Nothing is downloaded, and nothing is written to flash
+except the two files. If the phone service is enabled, it is restarted. From a shell, the
+same thing is:
+
+```
+g2425g-dxs-extract              # tries mtd "linux" (slot A), then "image1"; -n = check only
+```
+
+It fails with a clear message when slot A no longer holds the stock firmware (exit 2) or
+holds a different stock version (exit 3, nothing written).
+
+**Fallback: from a Linux PC.** If the button cannot find the files (slot A overwritten),
+use a stock backup, or a PC on the box's LAN (needs `python3` and an `unsquashfs` built
+with the legacy LZMA compressor), with this repository checked out. Read slot A from
+OpenWrt:
 
 ```
 ssh root@192.168.1.254 'cat /dev/mtd2ro' > slot-a.bin        # stock slot A, ~34 MB, read-only

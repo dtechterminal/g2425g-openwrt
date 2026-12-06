@@ -85,7 +85,7 @@ Status tags:
 
 Location on flash: inside the stock LZMA squashfs (compression id 2) of slot A. That is OpenWrt `mtd2 "linux"`, HDR2 image, squashfs at +0x396211, `bytes_used` 0x174f474. The squashfs is compressed, so the files have no raw flash offset.
 
-The OpenWrt 6.18 kernel cannot mount LZMA squashfs, and OpenWrt's `unsquashfs` is built without `LZMA_XZ_SUPPORT`. Use `fxs/tools/extract-dxs-firmware.sh` on the build host instead. It was tested on both `mtd3_rootfs.bin` and the full `mtd2_linux.bin` backup, and the hashes verify. An on-box alternative is a `squashfs-tools` build with `LZMA_XZ_SUPPORT=1` that reads `/dev/mtd2` once.
+The OpenWrt 6.18 kernel cannot mount LZMA squashfs, and OpenWrt's `unsquashfs` is built without `LZMA_XZ_SUPPORT`. Use `fxs/tools/extract-dxs-firmware.sh` on the build host instead. It was tested on both `mtd3_rootfs.bin` and the full `mtd2_linux.bin` backup, and the hashes verify. On the box, `g2425g-dxs-extract` (package `packages/g2425g-dxs-extract`, the Settings → Phone button) does the same from `/dev/mtdNro` of slot A: a small squashfs reader with the public-domain LZMA SDK decoder, same SHA-256 pins, writes nothing unless both match.
 
 **Do not redistribute the blobs.** They are MaxLinear binaries. airoha_voip ships copies anyway, but its README itself warns about redistribution.
 

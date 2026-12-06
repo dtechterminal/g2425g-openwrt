@@ -163,7 +163,7 @@ do_load() {
 	done
 
 	if [ "$mode" != identify ] && [ ! -s "$FW_DIR/DXS_FW.bin" ]; then
-		log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_FW.bin. Extract it from the stock image with fxs/tools/extract-dxs-firmware.sh (README, Phone port); only 'identify' works without it."
+		log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_FW.bin. Copy it from the stock slot A with g2425g-dxs-extract (Settings > Phone button), or see the install guide, Phone port; only 'identify' works without it."
 		return 1
 	fi
 	case "$mode" in
