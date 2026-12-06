@@ -111,6 +111,12 @@ Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
 ```
 curl -fsSL https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.10/install-from-pc.sh | sh
 ```
+
+On a Windows PC on the box's LAN, in PowerShell (the PC needs internet, the box doesn't):
+
+```
+irm https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.10/install-from-pc.ps1 | iex
+```
 <!-- one-liner:end -->
 
 3. **Keep it.** Open `https://192.168.1.254/`, log in as `root` (no password), set a password and

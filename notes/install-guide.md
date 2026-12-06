@@ -70,8 +70,7 @@ the stock dropbear needs. Otherwise paste it. It needs `curl`, `sha256sum` (or
 needs internet, the box doesn't): `irm <release-url>/install-from-pc.ps1 | iex`. It
 does the same: downloads and verifies the release, serves it on the LAN, prints the
 line to paste, and can run it over the built-in OpenSSH client. Allow PowerShell
-through Windows Firewall on private networks when asked. From the release after
-v2026.12.10 on.
+through Windows Firewall on private networks when asked.
 
 **Why this is safe:**
 - **Slot A (stock) is never written**, and neither are the bootloader or the per-unit
