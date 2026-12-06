@@ -1,0 +1,52 @@
+From de8e967b63d1b64655221562cd20521e74ec25db Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Sun, 6 Dec 2026 23:06:04 +0530
+Subject: [PATCH] mt76: mt7663: wait for the firmware's answer to the LED
+ command
+
+The firmware answers every LED command. Unawaited answers stayed on the
+MCU response queue until the next waited command, so the 5 GHz
+throughput LED leaked page-pool pages (about 38 MB an hour with
+traffic) until the box ran out of memory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...ifi-mt76-mt7663-set-the-LED-through-the-firmware.patch | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch b/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
+index b1ea39997c..ef402f05f1 100644
+--- a/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
++++ b/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
+@@ -46,7 +46,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+  int mt7615_mcu_set_radar_th(struct mt7615_dev *dev, int index,
+ --- a/mt7615/mcu.c	2026-12-04 21:59:17.692250652 +0530
+ +++ b/mt7615/mcu.c	2026-12-04 21:59:17.716569973 +0530
+-@@ -1895,6 +1895,32 @@
++@@ -1895,6 +1895,36 @@
+  				 sizeof(req), true);
+  }
+  
+@@ -55,6 +55,10 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+ + * mt7615 and mt7603 program have no visible effect. The vendor driver sets
+ + * the LED with this command (AndesLedEnhanceOP, "iwpriv rai0 set
+ + * led_setting=..."); mode 0 is off and 1 is on.
+++ *
+++ * The firmware answers every LED command. Wait for the answer: an answer
+++ * nobody waits for stays on the MCU response queue until the next waited
+++ * command, and a blinking throughput trigger sends hundreds a minute.
+ + */
+ +int mt7663_mcu_set_led(struct mt7615_dev *dev, u8 index, bool on,
+ +		       bool active_low)
+@@ -72,7 +76,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+ +	};
+ +
+ +	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(LED), &req,
+-+				 sizeof(req), false);
+++				 sizeof(req), true);
+ +}
+ +EXPORT_SYMBOL_GPL(mt7663_mcu_set_led);
+ +
+-- 
+2.56.1
+
