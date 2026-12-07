@@ -26,7 +26,7 @@ OpenWrt fails to boot.
 | Wi-Fi | ✅ | 🧪 WPA2, 2.4 GHz uncalibrated | ✅ WPA3, mainline mt76 |
 | Board LEDs and buttons | ✅ | ❌ LEDs unmapped | ✅ |
 | Offload | ✅ hardware NAT, QoS | ❌ | ✅ hardware NAT (turns itself off if it gets stuck), flow offload, crypto engine |
-| Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 owner-tested; needs your box's voice firmware and the Asterisk packages, not in release images yet |
+| Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 SIP (IPv4 and IPv6); voice firmware copied from your own stock slot, Asterisk as a one-click add-on |
 | GPON fibre | ✅ | ❌ | 🧪 PPPoE over GPON (Tata Play Fiber, Airtel); hardware NAT both ways; laser calibration restored after a power cut |
 
 Details: [the community port](notes/research/community-port.md), [upstream OpenWrt](notes/research/upstream-openwrt.md).
@@ -87,7 +87,7 @@ Demo data. [How these are made](tools/ui/screenshots.py).
 | Safe install to slot B, automatic fallback to stock, sysupgrade | ✅ |
 | Cortex UI, speed test, latency monitor, update notifications | ✅ |
 | SQM, WireGuard, adblock-fast, UPnP, DDNS, bandwidth monitor | ✅ |
-| Phone port (FXS) and SIP | 🧪 works on a hand-set-up box; release images don't include Asterisk yet, see [Phone port](#phone-port-fxs) |
+| Phone port (FXS) and SIP | 🧪 two buttons in Settings › Phone, then your SIP account, see [Phone port](#phone-port-fxs) |
 | GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, hardware NAT, [notes](notes/research/gpon.md) |
 
 ## Install
@@ -161,10 +161,17 @@ drops.
 
 ### Phone port (FXS)
 
-Working on the owner's box, not yet for release users: the voice chip's firmware isn't shipped
-(you copy it from your own box), and release images don't include Asterisk. A one-click voice
-add-on and SIP account setup are being built. Today's manual steps:
-[Phone port guide](notes/install-guide.md#phone-port-fxs).
+Settings › Phone, in this order:
+
+1. **Copy the phone firmware from this router's stock firmware.** The voice chip's firmware
+   isn't shipped; the router reads it from the stock firmware still in slot A, read-only.
+2. **Install voice add-on (about 7 MB).** Asterisk is downloaded from this release, checked
+   and installed. A firmware update removes it: press the button again afterwards.
+3. **SIP Accounts › Add Account** with your provider's registrar, user and password, then
+   turn on the phone service. IPv6-only registrars (Airtel, for one) work: IP Version is
+   automatic.
+
+Details and the shell equivalents: [Phone port guide](notes/install-guide.md#phone-port-fxs).
 
 ## Credits
 
