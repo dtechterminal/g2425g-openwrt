@@ -47,6 +47,10 @@ FW_WAN=$tmp/nft/input_wan/30-g2425g-cwmp.nft
 FW_LAN=$tmp/nft/input_lan/30-g2425g-cwmp.nft
 fw_reload() { echo x >> "$tmp/reloads"; }
 ACS_HOSTS=$tmp/hosts/g2425g-cwmp-acs
+# sandbox the /etc/hosts the init maintains for musl's resolver (easycwmpd)
+mkdir -p "$tmp/etc"
+ACS_ETC_HOSTS=$tmp/etc/hosts
+printf '127.0.0.1 localhost\n' > "$ACS_ETC_HOSTS"
 # the ISP's DNS: the first server knows nothing, the second answers ($ANSWER)
 ubus() { echo '{"up":true,"dns-server":["192.0.2.53","192.0.2.54"]}'; }
 nslookup() {
@@ -103,6 +107,7 @@ ok '[ -z "$CWMP_RELOADING" ]' "reload flag cleared"
 RUN=1 PORT=7547 ACS_HOST=acs.isp.example.invalid ANSWER="198.51.100.10 2001:db8::10"
 start
 ok '[ "$(cat "$ACS_HOSTS")" = "$(printf "198.51.100.10 acs.isp.example.invalid\n2001:db8::10 acs.isp.example.invalid")" ]' "ACS name published from the second DNS server ($(cat "$ACS_HOSTS" 2>&1 | tr '\n' ' '))"
+ok 'grep -q "^198.51.100.10 acs.isp.example.invalid # g2425g-cwmp-acs$" "$ACS_ETC_HOSTS" && grep -q "^127.0.0.1 localhost$" "$ACS_ETC_HOSTS"' "ACS name also in /etc/hosts for musl (easycwmpd), existing lines kept"
 ANSWER="198.51.100.11" reload
 ok 'grep -q "^198.51.100.11 acs" "$ACS_HOSTS" && [ "$(wc -l < "$ACS_HOSTS")" = 1 ] && [ ! -e "$ACS_HOSTS.tmp" ]' "new address: entry rewritten"
 ANSWER="" reload
@@ -114,6 +119,7 @@ ok '[ ! -e "$ACS_HOSTS" ]' "a malformed answer is never written"
 ANSWER="198.51.100.10" reload
 stop
 ok '[ ! -e "$ACS_HOSTS" ]' "stop removes the entry"
+ok '! grep -q g2425g-cwmp-acs "$ACS_ETC_HOSTS" && grep -q "^127.0.0.1 localhost$" "$ACS_ETC_HOSTS"' "stop removes the /etc/hosts entry, keeps the rest"
 ANSWER="198.51.100.10" start
 RUN=0 reload
 ok '[ ! -e "$ACS_HOSTS" ]' "mode off removes the entry"

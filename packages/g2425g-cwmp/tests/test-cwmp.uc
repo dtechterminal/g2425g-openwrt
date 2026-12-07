@@ -26,11 +26,14 @@ const R = [
 	[ 'GetParameterValues root', { method: 'GetParameterValues', parameters: [ IGD ] }, [ 'allow', 'allow', 'allow' ] ],
 	[ 'GetParameterNames', { method: 'GetParameterNames', parameters: [ '' ] }, [ 'allow', 'allow', 'allow' ] ],
 	[ 'SPV voice', { method: 'SetParameterValues', parameters: [ VIGD ] }, [ 'allow', 'allow', 'allow' ] ],
-	[ 'SPV ManagementServer.URL', { method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.URL` ] }, [ '9001', 'allow', 'allow' ] ],
-	[ 'SPV mixed voice + LAN', { method: 'SetParameterValues', parameters: [ VIGD, `${IGD}LANDevice.1.WLANConfiguration.1.SSID` ] }, [ '9001', 'allow', 'allow' ] ],
-	[ 'SPV prefix trick', { method: 'SetParameterValues', parameters: [ `${IGD}Services.VoiceServiceX.1.Foo` ] }, [ '9001', 'allow', 'allow' ] ],
-	[ 'SPV Device root in igd', { method: 'SetParameterValues', parameters: [ VDEV ] }, [ '9001', 'allow', 'allow' ] ],
-	[ 'SPV PeriodicInformInterval', { method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.PeriodicInformInterval` ] }, [ '9001', 'allow', 'allow' ] ],
+	/* SPV is accepted in every running mode (voice-only no longer faults on
+	 * out-of-scope writes; the data model applies only the voice service and
+	 * accepts-but-ignores the rest -- see test-dm.uc) */
+	[ 'SPV ManagementServer.URL', { method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.URL` ] }, [ 'allow', 'allow', 'allow' ] ],
+	[ 'SPV mixed voice + LAN', { method: 'SetParameterValues', parameters: [ VIGD, `${IGD}LANDevice.1.WLANConfiguration.1.SSID` ] }, [ 'allow', 'allow', 'allow' ] ],
+	[ 'SPV prefix trick', { method: 'SetParameterValues', parameters: [ `${IGD}Services.VoiceServiceX.1.Foo` ] }, [ 'allow', 'allow', 'allow' ] ],
+	[ 'SPV Device root in igd', { method: 'SetParameterValues', parameters: [ VDEV ] }, [ 'allow', 'allow', 'allow' ] ],
+	[ 'SPV PeriodicInformInterval', { method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.PeriodicInformInterval` ] }, [ 'allow', 'allow', 'allow' ] ],
 	[ 'SPA voice', { method: 'SetParameterAttributes', parameters: [ VIGD ] }, [ 'allow', 'allow', 'allow' ] ],
 	[ 'SPA DeviceInfo', { method: 'SetParameterAttributes', parameters: [ `${IGD}DeviceInfo.SoftwareVersion` ] }, [ '9001', 'allow', 'allow' ] ],
 	[ 'AddObject voice profile', { method: 'AddObject', parameters: [ `${IGD}Services.VoiceService.1.VoiceProfile.` ] }, [ 'allow', 'allow', 'allow' ] ],
@@ -76,15 +79,19 @@ for (let r in R)
 	ok(!cwmp.guard(r[1], { mode: 'off' }).allow, `off allows ${r[0]}`);
 ok(!cwmp.guard({ method: 'GetRPCMethods' }, {}).allow, 'missing mode allows');
 
-/* per-parameter faults for SPV in voice-only */
-let v = cwmp.guard({ method: 'SetParameterValues', parameters: [ VIGD, `${IGD}ManagementServer.URL`, `${IGD}X.Y` ] }, CTX[0]);
-ok(length(v.faults) == 2 && v.faults[0][1] == '9008' && v.faults[0][0] == `${IGD}ManagementServer.URL`, 'SPV per-parameter 9008 faults');
+/* voice-only SPV never faults at the guard, whatever the parameters: the
+ * data model applies the voice service and accepts-but-ignores the rest
+ * (which the ACS sees as Status 1). */
+ok(cwmp.guard({ method: 'SetParameterValues', parameters: [ VIGD, `${IGD}ManagementServer.URL`, `${IGD}X.Y` ] }, CTX[0]).allow, 'voice-only SPV accepted (no 9001)');
 
-/* voice_only_mgmt opens the soft ManagementServer parameters, never URL */
-let soft = { mode: 'voice-only', datamodel: 'igd', voice_only_mgmt: true };
-ok(cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.ConnectionRequestPassword`, VIGD ] }, soft).allow, 'voice_only_mgmt soft allowed');
-ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.URL` ] }, soft).allow, 'voice_only_mgmt URL denied');
-ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ `${IGD}ManagementServer.Password` ] }, soft).allow, 'voice_only_mgmt ACS password denied');
+/* voice_write_allowed: which SPV parameters voice-only actually applies.
+ * voice_only_mgmt opens the soft ManagementServer parameters, never URL/
+ * Username/Password. */
+ok(cwmp.voice_write_allowed(VIGD, 'igd', false), 'voice param applied in voice-only');
+ok(!cwmp.voice_write_allowed(`${IGD}ManagementServer.ConnectionRequestPassword`, 'igd', false), 'soft mgmt not applied without voice_only_mgmt');
+ok(cwmp.voice_write_allowed(`${IGD}ManagementServer.ConnectionRequestPassword`, 'igd', true), 'voice_only_mgmt soft applied');
+ok(!cwmp.voice_write_allowed(`${IGD}ManagementServer.URL`, 'igd', true), 'voice_only_mgmt URL never applied');
+ok(!cwmp.voice_write_allowed(`${IGD}ManagementServer.Password`, 'igd', true), 'voice_only_mgmt ACS password never applied');
 
 /* PeriodicInformInterval bounds, shared with cortex.voice through g2425g.voice */
 ok(cwmp.PERIODIC_MIN == 30 && cwmp.PERIODIC_MAX == 604800 && cwmp.VOICE_ONLY_MIN_SCHEDULE == 300, 'periodic bounds');
@@ -111,7 +118,10 @@ ok(cwmp.guard({ method: 'Download', file_type: cwmp.FIRMWARE }, { mode: 'voice-o
 /* Device root */
 let dctx = { mode: 'voice-only', datamodel: 'device' };
 ok(cwmp.guard({ method: 'SetParameterValues', parameters: [ VDEV ] }, dctx).allow, 'device root voice allowed');
-ok(!cwmp.guard({ method: 'SetParameterValues', parameters: [ VIGD ] }, dctx).allow, 'igd name under device root denied');
+ok(cwmp.voice_write_allowed(VDEV, 'device', false), 'device root voice applied');
+/* an igd voice name under the device root is accepted (no fault) but not
+ * applied -- it is not the active root's voice service */
+ok(!cwmp.voice_write_allowed(VIGD, 'device', false), 'igd name under device root not applied');
 
 /* ------------------------------------------------------ data model */
 
@@ -415,7 +425,7 @@ for (let all in [ false, true ]) {
 
 	if (!all) {
 		ok(act(4) == 'recorded' && st.db.wifi.wl0.ssid == 'OldNet', `${tag}: Wi-Fi recorded, not applied`);
-		ok(act(5) == 'applied' && st.db.cwmp.acs.periodic_interval == '900', `${tag}: management honoured`);
+		ok(act(5) == 'recorded' && st.db.cwmp.acs.periodic_interval != '900', `${tag}: management accepted but not applied`);
 		ok(act(6) == 'recorded' && st.db.ntp[0] == 'pool.example.invalid', `${tag}: NTP recorded, not applied`);
 		ok(act(7) == 'recorded' && act(8) == 'recorded', `${tag}: password and routing recorded`);
 	}

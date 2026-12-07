@@ -571,6 +571,8 @@ function M() {
 
 let set_names = [];
 let set_faults = [];
+/* voice-only: out-of-scope SPV parameters accepted but not applied */
+let set_ignored = [];
 /* provision mode: the verdict on each parameter of this RPC */
 let prov = [];
 let notif_set = [];
@@ -1097,6 +1099,15 @@ function handle(cmd) {
 			push(prov, r);
 		}
 		else if (cls == 'value' || cls == null) {
+			/* voice-only: a parameter outside the voice service (and the
+			 * soft ManagementServer params when voice_only_mgmt) is accepted
+			 * but not applied -- never a fault back to the ACS */
+			if (ctx.mode == 'voice-only' &&
+			    !cwmp.voice_write_allowed(cmd.parameter, ctx.datamodel, ctx.voice_only_mgmt)) {
+				push(set_ignored, cmd.parameter);
+				return;
+			}
+
 			let f = cwmp.set_value(m, cmd.parameter, cmd.argument ?? '', sys);
 
 			push(set_names, cmd.parameter);
@@ -1161,11 +1172,14 @@ function handle(cmd) {
 					record_provisioning('SetParameterValues', set_names);
 					logmsg(`provisioned ${length(set_names)} parameter(s) from the ACS: ${join(' ', slice(set_names, 0, 5))}${length(set_names) > 5 ? ' ...' : ''}`);
 				}
+				if (length(set_ignored))
+					logmsg(`SetParameterValues from the ACS: ${length(set_ignored)} parameter(s) accepted but not applied (outside the voice service)`);
 				out(reload ? { status: '1', config_load: '1' } : { status: '1' });
 				launch_diags();
 			}
 			set_names = [];
 			set_faults = [];
+			set_ignored = [];
 		}
 		else if (cls == 'notification') {
 			if (length(set_faults)) {

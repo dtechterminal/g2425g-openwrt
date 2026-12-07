@@ -98,6 +98,26 @@ fw_remove() {
 # No answer from those servers: the last answer stays (an ISP DNS hiccup
 # must not cut the ACS off); without one the router's resolver is used.
 # $1 host name ("" removes the entry)
+# dnsmasq's hostsdir (above) is only consulted by dnsmasq itself (e.g.
+# nslookup). easycwmpd resolves through libcurl -> the C library's
+# getaddrinfo, which on musl reads /etc/hosts and not the hostsdir. So the
+# ACS mapping must also go into /etc/hosts, or the client cannot resolve an
+# ISP-internal ACS name (e.g. Tata Play's, which only the
+# ISP DNS knows, while this router resolves through DoH). Our lines carry a
+# marker comment so we can add and remove just them.
+ACS_ETC_HOSTS=/etc/hosts
+ACS_ETC_HOSTS_TAG='# g2425g-cwmp-acs'
+acs_etc_hosts() {
+	local lines="$1" work
+
+	[ -f "$ACS_ETC_HOSTS" ] || return 0
+	work="$(grep -v " ${ACS_ETC_HOSTS_TAG}\$" "$ACS_ETC_HOSTS" 2>/dev/null)"
+	[ -n "$lines" ] && work="$work
+$(printf '%s\n' "$lines" | sed -n "s/..*/& ${ACS_ETC_HOSTS_TAG}/p")"
+	[ "$work" = "$(cat "$ACS_ETC_HOSTS" 2>/dev/null)" ] && return 0
+	printf '%s\n' "$work" > "$ACS_ETC_HOSTS.g2425g.$$" && mv "$ACS_ETC_HOSTS.g2425g.$$" "$ACS_ETC_HOSTS"
+}
+
 acs_dns() {
 	local host="$1" iface="$2" d a addrs="" new
 
@@ -111,17 +131,21 @@ acs_dns() {
 
 	if [ -z "$host" ]; then
 		rm -f "$ACS_HOSTS"
+		acs_etc_hosts ""
 	elif [ -z "$addrs" ]; then
 		# keep an entry for this host; drop one for another host
 		grep -q " $host\$" "$ACS_HOSTS" 2>/dev/null && return 0
 		rm -f "$ACS_HOSTS"
+		acs_etc_hosts ""
 		log "ACS host name not resolved by the $iface DNS servers: using the router's resolver"
 	else
 		new="$(for a in $addrs; do printf '%s %s\n' "$a" "$host"; done)"
-		[ -f "$ACS_HOSTS" ] && [ "$(cat "$ACS_HOSTS")" = "$new" ] && return 0
 		mkdir -p "${ACS_HOSTS%/*}"
-		printf '%s\n' "$new" > "$ACS_HOSTS.tmp" && mv "$ACS_HOSTS.tmp" "$ACS_HOSTS"
-		log "ACS host name resolved through the $iface DNS servers"
+		[ -f "$ACS_HOSTS" ] && [ "$(cat "$ACS_HOSTS")" = "$new" ] || {
+			printf '%s\n' "$new" > "$ACS_HOSTS.tmp" && mv "$ACS_HOSTS.tmp" "$ACS_HOSTS"
+			log "ACS host name resolved through the $iface DNS servers"
+		}
+		acs_etc_hosts "$new"
 	fi
 	return 0
 }

@@ -148,8 +148,9 @@ ok(length(filter(r, (x) => x.fault_code)) == 0, 'SPV: no fault');
 ok(u['g2425g-voice'].sip0.registrar == 'sip.isp.example.invalid', 'voice: registrar applied');
 ok(u['g2425g-cwmp'].igd_1_1_ppp_1?.username == 'user@isp.example.invalid' && u['g2425g-cwmp'].igd_1_1_ppp_1?.vlan == '100', 'wan: PPPoE connection stored');
 ok(u.wireless.default_radio0.ssid == 'OldNet' && u.wireless.default_radio0.key == 'old-wifi-fake', 'wifi: not applied with apply_all off');
-ok(u['g2425g-cwmp'].acs.periodic_interval == '600', 'mgmt: PeriodicInformInterval honoured (the ACS keeps its access)');
-ok(r[0]?.config_load == '1', 'mgmt changed: the client reloads its config');
+ok(u['g2425g-cwmp'].acs.periodic_interval != '600', 'mgmt: PeriodicInformInterval accepted but not applied (the ACS cannot re-credential/redirect the router)');
+ok(entry(`${IGD}ManagementServer.PeriodicInformInterval`)?.action == 'recorded' && entry(`${IGD}ManagementServer.PeriodicInformInterval`)?.cat == 'mgmt', 'log: ManagementServer param recorded, not applied');
+ok(r[0]?.config_load != '1', 'mgmt not applied: no client config reload');
 ok(u.system.ntp.server?.[0] == '0.openwrt.pool.ntp.org' && length(u.system.ntp.server) == 1, 'ntp: not applied');
 ok(u['g2425g-cwmp'].acs.parameter_key == 'key-1', 'ParameterKey stored');
 ok(u.network.wan.proto == 'dhcp', 'network untouched until the end of the session');
@@ -291,6 +292,30 @@ ok(entry(`${C1}PortMapping.1.ExternalPort`)?.action == 'ignored', 'apply_all: po
 r = dm([ FW ]);
 ok(length(r) == 1 && (r[0].status == '1' || r[0].fault_code == '9001') && !fs.access(`${ROOT}/tmp/g2425g-cwmp-dl`), 'apply_all: firmware Download still never fetched');
 ok(index(text(`${ROOT}/commands.log`), 'wifi reload') >= 0, 'apply_all: wifi reload');
+
+/* ----------------------------------- voice-only: accept, apply only voice */
+/* The ACS's SetParameterValues is never faulted (no 9001): the voice service
+ * is applied, everything else is accepted but not applied -- the ISP cannot
+ * reconfigure Wi-Fi or re-credential/redirect the management channel. */
+reset(false);
+{
+	let fx = uci();
+	fx['g2425g-cwmp'].main.mode = 'voice-only';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+}
+r = dm([
+	set(`${VP}SIP.RegistrarServer`, 'sip.vo.example.invalid'),
+	set(SSID, 'ACS-WiFi'),
+	set(`${IGD}ManagementServer.URL`, 'http://attacker.example.invalid/acs'),
+	set(`${IGD}ManagementServer.ConnectionRequestPassword`, 'acs-set-fake'),
+	{ command: 'apply', class: 'value', argument: 'vo-key' }
+]);
+u = uci();
+ok(length(r) == 1 && r[0].status == '1' && !r[0].fault_code, `voice-only SPV accepted with status 1, no fault (${sprintf('%J', r)})`);
+ok(u['g2425g-voice'].sip0.registrar == 'sip.vo.example.invalid', 'voice-only: voice param applied');
+ok(u.wireless.default_radio0.ssid == 'OldNet', 'voice-only: out-of-scope Wi-Fi accepted but not applied');
+ok(u['g2425g-cwmp'].acs.url == 'http://192.0.2.1:7547/acs', 'voice-only: ACS URL not applied (no redirect)');
+ok(u['g2425g-cwmp'].connreq.password == 'cr-fake', 'voice-only: connection-request password not applied (no re-credential)');
 
 system(`rm -rf '${ROOT}'`);
 print(`g2425g-cwmp data model: ${passed} passed, ${failed} failed\n`);

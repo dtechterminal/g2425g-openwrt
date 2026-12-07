@@ -78,6 +78,14 @@ function soft_mgmt(name, dm) {
 	return false;
 }
 
+/* voice-only mode: a SetParameterValues parameter the router honours (the
+ * voice service, or the soft ManagementServer params when the owner opts in
+ * with voice_only_mgmt=1). Everything else the ACS writes is accepted but
+ * not applied -- see the data model (never a 9001/9008 fault to the ACS). */
+export function voice_write_allowed(name, dm, voice_only_mgmt) {
+	return in_voice(name, dm) || (voice_only_mgmt && soft_mgmt(name, dm));
+}
+
 /*
  * guard(req, ctx) -> { allow: bool, fault: '9001'|..., faults: [[name, code]], reason }
  *   req: { method, parameters: [names], file_type, delay }
@@ -107,17 +115,13 @@ export function guard(req, ctx) {
 		 * server and voice; passwords read back empty */
 		return allow;
 
-	case 'SetParameterValues': {
-		if (mode == 'full' || prov) return allow;
-
-		let bad = [];
-
-		for (let n in names)
-			if (!in_voice(n, dm) && !(ctx?.voice_only_mgmt && soft_mgmt(n, dm)))
-				push(bad, [ n, '9008' ]);
-
-		return length(bad) ? deny('9001', 'SetParameterValues outside the voice service', bad) : allow;
-	}
+	case 'SetParameterValues':
+		/* every running mode accepts the write; the data model decides what
+		 * is honoured and what is accepted-but-not-applied. voice-only
+		 * applies only the voice service (and the soft ManagementServer
+		 * params with voice_only_mgmt), provision what the router needs; the
+		 * rest is recorded/ignored, never faulted back to the ACS. */
+		return allow;
 
 	case 'SetParameterAttributes':
 	case 'AddObject':
@@ -1311,16 +1315,20 @@ export function accounts_touched(m, names, sys) {
  *          VLAN ID and 802.1p priority (WANDevice. on IGD; PPP.Interface,
  *          Ethernet.VLANTermination, IP.Interface.IPv4Address on Device)
  *   iptv   the IPTV/multicast VLAN, IGMP proxy and snooping
- *   mgmt   ManagementServer.* (ACS URL and login, periodic inform,
- *          connection request login): the ISP keeps reaching the router
  *   diagnostics  IPPing / TraceRoute: run for real, results reported
- * Every other parameter (Wi-Fi, the web UI and user passwords, firewall,
- * LAN...) is recorded (cwmp-dm.uc keeps a log and a summary) and answered
- * as accepted. main.apply_all=1 also applies the other parameters that
- * map onto OpenWrt (ProvisioningCode, Wi-Fi, NTP); the rest stays
- * recorded even then.
+ * Every other parameter is recorded (cwmp-dm.uc keeps a log and a summary)
+ * and answered as accepted, but not applied. This includes
+ *   mgmt   ManagementServer.* (ACS URL and login, periodic inform,
+ *          connection request login): the ACS is told the write succeeded,
+ *          but the router keeps its own ACS URL, inform schedule and
+ *          connection-request credentials -- the ISP cannot re-credential
+ *          or redirect it (accept but don't apply).
+ * and Wi-Fi, the web UI and user passwords, firewall, LAN...
+ * main.apply_all=1 also applies the other parameters that map onto OpenWrt
+ * (ManagementServer, ProvisioningCode, Wi-Fi, NTP); the rest stays recorded
+ * even then.
  */
-export const WANTED = [ 'voice', 'wan', 'iptv', 'mgmt', 'diagnostics' ];
+export const WANTED = [ 'voice', 'wan', 'iptv', 'diagnostics' ];
 
 /* [ category, pattern ], first match wins. Wi-Fi comes before IPTV
  * (WLAN multicast rates are no IPTV setting), firewall and remote access
