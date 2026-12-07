@@ -326,9 +326,21 @@ uci set g2425g-voice.main.enabled=1; uci commit g2425g-voice
 /etc/init.d/g2425g-fxs info           # stage result, firmware, loaded drivers
 ```
 
-Asterisk itself is not in the image (flash space), so install it with `apk` from a build of
-this repository (`configs/g2425g-test.diffconfig` builds it as packages). The SIP account
-is set up as described in the next section. The handset test (dial tone, echo, ringing)
+Asterisk itself is not in the image (flash space). Each release publishes it as
+`voice-addon.tar`: Settings → Phone → Phone Service shows **Install voice add-on (about
+7 MB)** while Asterisk is missing. The router downloads this release's add-on from GitHub
+over HTTPS, checks it against the release's `SHA256SUMS`, and installs it with `apk` from
+the add-on's own package index, which is signed with the same build key as the image
+(`/etc/apk/keys`). It needs about 8 MB free in the overlay and takes about 7 MB. A
+sysupgrade removes it; install it again afterwards (the button comes back). Without
+internet on the box, copy `voice-addon.tar` and `SHA256SUMS` of your release to `/tmp` and
+run:
+
+```
+/usr/libexec/g2425g-voice/addon install-file /tmp/voice-addon.tar /tmp/SHA256SUMS
+```
+
+The SIP account is set up as described in the next section. The handset test (dial tone, echo, ringing)
 and the bring-up log are in
 [notes/research/fxs.md §9.7](research/fxs.md#97-how-to-test-and-the-owners-handset-test).
 For debugging only, `/etc/init.d/g2425g-fxs load MODE` / `unload` runs single bring-up
@@ -364,6 +376,17 @@ confirms that nothing listens on 7547. For a SIP account you enter yourself, lea
 TR-069 off. The parameter mapping (InternetGatewayDevice and Device roots), the policy
 table, the web UI API and the test procedure are in
 [notes/research/voice-tr069.md](research/voice-tr069.md).
+
+**A SIP account you enter yourself:** Settings → Phone → SIP Accounts → Add Account, with
+the registrar, user, auth user and password from your provider, then Save & Apply.
+
+**IPv6 SIP.** Some providers (Airtel, for one) reach their registrar over IPv6 only. Each
+account has Advanced → **IP Version**: Automatic (the default) registers over IPv6 when the
+registrar, or the outbound proxy if set, is an IPv6 address or a name with only IPv6
+addresses; IPv4 and IPv6 force one. IPv6 accounts bind to the WAN's global IPv6 address
+(the WAN interface, or its DHCPv6 part such as `wan_6` on PPPoE), or to all addresses
+when it has none, and carry the call audio (RTP) over IPv6 too. The WAN needs working
+IPv6 (Settings → Internet).
 
 ## Recovery
 
