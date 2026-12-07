@@ -168,6 +168,21 @@ function account_out(name, a, reg) {
 	return o;
 }
 
+/* provision mode's record of what the ISP pushed (g2425g-cwmp writes
+ * it): the persistent summary (counts and names, no values) and the
+ * newest 100 entries of the tmpfs log (values of non-secret parameters
+ * only) */
+function pushed_record() {
+	let log = [];
+
+	for (let l in split(trim(readfile(`${STATE}/pushed.log`) ?? ''), '\n')) {
+		if (l == '') continue;
+		try { push(log, json(l)); } catch (e) {}
+	}
+
+	return { summary: read_json('/etc/g2425g-cwmp/pushed-summary.json'), log: slice(log, -100) };
+}
+
 function status() {
 	let c = cursor();
 	let out = { voice: {}, cwmp: {}, accounts: [], lines: [] };
@@ -325,21 +340,6 @@ function status() {
 	out.cwmp.pushed = pushed_record();
 
 	return out;
-}
-
-/* provision mode's record of what the ISP pushed (g2425g-cwmp writes
- * it): the persistent summary (counts and names, no values) and the
- * newest 100 entries of the tmpfs log (values of non-secret parameters
- * only) */
-function pushed_record() {
-	let log = [];
-
-	for (let l in split(trim(readfile(`${STATE}/pushed.log`) ?? ''), '\n')) {
-		if (l == '') continue;
-		try { push(log, json(l)); } catch (e) {}
-	}
-
-	return { summary: read_json('/etc/g2425g-cwmp/pushed-summary.json'), log: slice(log, -100) };
 }
 
 /* ---------------- writes ---------------- */
