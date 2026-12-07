@@ -227,12 +227,25 @@ prepare_config() {
 			sed -i "/^# $p is not set\$/d" "$c"
 			echo "$p=m" >> "$c"
 		done
+		# and their libraries' options (CONFIG_OPENSSL_WITH_DTLS...): defconfig
+		# forgot them while the libraries were dropped, and an option with no
+		# default does not come back by itself
+		local o
+		for o in $(grep -E '^CONFIG_[A-Z0-9_]+=' "$TOP/configs/g2425g-test.diffconfig" | grep -v '^CONFIG_PACKAGE_' | cut -d= -f1); do
+			grep -q "^$o=" "$c" && continue
+			sed -i "/^# $o is not set\$/d" "$c"
+			grep "^$o=" "$TOP/configs/g2425g-test.diffconfig" >> "$c"
+		done
 		owmake defconfig >/dev/null
 		for p in $v; do grep -qx "$p=m" "$c" || die "voice add-on: $p is not =m after defconfig"; done
 		y1=$(grep '^CONFIG_PACKAGE_.*=y$' "$c" | sort)
 		[ "$y0" = "$y1" ] || { diff <(echo "$y0") <(echo "$y1") || true; die "the voice add-on changed the image package set"; }
 	fi
 	grep -q "^CONFIG_TARGET_econet_en7528_DEVICE_$DEVICE=y" "$c" || die "device not selected after defconfig"
+	# the web phone (WebRTC) needs DTLS-SRTP from the add-on's libopenssl
+	if grep -q '^CONFIG_PACKAGE_libopenssl=[ym]$' "$c"; then
+		grep -qx 'CONFIG_OPENSSL_WITH_DTLS=y' "$c" || die "libopenssl without DTLS: web phone calls would fail"
+	fi
 	# defconfig drops a package it cannot find without a word: the web UI
 	# comes from the cortex feed
 	local p
