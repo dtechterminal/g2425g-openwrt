@@ -393,47 +393,6 @@ function context() {
 	};
 }
 
-/* firmware-capture mode (main.capture_firmware=1): download the image the
- * ACS offers into capture_dir and write a manifest beside it, then leave it
- * there without ever flashing it. This deliberately records the transfer URL
- * and credentials, which are otherwise never logged -- its whole purpose is
- * to recover an ISP's own firmware for a device its owner controls. The image
- * is ~28 MB; capture_dir defaults to /tmp (RAM), so copy it off the box before
- * a reboot. Off by default. */
-function capture_firmware_image(c2, cmd) {
-	let dir = c2.capture_dir;
-
-	system(`mkdir -p ${dir} && chmod 700 ${dir}`);
-
-	let base = `${dir}/fw-${now()}`;
-	let bin = `${base}.bin`;
-	let rc = run([ ...slice(curl_args(cmd.url, cmd.user_name, cmd.password), 0, -1), '-o', bin, cmd.url ]);
-
-	let sha = '';
-	if (rc == 0) {
-		let p = fs.popen(`sha256sum ${bin} 2>/dev/null`);
-		sha = trim(split(p?.read('all') ?? '', ' ')?.[0] ?? '');
-		p?.close();
-	}
-
-	write_json(`${base}.json`, {
-		time: now(),
-		fetched: rc == 0,
-		file: rc == 0 ? bin : null,
-		url: cmd.url,
-		file_type: cmd.file_type,
-		target_file_name: cmd.target_file_name,
-		user_name: cmd.user_name,
-		password: cmd.password,
-		file_size: cmd.file_size,
-		sha256: sha
-	});
-
-	logmsg(rc == 0
-		? `firmware-capture: saved ${bin} (sha256 ${sha}) from ${cmd.url}`
-		: `firmware-capture: download failed from ${cmd.url}`);
-}
-
 /* the guard's Download/Upload policy, checked again at transfer time
  * (the mode may have changed since): anything that is not firmware is
  * restored with sysupgrade -r, so it needs allow_config_transfer */
@@ -707,6 +666,47 @@ function run(argv) {
 }
 
 /* ------------------------------- provision: ISP settings -> OpenWrt */
+
+/* firmware-capture mode (main.capture_firmware=1): download the image the
+ * ACS offers into capture_dir and write a manifest beside it, then leave it
+ * there without ever flashing it. This deliberately records the transfer URL
+ * and credentials, which are otherwise never logged -- its whole purpose is
+ * to recover an ISP's own firmware for a device its owner controls. The image
+ * is ~28 MB; capture_dir defaults to /tmp (RAM), so copy it off the box before
+ * a reboot. Off by default. */
+function capture_firmware_image(c2, cmd) {
+	let dir = c2.capture_dir;
+
+	system(`mkdir -p ${dir} && chmod 700 ${dir}`);
+
+	let base = `${dir}/fw-${now()}`;
+	let bin = `${base}.bin`;
+	let rc = run([ ...slice(curl_args(cmd.url, cmd.user_name, cmd.password), 0, -1), '-o', bin, cmd.url ]);
+
+	let sha = '';
+	if (rc == 0) {
+		let p = fs.popen(`sha256sum ${bin} 2>/dev/null`);
+		sha = trim(split(p?.read('all') ?? '', ' ')?.[0] ?? '');
+		p?.close();
+	}
+
+	write_json(`${base}.json`, {
+		time: now(),
+		fetched: rc == 0,
+		file: rc == 0 ? bin : null,
+		url: cmd.url,
+		file_type: cmd.file_type,
+		target_file_name: cmd.target_file_name,
+		user_name: cmd.user_name,
+		password: cmd.password,
+		file_size: cmd.file_size,
+		sha256: sha
+	});
+
+	logmsg(rc == 0
+		? `firmware-capture: saved ${bin} (sha256 ${sha}) from ${cmd.url}`
+		: `firmware-capture: download failed from ${cmd.url}`);
+}
 
 function same_val(a, b) {
 	return sprintf('%J', a) == sprintf('%J', b);
