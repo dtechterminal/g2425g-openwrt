@@ -69,6 +69,32 @@ internet() {
 	fi
 }
 
+# a SIP account is registered and its server still answers: Asterisk keeps
+# a registration "Registered" until the next refresh (up to an hour) after
+# the link to the server is gone, so an account whose server contact stopped
+# answering OPTIONS (qualify, every 30 s) does not count (the same rule as
+# reachable() in g2425g.voice)
+voip_registered() {
+	{
+		asterisk -rx 'pjsip show contacts' 2>/dev/null
+		echo '--registrations--'
+		asterisk -rx 'pjsip show registrations' 2>/dev/null
+	} | awk '
+		$0 == "--registrations--" { regs = 1; next }
+		!regs && $1 == "Contact:" {
+			split($2, a, "/")
+			if ($4 == "Unavail") { if (!(a[1] in ok)) down[a[1]] = 1 }
+			else { ok[a[1]] = 1; delete down[a[1]] }
+			next
+		}
+		regs && $1 ~ /\/sips?:/ {
+			split($1, a, "/")
+			for (i = 2; i <= NF; i++)
+				if ($i == "Registered" && !(a[1] in down)) found = 1
+		}
+		END { exit !found }'
+}
+
 phone() {
 	local hook state voip=off tel=off
 	if pidof asterisk >/dev/null; then
@@ -83,7 +109,7 @@ phone() {
 				tel=fast
 			fi
 		fi
-		asterisk -rx 'pjsip show registrations' 2>/dev/null | grep -q 'Registered' && voip=on
+		voip_registered && voip=on
 	fi
 	led green:voip $voip
 	led green:tel-1 $tel

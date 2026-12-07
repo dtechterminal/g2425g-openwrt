@@ -98,22 +98,16 @@ function read_json(path) {
 	try { return json(t); } catch (e) { return null; }
 }
 
-/* "pjsip show registrations": "<id>/<server uri>  <auth>  <status>  (exp. Ns)" */
+/* the registrations of the running Asterisk (voice.registrations(): a
+ * registered account whose server stopped answering is "unreachable") */
 function registrations() {
+	let regs = voice.registrations();
+
+	if (regs == null) return null;
+
 	let out = {};
 
-	if (!access('/var/run/asterisk/asterisk.ctl'))
-		return null;
-
-	let p = popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
-
-	if (!p) return null;
-
-	let text = p.read('all');
-
-	p.close();
-
-	for (let id, r in voice.parse_registrations(text))
+	for (let id, r in regs)
 		out[id] = {
 			state: r.state,
 			server: url_host(replace(r.server_uri, /^sips?:/, 'sip://')),

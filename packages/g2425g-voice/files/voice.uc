@@ -11,6 +11,7 @@
 //        -> { value: normalised object, errors: { field: message } }
 //   render(cfg, opts) -> { files: { name: text }, warnings: [ ... ] }
 //   parse_registrations(text) -> { id: { state, server_uri, expires } }
+//   parse_contacts(text) -> { aor: status }; reachable(regs, contacts) -> regs
 //   ims_handoff(mode, sip_env_text, fragment_fn, handoff) -> opts.ims | null
 //
 // cfg is the UCI package as plain objects:
@@ -956,6 +957,50 @@ export function parse_registrations(text) {
 }
 
 /*
+ * "pjsip show contacts" output -> { <aor>: status } with status lower case
+ * (avail, unavail, nonqual, unknown, created, removed). One line per
+ * contact: "Contact:  <aor>/<uri> <hash> <status> <rtt>". An account's AOR
+ * has its id and one contact, the server, which Asterisk asks with OPTIONS
+ * every 30 s (qualify_frequency in render()). An AOR with several contacts
+ * is unavail only when none of them answers.
+ */
+export function parse_contacts(text) {
+	let out = {};
+
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /^ *Contact: +([A-Za-z0-9][A-Za-z0-9_-]*)\/[^ ]+ +[^ ]+ +([A-Za-z]+)/);
+
+		if (!m) continue;
+
+		let st = lc(m[2]);
+
+		if (out[m[1]] == null || out[m[1]] == 'unavail')
+			out[m[1]] = st;
+	}
+
+	return out;
+}
+
+/*
+ * Asterisk keeps a registration "Registered" until its next refresh (up to
+ * the expiry, an hour by default) even when the link to the server is gone.
+ * A registered account whose server stopped answering OPTIONS (its AOR's
+ * contact is unavail) is reported as state "unreachable" instead, so the
+ * VoIP LED and the web page follow the line within about 30 s. regs and
+ * contacts: parse_registrations() and parse_contacts(); returns a copy.
+ */
+export function reachable(regs, contacts) {
+	if (regs == null) return null;
+
+	let out = {};
+
+	for (let id, r in regs)
+		out[id] = (r.state == 'registered' && contacts?.[id] == 'unavail') ? { ...r, state: 'unreachable' } : r;
+
+	return out;
+}
+
+/*
  * The IMS handoff (g2425g-ims writes /var/run/g2425g-ims/sip.env, KEY=VALUE
  * lines, 0600). Pure: the caller reads the file, the g2425g-ims UCI and
  * passes cortex.ims's jio_pjsip_fragment. Returns
@@ -1049,8 +1094,8 @@ export function ims_handoff(mode, env_text, fragment_fn, handoff) {
 
 /* ---- impure boundary ---- */
 
-/* parse_registrations() of the running Asterisk, or null when it is not
- * running (no control socket) or cannot be asked */
+/* parse_registrations() of the running Asterisk, with reachable() applied,
+ * or null when it is not running (no control socket) or cannot be asked */
 export function registrations() {
 	let fs = require('fs');
 
@@ -1065,5 +1110,11 @@ export function registrations() {
 
 	p.close();
 
-	return parse_registrations(t);
+	p = fs.popen('/usr/sbin/asterisk -rx "pjsip show contacts" 2>/dev/null');
+
+	let c = p ? p.read('all') : null;
+
+	p?.close();
+
+	return reachable(parse_registrations(t), parse_contacts(c));
 }

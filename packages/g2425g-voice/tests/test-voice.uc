@@ -200,6 +200,25 @@ ok(regs['ims-jio']?.state == 'rejected' && regs['ims-jio']?.expires == null && r
 ok(regs.Sip_2?.state == 'unregistered', 'parse_registrations: IPv6 server');
 ok(length(voice.parse_registrations('No objects found.\n')) == 0 && length(voice.parse_registrations(null)) == 0, 'parse_registrations: empty');
 
+/* contacts (qualify) and reachable(): a registered account whose server
+ * stopped answering OPTIONS is reported unreachable */
+const CONTACTS = '\n' +
+	'  Contact:  <Aor/ContactUri..............................> <Hash....> <Status> <RTT(ms)..>\n' +
+	'==========================================================================================\n\n' +
+	'  Contact:  sip0/sip:sip.example.invalid:5060                  8f1e2c3d4a Unavail          nan\n' +
+	'  Contact:  Sip_2/sip:[2001:db8::1]:5060                       0a1b2c3d4e Avail         12.345\n' +
+	'  Contact:  multi/sip:a.example.invalid:5060                   1111111111 Unavail          nan\n' +
+	'  Contact:  multi/sip:b.example.invalid:5060                   2222222222 Avail          9.000\n' +
+	'\nObjects found: 4\n';
+let cts = voice.parse_contacts(CONTACTS);
+ok(cts.sip0 == 'unavail' && cts.Sip_2 == 'avail' && cts.multi == 'avail' && length(cts) == 3, `parse_contacts: ${cts}`);
+ok(length(voice.parse_contacts(null)) == 0 && length(voice.parse_contacts('No objects found.\n')) == 0, 'parse_contacts: empty');
+let rr = voice.reachable(regs, cts);
+ok(rr.sip0.state == 'unreachable' && rr.sip0.expires == 3540 && regs.sip0.state == 'registered', 'reachable: registered + unavail -> unreachable (input untouched)');
+ok(rr['ims-jio'].state == 'rejected' && rr.Sip_2.state == 'unregistered', 'reachable: other states unchanged');
+ok(voice.reachable(regs, {}).sip0.state == 'registered' && voice.reachable(regs, null).sip0.state == 'registered', 'reachable: no qualify data keeps registered');
+ok(voice.reachable(null, cts) == null, 'reachable: Asterisk not running');
+
 /* IMS handoff (g2425g-ims sip.env -> cortex.ims fragment); fake data only */
 const ENV = 'SIP_AUTH_USER=fakeuser\nSIP_PASSWORD=fake-ims-pw\nSIP_REALM=ims.example.invalid\n' +
 	'PUBLIC_ID=fakeuser@ims.example.invalid\nREGISTRAR_HOST=ims.example.invalid\n' +
