@@ -145,16 +145,30 @@ static void write_status(struct omci_ctx *ctx)
 
 static void apply_datapath(struct omci_ctx *ctx)
 {
-	struct dp *dp = dp_build(ctx);
+	struct dp *dp;
 
-	if (!dp)
+	/* only a configuration image arrived: the apply script, the
+	 * datapath is not pushed again */
+	if (!ctx->dp_dirty) {
+		dp_run_apply(ctx);
+		ctx->cfgimg_new = false;
 		return;
+	}
+	dp = dp_build(ctx);
+	if (!dp) {
+		/* a configuration image may come before the service */
+		if (ctx->cfgimg_new)
+			dp_run_apply(ctx);
+		ctx->cfgimg_new = false;
+		return;
+	}
 	dp_write(ctx, dp);
 	if (devfd >= 0 && dp_push(dp, devfd) < 0)
 		logmsg(4, "datapath not accepted by the kernel: %s", strerror(errno));
 	dp_free(dp);
 	dp_run_apply(ctx);
 	ctx->dp_dirty = false;
+	ctx->cfgimg_new = false;
 }
 
 static void usage(void)
@@ -239,7 +253,7 @@ int main(int argc, char **argv)
 				logmsg(5, "PON restart not available: %s", strerror(errno));
 		}
 		/* provisioning comes in bursts: apply 2 s after the last change */
-		if (ctx.dp_dirty && now - last_frame >= 2)
+		if ((ctx.dp_dirty || ctx.cfgimg_new) && now - last_frame >= 2)
 			apply_datapath(&ctx);
 		if (now != last_tick) {
 			last_tick = now;

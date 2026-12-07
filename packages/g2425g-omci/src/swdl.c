@@ -22,6 +22,19 @@
  * copied to a file in capture_dir, which must be on tmpfs/ramfs; RAM
  * only, size-capped, for looking at what the ISP pushes.
  *
+ * Configuration images (main.config_images, default on): an image pushed
+ * to instance 2..5 (the ISP's configuration files, e.g. a Nokia OLT's
+ * pre-configuration) of at most SWDL_CFG_MAX bytes is kept in RAM and,
+ * when its CRC is right, stored as <state_dir>/config-images/image<n>
+ * (tmpfs) for the apply script, which hands it to the TR-069 client
+ * (g2425g-cwmp reads the WAN and ACS settings from it). Its version is
+ * the name of the tar member the OLT wraps it in. Nothing is run from it.
+ *
+ * Section size: 31 data bytes in a baseline message. Some OLTs (Nokia)
+ * send longer sections with the baseline device id; the length comes
+ * from the frame (swdl_content_len) and every section of a download
+ * must be that long (the last may be shorter).
+ *
  * Every file this daemon writes is opened by ram_open_write() below. It
  * refuses /dev, /sys and /proc paths, symlinks, non-regular files and
  * anything whose filesystem is not tmpfs or ramfs, so there is no code
@@ -126,8 +139,73 @@ void swdl_reset(struct omci_ctx *ctx)
 
 	if (s->cap_fd >= 0)
 		close(s->cap_fd);
+	free(s->win);
+	free(s->img);
 	memset(s, 0, sizeof(*s));
 	s->cap_fd = -1;
+}
+
+/* the content length (section number + data) of a Download section
+ * frame of len bytes: 32 for a baseline-sized frame; a longer one is
+ * taken from its trailer when the trailer's length field (CPCS-UU, CPI,
+ * length, CRC-32) matches the frame, else the frame minus the 8-byte
+ * header and an 8-byte trailer */
+size_t swdl_content_len(const uint8_t *f, size_t len)
+{
+	size_t l;
+
+	if (len <= OMCI_FRAME_LEN)
+		return OMCI_CONTENT;
+	l = be16(f + len - 6);
+	if (l > 8 && l + 8 == len)
+		return l - 8;
+	return len - 16;
+}
+
+/* the name of the tar member an OLT wraps a configuration file in (at
+ * most 14 printable characters, "ustar" at 257) */
+static bool tar_member_name(const uint8_t *head, size_t len, char out[15])
+{
+	size_t n = 0;
+
+	out[0] = 0;
+	if (len < 262 || memcmp(head + 257, "ustar", 5))
+		return false;
+	while (n < 14 && head[n] >= 0x21 && head[n] < 0x7f && head[n] != '/') {
+		out[n] = (char)head[n];
+		n++;
+	}
+	out[n] = 0;
+	return n > 0 && (n == 14 || head[n] == 0);
+}
+
+/* <state_dir>/config-images/image<inst>, written as .new then renamed
+ * (a reader never sees half a file) */
+static bool cfgimg_store(struct omci_ctx *ctx, uint16_t inst, const uint8_t *d, uint32_t n)
+{
+	char dir[200], tmp[230], path[230];
+	ssize_t w = 0;
+	int fd;
+
+	if (!ctx->cfg.state_dir[0])
+		return false;
+	snprintf(dir, sizeof(dir), "%s/config-images", ctx->cfg.state_dir);
+	mkdir(dir, 0700);
+	snprintf(tmp, sizeof(tmp), "%s/image%u.new", dir, inst);
+	snprintf(path, sizeof(path), "%s/image%u", dir, inst);
+	fd = ram_open_write(tmp);
+	if (fd < 0)
+		return false;
+	for (uint32_t off = 0; off < n; off += (uint32_t)w) {
+		w = write(fd, d + off, n - off);
+		if (w <= 0)
+			break;
+	}
+	if (close(fd) || w <= 0 || rename(tmp, path)) {
+		unlink(tmp);
+		return false;
+	}
+	return true;
 }
 
 /* the version string of a Nokia HDR2 image (the format of tools/hdr2.py:
@@ -169,6 +247,8 @@ void swdl_start(struct omci_ctx *ctx, uint16_t inst, const uint8_t *c, uint8_t *
 		return;
 	}
 	swdl_reset(ctx);
+	if (inst >= 2 && ctx->cfg.config_images && size <= SWDL_CFG_MAX)
+		s->img = malloc(size);
 	s->active = true;
 	s->inst = inst;
 	s->size = size;
@@ -191,15 +271,29 @@ void swdl_start(struct omci_ctx *ctx, uint16_t inst, const uint8_t *c, uint8_t *
 	sw_state_save(ctx);
 }
 
-int swdl_section(struct omci_ctx *ctx, const uint8_t *c, bool last)
+int swdl_section(struct omci_ctx *ctx, const uint8_t *c, size_t clen, bool last)
 {
 	struct swdl *s = &ctx->sw;
 	unsigned sec = c[0];
+	size_t dl = clen - 1;
 
 	if (!s->active)
 		return RC_PARAM_ERR;
+	if (clen < 2 || dl > SWDL_SEC_MAX)
+		return RC_PARAM_ERR;
+	if (!s->sec_len) {
+		s->win = calloc(s->window, dl);
+		if (!s->win)
+			return RC_PROC_ERR;
+		s->sec_len = (unsigned)dl;
+		if (dl != 31)
+			logmsg(5, "software download to image %u: %u data bytes per section", s->inst, s->sec_len);
+	} else if (dl > s->sec_len) {
+		return RC_PARAM_ERR;
+	}
 	if (sec < s->window) {
-		memcpy(s->win[sec], c + 1, 31);
+		memset(s->win + (size_t)sec * s->sec_len, 0, s->sec_len);
+		memcpy(s->win + (size_t)sec * s->sec_len, c + 1, dl);
 		s->have[sec] = 1;
 	}
 	if (!last)
@@ -218,25 +312,27 @@ int swdl_section(struct omci_ctx *ctx, const uint8_t *c, bool last)
 	}
 	for (unsigned i = 0; i <= sec; i++) {
 		uint32_t left = s->size - s->received;
-		unsigned n = left < 31 ? left : 31;
+		unsigned n = left < s->sec_len ? left : s->sec_len;
+		const uint8_t *d = s->win + (size_t)i * s->sec_len;
 
 		if (!n)
 			break;
-		s->crc_be = crc32_be(s->crc_be, s->win[i], n);
-		s->crc_le = crc32_le(s->crc_le, s->win[i], n);
+		s->crc_be = crc32_be(s->crc_be, d, n);
+		s->crc_le = crc32_le(s->crc_le, d, n);
 		if (s->received < SWDL_HEAD) {
 			unsigned k = SWDL_HEAD - s->received < n ? SWDL_HEAD - s->received : n;
 
-			memcpy(s->head + s->received, s->win[i], k);
+			memcpy(s->head + s->received, d, k);
 		}
-		if (s->cap_fd >= 0 && write(s->cap_fd, s->win[i], n) != (ssize_t)n) {
+		if (s->img)
+			memcpy(s->img + s->received, d, n);
+		if (s->cap_fd >= 0 && write(s->cap_fd, d, n) != (ssize_t)n) {
 			close(s->cap_fd);
 			s->cap_fd = -1;
 		}
 		s->received += n;
 	}
 	memset(s->have, 0, sizeof(s->have));
-	memset(s->win, 0, sizeof(s->win));
 	s->windows_ok++;
 	return RC_OK;
 }
@@ -257,15 +353,24 @@ void swdl_end(struct omci_ctx *ctx, uint16_t inst, const uint8_t *c, uint8_t *r)
 	if (rc == RC_OK) {
 		struct sw_image *im = &ctx->img[inst];
 
-		if (!swdl_header_version(s->head, s->received, s->version))
+		bool kept = false;
+
+		if (!swdl_header_version(s->head, s->received, s->version) &&
+		    !(inst >= 2 && tar_member_name(s->head, s->received, s->version)))
 			logmsg(5, "image %u: no HDR2 header, version unknown", inst);
 		memset(im, 0, sizeof(*im));
 		memcpy(im->version, s->version, sizeof(im->version));
 		im->version[sizeof(im->version) - 1] = 0;
 		im->valid = 1;
 		sw_images_apply(ctx);
-		logmsg(5, "software download to image %u complete (%u bytes, CRC ok, version \"%s\"); "
-		       "discarded, nothing written", inst, s->received, im->version);
+		if (s->img) {
+			kept = cfgimg_store(ctx, inst, s->img, s->received);
+			if (kept)
+				ctx->cfgimg_new = true;
+		}
+		logmsg(5, "software download to image %u complete (%u bytes, CRC ok, version \"%s\"); %s",
+		       inst, s->received, im->version,
+		       kept ? "configuration image kept in RAM for the apply script" : "discarded, nothing written");
 	} else if (s->active) {
 		logmsg(4, "software download to image %u failed the size/CRC check", inst);
 	}

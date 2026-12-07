@@ -129,6 +129,7 @@ void config_defaults(struct config *cfg)
 	cfg->omci_me_quirk = 1;
 	cfg->unknown_accept = 1;
 	cfg->download_policy = 1;
+	cfg->config_images = 1;
 	snprintf(cfg->capture_dir, sizeof(cfg->capture_dir), "/tmp/g2425g-omci-captured");
 	cfg->capture_max = 64u << 20;
 	cfg->alarm_wan_down_bit = 0;
@@ -200,6 +201,8 @@ static void cfg_cb(void *arg, const char *stype, const char *sname, const char *
 			c->download_policy = strcmp(v, "refuse") != 0;
 		else if (!strcmp(opt, "capture"))
 			c->capture = truthy(v);
+		else if (!strcmp(opt, "config_images"))
+			c->config_images = truthy(v);
 		else if (!strcmp(opt, "capture_dir"))
 			str(c->capture_dir, sizeof(c->capture_dir), v);
 		else if (!strcmp(opt, "capture_max"))

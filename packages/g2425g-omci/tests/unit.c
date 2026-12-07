@@ -286,6 +286,152 @@ static void test_swdl(struct omci_ctx *ctx)
 	OK(nwrites == w0 && nexec == e0, "refuse policy: nothing written or started");
 }
 
+/* a Nokia-style push: dl data bytes per section in a baseline-id frame
+ * with an 8-byte trailer whose length field is right (len_field) or 0 */
+static int download_long(struct omci_ctx *ctx, uint16_t inst, const uint8_t *img, uint32_t n, unsigned window,
+			 unsigned dl, bool len_field, bool bad_crc, uint8_t *end_rc)
+{
+	uint8_t c[32] = { 0 }, *r = NULL;
+	unsigned sections = (n + dl - 1) / dl, sec = 0;
+
+	c[0] = (uint8_t)(window - 1);
+	put32(c + 1, n);
+	c[5] = 1;
+	put16(c + 6, inst);
+	r = req(ctx, MT_START_SWDL, true, 7, inst, c, 8);
+	if (!r || r[8] != RC_OK)
+		return r ? r[8] : -1;
+	while (sec < sections) {
+		unsigned w = sections - sec < window ? sections - sec : window;
+
+		for (unsigned k = 0; k < w; k++) {
+			static uint8_t f[8 + 1 + SWDL_SEC_MAX + 8];
+			size_t off = (size_t)(sec + k) * dl, len = 8 + 1 + dl + 8;
+			unsigned before = nout;
+			uint16_t t = tci++;
+
+			memset(f, 0, sizeof(f));
+			put16(f, t);
+			f[2] = (uint8_t)(MT_DOWNLOAD_SECTION | (k == w - 1 ? MT_AR : 0));
+			f[3] = OMCI_DEVID_BASELINE;
+			put16(f + 4, 7);
+			put16(f + 6, inst);
+			f[8] = (uint8_t)k;
+			memcpy(f + 9, img + off, n - off < dl ? n - off : dl);
+			if (len_field)
+				put16(f + len - 6, (uint16_t)(8 + 1 + dl));
+			omci_handle(ctx, f, len);
+			r = NULL;
+			for (unsigned i = before; i < nout; i++)
+				if (be16(outq[i]) == t && (outq[i][2] & MT_AK))
+					r = outq[i];
+		}
+		if (!r || r[8] != RC_OK)
+			return -2;
+		sec += w;
+	}
+	memset(c, 0, sizeof(c));
+	put32(c, bad_crc ? 0xdeadbeef : ~crc32_be(0xffffffffu, img, n));
+	put32(c + 4, n);
+	c[8] = 1;
+	put16(c + 9, inst);
+	r = req(ctx, MT_END_SWDL, true, 7, inst, c, 11);
+	*end_rc = r ? r[8] : 0xff;
+	return 0;
+}
+
+static bool file_is(const char *path, const uint8_t *d, size_t n)
+{
+	static uint8_t b[8192];
+	FILE *f = fopen(path, "rb");
+	size_t got;
+
+	if (!f)
+		return false;
+	got = fread(b, 1, sizeof(b), f);
+	fclose(f);
+	return got == n && !memcmp(b, d, n);
+}
+
+static void test_cfgimg(struct omci_ctx *ctx, const char *tmp)
+{
+	static uint8_t img[3512], fw[2000];
+	char path[300], st[100];
+	uint8_t end_rc;
+	struct me *im;
+
+	/* a configuration file as an OLT sends it: one ustar member */
+	for (size_t i = 0; i < sizeof(img); i++)
+		img[i] = (uint8_t)("<x>config</x>\n"[i % 14]);
+	memset(img, 0, 512);
+	memcpy(img, "PRETEST001", 10);
+	memcpy(img + 257, "ustar", 5);
+	snprintf(st, sizeof(st), "%s/omci-cfgimg", tmp);
+	mkdir(st, 0700);
+	snprintf(path, sizeof(path), "%s/config-images/image4", st);
+
+	setup(ctx, 1);
+	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
+	unlink(path);
+	OK(download_long(ctx, 4, img, sizeof(img), 8, 256, true, false, &end_rc) == 0 && end_rc == RC_OK,
+	   "256-byte sections (trailer length field): download ok (%u)", end_rc);
+	OK(ctx->sw.windows_bad == 0, "256-byte sections: no window refused");
+	im = me_find(ctx, 7, 4);
+	OK(im && !memcmp(me_attr(im, 0), "PRETEST001\0\0\0\0", 14) && me_uint(im, 3) == 1,
+	   "configuration image: version = the tar member name, valid");
+	OK(file_is(path, img, sizeof(img)), "configuration image stored whole in the state dir");
+	OK(ctx->cfgimg_new, "configuration image: apply run requested");
+
+	setup(ctx, 1);
+	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
+	unlink(path);
+	OK(download_long(ctx, 4, img, sizeof(img), 4, 256, false, false, &end_rc) == 0 && end_rc == RC_OK &&
+	   file_is(path, img, sizeof(img)), "256-byte sections (8-byte trailer, no length): stored (%u)", end_rc);
+
+	setup(ctx, 1);
+	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
+	unlink(path);
+	download_long(ctx, 4, img, sizeof(img), 8, 256, true, true, &end_rc);
+	OK(end_rc == RC_PROC_ERR && access(path, F_OK) && !ctx->cfgimg_new, "bad CRC: nothing stored, no apply run");
+
+	setup(ctx, 1);
+	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
+	ctx->cfg.config_images = 0;
+	download_long(ctx, 4, img, sizeof(img), 8, 256, true, false, &end_rc);
+	OK(end_rc == RC_OK && access(path, F_OK) && !ctx->cfgimg_new, "config_images 0: answered, not kept");
+
+	/* firmware banks are never kept, whatever the section size */
+	make_image(fw, sizeof(fw), "TESTIMAGE00002");
+	setup(ctx, 1);
+	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
+	download_long(ctx, 1, fw, sizeof(fw), 8, 256, true, false, &end_rc);
+	snprintf(path, sizeof(path), "%s/config-images/image1", st);
+	im = me_find(ctx, 7, 1);
+	OK(end_rc == RC_OK && access(path, F_OK) && !ctx->cfgimg_new && im && !memcmp(me_attr(im, 0), "TESTIMAGE00002", 14),
+	   "firmware image with 256-byte sections: version from HDR2, not kept");
+
+	/* a section longer than the first one is refused */
+	setup(ctx, 1);
+	{
+		uint8_t c[32] = { 0 }, f[300] = { 0 };
+
+		c[0] = 7;
+		put32(c + 1, 4096);
+		req(ctx, MT_START_SWDL, true, 7, 4, c, 8);
+		put16(f, tci++); f[2] = MT_DOWNLOAD_SECTION; f[3] = OMCI_DEVID_BASELINE; put16(f + 4, 7); put16(f + 6, 4);
+		omci_handle(ctx, f, 8 + 1 + 128 + 8);
+		put16(f, tci++); f[2] = MT_DOWNLOAD_SECTION | MT_AR; f[8] = 1;
+		omci_handle(ctx, f, 8 + 1 + 256 + 8);
+		OK(nout && outq[nout - 1][8] == RC_PARAM_ERR, "a longer section than the first: refused");
+	}
+	snprintf(path, sizeof(path), "%s/config-images/image4", st);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/config-images", st);
+	rmdir(path);
+	rmdir(st);
+	setup(ctx, 1);
+}
+
 static bool tmpfs_dir(const char *d)
 {
 	struct statfs s;
@@ -642,6 +788,10 @@ int main(int argc, char **argv)
 
 	test_ram_open_write(tmp, nontmp);
 	test_swdl(&ctx);
+	if (tmpfs_dir(argc > 3 ? argv[3] : tmp))
+		test_cfgimg(&ctx, argc > 3 ? argv[3] : tmp);
+	else
+		printf("note: no tmpfs directory, configuration-image storage not tested\n");
 	test_protocol(&ctx);
 	test_alarms(&ctx);
 	test_provisioning(&ctx, tmp);

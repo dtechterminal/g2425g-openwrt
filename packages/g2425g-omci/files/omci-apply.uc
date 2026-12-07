@@ -3,7 +3,8 @@
 //
 // /usr/libexec/g2425g-omci/apply: the OLT's service (omcid's
 // /var/run/g2425g-omci/datapath.json) -> /etc/config/network, firewall,
-// igmpproxy. Started by omcid after each provisioning burst.
+// igmpproxy. Started by omcid after each provisioning burst and when it
+// kept a configuration image the OLT pushed (handed to g2425g-cwmp).
 //
 // It uses the TR-069 planner of g2425g-cwmp (g2425g.cwmp plan_isp) and
 // writes the same sections it does (network.wan, network.iptv,
@@ -40,6 +41,31 @@ function finish(changed) {
 	for (let n in notes)
 		warn(`omci-apply: ${n}\n`);
 	exit(0);
+}
+
+/* configuration images omcid kept from the OLT (an ISP's
+ * pre-configuration file): the TR-069 client reads them at its start
+ * (g2425g-cwmp: WAN, ACS); a new or changed one restarts it. Before the
+ * service checks below: an image can come before the service. */
+{
+	let dir = `${STATE}/config-images`, seen = `${STATE}/config-images.seen`;
+	let list = [];
+
+	for (let f in sort(fs.lsdir(dir) ?? [])) {
+		let st = match(f, /^image[0-9]$/) ? fs.lstat(`${dir}/${f}`) : null;
+
+		if (st?.type == 'file')
+			push(list, `${f}:${st.size}:${st.mtime}`);
+	}
+
+	let now = join(' ', list);
+
+	if (now != '' && now != trim(fs.readfile(seen) ?? '')) {
+		fs.writefile(seen, `${now}\n`);
+		note('a configuration image from the OLT: handed to the TR-069 client');
+		if (!TEST && fs.access('/etc/init.d/g2425g-cwmp'))
+			system('/etc/init.d/g2425g-cwmp reload >/dev/null 2>&1 &');
+	}
 }
 
 let dp = json(fs.readfile(`${STATE}/datapath.json`) ?? 'null');

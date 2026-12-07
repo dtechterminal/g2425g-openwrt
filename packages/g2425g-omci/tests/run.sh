@@ -16,7 +16,9 @@ CC=${HOSTCC:-cc}
 TRACE=${OMCI_TRACE_DIR:-/tmp/omci-ref/out}
 U=${UCODE_HOST:-$root/openwrt/staging_dir/hostpkg}
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# a tmpfs scratch dir (omcid writes only to tmpfs/ramfs): the runtime dir
+rt=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" 2>/dev/null || true)
+trap 'rm -rf "$tmp" ${rt:+"$rt"}' EXIT
 
 # ---- 1. source guard ------------------------------------------------
 fail=0
@@ -53,7 +55,7 @@ make -s -C "$pkg/src" CC="$CC" CFLAGS="-O2 -Werror" omcid >/dev/null
 rm -f "$pkg/src"/*.o "$pkg/src/omcid"
 $CC $FLAGS $SAN -U_FORTIFY_SOURCE $WRAP -o "$tmp/unit" "$here/unit.c" $SRCS
 mkdir -p "$tmp/u"
-"$tmp/unit" "$tmp/u" "$here" 2>"$tmp/unit.log" || { cat "$tmp/unit.log"; exit 1; }
+"$tmp/unit" "$tmp/u" "$here" "${rt:-$tmp/u}" 2>"$tmp/unit.log" || { cat "$tmp/unit.log"; exit 1; }
 
 # ---- 3. trace replay -------------------------------------------------
 $CC $FLAGS $SAN -o "$tmp/sim" "$here/omci-sim.c" $SRCS

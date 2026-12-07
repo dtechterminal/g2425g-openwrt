@@ -58,5 +58,18 @@ ok 'd["network"]["wan"]["device"] == "eth1" and "iptv" not in d["network"]' "WAN
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe","username":"u"}},"g2425g-cwmp":{"main":{".type":"cwmp",".index":5,"mode":"provision"},"c1":{".type":"isp_conn",".index":6,"services":"INTERNET"}},'"$FW"'}'
 ok 'd["network"]["wan"]["device"] == "pon0" and any("TR-069" in n for n in a["notes"])' "ACS-provisioned WAN: OMCI defers"
 
+# a configuration image omcid kept: handed over once, again when it changes
+mkdir -p "$tmp/state/config-images"
+echo one > "$tmp/state/config-images/image4"
+echo partial > "$tmp/state/config-images/image4.new"
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
+ok 'any("configuration image" in n for n in a["notes"])' "configuration image handed to the TR-069 client (even before a service)"
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
+ok 'not any("configuration image" in n for n in a["notes"])' "the same image: not handed over again"
+echo second-version > "$tmp/state/config-images/image4"
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
+ok 'any("configuration image" in n for n in a["notes"])' "a changed image: handed over again"
+rm -rf "$tmp/state/config-images" "$tmp/state/config-images.seen"
+
 echo "apply: $passed passed, $failed failed"
 [ "$failed" = 0 ]

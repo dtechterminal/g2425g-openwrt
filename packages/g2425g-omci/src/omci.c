@@ -714,7 +714,7 @@ void omci_handle(struct omci_ctx *ctx, const uint8_t *f, size_t len)
 			r[8] = RC_PARAM_ERR;
 			break;
 		}
-		r[8] = (uint8_t)swdl_section(ctx, f + 8, f[2] & MT_AR);
+		r[8] = (uint8_t)swdl_section(ctx, f + 8, swdl_content_len(f, len), f[2] & MT_AR);
 		r[9] = f[8];
 		break;		/* no response inside a window (AR clear) */
 	case MT_END_SWDL:

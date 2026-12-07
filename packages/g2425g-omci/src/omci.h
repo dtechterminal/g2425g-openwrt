@@ -142,6 +142,7 @@ struct config {
 	int omci_me_quirk;		/* answer the OMCI ME (287) table like stock */
 	int unknown_accept;		/* store and echo MEs of unknown classes */
 	int download_policy;		/* 0 refuse, 1 emulate (RAM only, see swdl.c) */
+	int config_images;		/* keep pushed configuration images (2..5) in RAM */
 	int capture;			/* keep downloaded images in capture_dir (tmpfs) */
 	char capture_dir[128];
 	uint32_t capture_max;		/* bytes */
@@ -166,6 +167,11 @@ struct config {
 #define SWDL_WINDOW_MAX	256
 #define SWDL_HEAD	0x118
 #define SWDL_MAX_SIZE	(64u << 20)
+/* data bytes of one Download section: 31 in a baseline message; some
+ * OLTs (Nokia) send longer sections under the baseline device id */
+#define SWDL_SEC_MAX	1965
+/* a configuration image (instances 2..5) up to this size is kept */
+#define SWDL_CFG_MAX	(1u << 20)
 struct swdl {
 	bool active;
 	uint16_t inst;
@@ -175,8 +181,10 @@ struct swdl {
 	uint32_t crc_be, crc_le;	/* I.363.5 (AAL5) and reflected CRC-32, running */
 	uint8_t head[SWDL_HEAD];	/* image header, kept for version parsing only */
 	char version[15];		/* parsed from the header, "" unknown */
-	uint8_t win[SWDL_WINDOW_MAX][31];
+	unsigned sec_len;		/* data bytes per section (first section) */
+	uint8_t *win;			/* window x sec_len */
 	uint8_t have[SWDL_WINDOW_MAX];
+	uint8_t *img;			/* a configuration image being kept, or NULL */
 	int cap_fd;
 	uint32_t windows_ok, windows_bad;
 };
@@ -224,6 +232,7 @@ struct omci_ctx {
 	omci_out_fn out;
 	void *priv;
 	bool dp_dirty;
+	bool cfgimg_new;		/* a configuration image was stored: run apply */
 	bool reboot_pending;
 	/* alarms/AVCs raised while a request is handled go out after its answer */
 	bool in_request;
@@ -304,7 +313,8 @@ extern unsigned ram_write_opens;
 int ram_open_write(const char *path);
 void swdl_reset(struct omci_ctx *ctx);
 void swdl_start(struct omci_ctx *ctx, uint16_t inst, const uint8_t *c, uint8_t *r);
-int swdl_section(struct omci_ctx *ctx, const uint8_t *c, bool last_in_window);
+size_t swdl_content_len(const uint8_t *f, size_t len);
+int swdl_section(struct omci_ctx *ctx, const uint8_t *c, size_t clen, bool last_in_window);
 void swdl_end(struct omci_ctx *ctx, uint16_t inst, const uint8_t *c, uint8_t *r);
 int swdl_activate(struct omci_ctx *ctx, uint16_t inst);
 int swdl_commit(struct omci_ctx *ctx, uint16_t inst);
