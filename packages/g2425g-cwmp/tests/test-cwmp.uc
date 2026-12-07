@@ -3,6 +3,7 @@
 'use strict';
 
 import * as cwmp from 'g2425g.cwmp';
+import * as fs from 'fs';
 
 let failed = 0, passed = 0;
 let matrix = [];
@@ -632,6 +633,104 @@ round-trip min/avg/max = 9.512/12.250/15.901 ms
 			ok(get(`${I}OpticalSignalLevel`) == '-18520' && get(`${I}TransmitOpticalLevel`) == '3000' && get(`${I}Status`) == 'Up', 'device: Optical.Interface.1');
 		}
 	}
+}
+
+/* ------------------------------------------- ISP pre-configuration */
+{
+	const PC = fs.readfile(sourcepath(0, true) + '/fixtures/preconfig-sample.xml');
+	const W1 = `${IGD}WANDevice.1.WANConnectionDevice.1.`;
+	const W2 = `${IGD}WANDevice.1.WANConnectionDevice.2.`;
+	let pairs = cwmp.parse_preconfig(PC);
+	let pv = (n) => { for (let p in pairs ?? []) if (p[0] == n) return p[1]; return null; };
+	let has = (re) => length(filter(pairs ?? [], (p) => match(p[0], re))) > 0;
+
+	ok(type(PC) == 'string' && type(pairs) == 'array', 'preconfig: fixture parses');
+	ok(cwmp.ab_decrypt('') == null && cwmp.ab_decrypt('x y') == null && cwmp.ab_decrypt('bm90LWFlcw==') == null &&
+		cwmp.ab_decrypt('AAAAAAAAAAAAAAAAAAAAAA==') == null, 'ab: empty, not base64, short and bad padding give null');
+	ok(pv(`${IGD}ManagementServer.Password`) == 'acs-pass' && pv(`${IGD}ManagementServer.ConnectionRequestPassword`) == 'cr-pass',
+		'preconfig: "ab" secrets decrypted');
+	ok(pv(`${IGD}ManagementServer.ConnectionRequestUsername`) == 'cr&user', 'preconfig: XML entities in values');
+	ok(pv(`${IGD}ManagementServer.URL`) == 'http://acs.example.invalid:8080/cwmp' && pv(`${IGD}ManagementServer.PeriodicInformInterval`) == '14400' &&
+		pv(`${IGD}DeviceInfo.ProvisioningCode`) == 'EXMP', 'preconfig: ACS URL, inform interval, provisioning code');
+	ok(pv(`${W1}WANPPPConnection.1.Username`) == 'bootstrap' && pv(`${W1}WANPPPConnection.1.Password`) == 'boot-pass' &&
+		pv(`${W1}X_CT-COM_WANGponLinkConfig.VLANIDMark`) == '100' && pv(`${W1}X_CT-COM_WANGponLinkConfig.P_802-1pMark`) == '0',
+		'preconfig: WAN_1 = WANConnectionDevice.1, PPP login and VLAN');
+	ok(pv(`${W2}WANIPConnection.1.X_CT-COM_ServiceList`) == 'VOIP' && pv(`${W2}X_CT-COM_WANGponLinkConfig.VLANIDMark`) == '200',
+		'preconfig: WAN_2 = WANConnectionDevice.2');
+	ok(!has(/WLANConfiguration|X_Authentication|PreSharedKey|X_ASB_COM_PreConfig|DEL/) && pv(`${W2}WANIPConnection.1.Username`) == null &&
+		!has(/^WANPPPConnection/), 'preconfig: no Wi-Fi, web account, vendor globals, undecryptable or unanchored entries');
+	ok(cwmp.isp_parse(`${W1}X_CT-COM_WANGponLinkConfig.P_802-1pMark`)?.field == 'prio', 'isp_parse: Nokia P_802-1pMark is the VLAN priority');
+	ok(cwmp.parse_preconfig('<?xml version="1.0"?><x/>') == null && cwmp.parse_preconfig(null) == null &&
+		cwmp.parse_preconfig('<PreConfigurationRemote.\x00') == null, 'preconfig: other files are not pre-configurations');
+
+	/* the OLT sends the file as a ustar member */
+	let pad = (str, n) => str + join('', map(split(sprintf(`%${n - length(str)}s`, ''), ''), () => '\x00'));
+	let tarred = (body, size) => pad(pad(pad('PRETEST001', 124) + sprintf('%011o', size ?? length(body)), 257) + 'ustar', 512) + body + '\x00\x00\x00';
+	ok(cwmp.preconfig_text(tarred(PC)) == PC, 'preconfig_text: ustar member unwrapped');
+	ok(cwmp.preconfig_text(PC) == PC, 'preconfig_text: a plain file as it is');
+	ok(cwmp.preconfig_text(tarred(PC, length(PC) + 4096)) == null, 'preconfig_text: a truncated member gives null');
+
+	let P = (cur) => cwmp.preconfig_plan(pairs, { mode: 'off', acs: {}, connreq: {}, ...(cur ?? {}) });
+	let cw = (r, s2, o) => { for (let x in r.cwmp) if (x[0] == s2 && x[1] == o) return x[2]; return null; };
+	let wan_has = (r, leaf) => length(filter(r.wan, (p) => substr(p[0], -length(leaf)) == leaf)) > 0;
+
+	let r = P();
+	ok(wan_has(r, '.Username') && wan_has(r, '.Password') && wan_has(r, '.VLANIDMark') && r.bootstrap_user == 'bootstrap',
+		'plan: a fresh router takes the WAN and the bootstrap login');
+	ok(cw(r, 'acs', 'url') == 'http://acs.example.invalid:8080/cwmp' && cw(r, 'acs', 'periodic_interval') == '14400' &&
+		cw(r, 'acs', 'username') == 'acs-user' && cw(r, 'acs', 'password') == 'acs-pass' &&
+		cw(r, 'connreq', 'username') == 'cr&user' && cw(r, 'connreq', 'password') == 'cr-pass' && cw(r, 'acs', 'provisioning_code') == 'EXMP',
+		'plan: empty ACS settings filled');
+	ok(r.mode == 'provision' && r.auto_mode == 'provision', 'plan: no customer login yet: provision mode on');
+
+	r = P({ wan_username: 'customer' });
+	ok(!wan_has(r, '.Username') && !wan_has(r, '.Password') && wan_has(r, '.VLANIDMark') && r.mode == null && r.auto_mode == null &&
+		length(r.notes) == 1, 'plan: an existing PPPoE login is never replaced, no mode switch');
+
+	r = P({ acs: { url: 'https://own.example.invalid/', username: 'me', password: '' }, connreq: { username: '', password: 'x' }, wan_username: 'customer' });
+	ok(cw(r, 'acs', 'url') == null && cw(r, 'acs', 'periodic_interval') == null && cw(r, 'acs', 'username') == null &&
+		cw(r, 'connreq', 'username') == null, 'plan: ACS settings that are set stay');
+
+	ok(P({ wan_username: 'bootstrap', mode: 'provision', auto_mode: 'provision', wan_up: true }).mode == null,
+		'plan: still on the bootstrap login: provision stays');
+	ok(P({ wan_username: 'customer', mode: 'provision', auto_mode: 'provision', wan_up: false }).mode == null,
+		'plan: customer login not up yet: provision stays');
+	r = P({ wan_username: 'customer', mode: 'provision', auto_mode: 'provision', wan_up: true });
+	ok(r.mode == 'off' && r.auto_mode == 'done', 'plan: up with the customer login: back to off, done');
+	r = P({ mode: 'off', auto_mode: 'provision' });
+	ok(r.mode == null && r.auto_mode == 'done', 'plan: the owner turned the switch off: done, never again');
+	r = P({ mode: 'full', auto_mode: 'provision', wan_username: 'customer', wan_up: true });
+	ok(r.mode == null && r.auto_mode == 'done', 'plan: an owner-chosen mode is never turned off');
+	ok(P({ auto_mode: 'done' }).mode == null, 'plan: done: no new switch');
+	ok(P({ auto_provision: '0' }).mode == null, 'plan: auto_provision 0: no switch');
+	ok(P({ mode: 'voice-only' }).mode == null, 'plan: an owner mode stays');
+	ok(cwmp.preconfig_plan(filter(pairs, (p) => p[0] != `${IGD}ManagementServer.URL`), { mode: 'off', acs: {}, connreq: {} }).mode == null,
+		'plan: no ACS address anywhere: no switch');
+	ok(cwmp.preconfig_plan(map(pairs, (p) => p[0] == `${IGD}ManagementServer.URL` ? [ p[0], 'javascript:alert(1)' ] : p),
+		{ mode: 'off', acs: {}, connreq: {} }).mode == null, 'plan: a URL that is not http(s): not taken');
+
+	/* through the WAN planner, as cwmp-dm.uc does */
+	let st = { conns: {}, cdevs: {}, iptv: {} };
+
+	for (let p in P().wan) {
+		let ip = cwmp.isp_parse(p[0]);
+		let v = cwmp.isp_value(ip.field, p[1]);
+
+		if (v == null) continue;
+
+		let o = ip.scope == 'conn' ? (st.conns[ip.key] ??= { kind: ip.kind, cdev: ip.cdev, path: ip.path }) : (st.cdevs[ip.key] ??= {});
+
+		o[ip.field] = v;
+	}
+
+	let pl = cwmp.plan_isp(st, { port: 'pon0', wan: { proto: 'pppoe', device: 'pon0' } });
+	ok(pl.network.wan?.device == 'pon0.100' && pl.network.wan?.proto == 'pppoe' && pl.network.wan?.username == 'bootstrap' &&
+		pl.network.wan?.password == 'boot-pass' && pl.network.voip?.device == 'pon0.200', 'plan_isp: pre-configuration WAN and voice VLAN');
+	pl = cwmp.plan_isp(st, { port: 'pon0', wan: { proto: 'pppoe', device: 'pon0' }, used: { 'pon0.200': 'iptv' } });
+	ok(pl.network.voip == null && !('voip' in pl.zone_join) && length(filter(pl.notes, (n) => index(n, 'already used by interface "iptv"') >= 0)) == 1,
+		'plan_isp: no second interface on a device in use');
+	pl = cwmp.plan_isp(st, { port: 'pon0', wan: { proto: 'pppoe', device: 'pon0' }, used: { 'pon0.200': 'voip' } });
+	ok(pl.network.voip?.device == 'pon0.200', 'plan_isp: its own interface is not "in use"');
 }
 
 /* print the matrix for the notes */

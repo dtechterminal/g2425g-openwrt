@@ -317,6 +317,98 @@ ok(u.wireless.default_radio0.ssid == 'OldNet', 'voice-only: out-of-scope Wi-Fi a
 ok(u['g2425g-cwmp'].acs.url == 'http://192.0.2.1:7547/acs', 'voice-only: ACS URL not applied (no redirect)');
 ok(u['g2425g-cwmp'].connreq.password == 'cr-fake', 'voice-only: connection-request password not applied (no re-credential)');
 
+/* ------------------------------- the ISP's pre-configuration file */
+{
+	const PCF = sourcepath(0, true) + '/fixtures/preconfig-sample.xml';
+	let pc_setup = function(wan, cw) {
+		reset(false);
+
+		let fx = uci();
+
+		fx['g2425g-cwmp'].main.mode = 'off';
+		fx['g2425g-cwmp'].acs = { '.type': 'acs', '.index': 2, url: '', username: '', password: '', periodic_interval: '3600' };
+		fx['g2425g-cwmp'].connreq = { '.type': 'connreq', '.index': 3, port: '7547', username: '', password: '' };
+		for (let k, v in cw ?? {}) fx['g2425g-cwmp'][k] = { ...fx['g2425g-cwmp'][k], ...v };
+		fx.network.wan = { '.type': 'interface', '.index': 3, ...wan };
+		fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	};
+	let cmds = () => text(`${ROOT}/commands.log`) ?? '';
+	let count = (hay, needle) => length(split(hay, needle)) - 1;
+
+	/* a fresh fibre router: WAN on pon0, no login, not up */
+	pc_setup({ proto: 'dhcp', device: 'pon0' });
+	wan_up(false);
+	dm([], `--preconfig /nonexistent '${PCF}'`);
+	u = uci();
+	let c = u['g2425g-cwmp'];
+	ok(u.network.wan.proto == 'pppoe' && u.network.wan.device == 'pon0.100' && u.network.wan.username == 'bootstrap' &&
+		u.network.wan.password == 'boot-pass', `preconfig: fresh router: bootstrap PPPoE on pon0.100 (${u.network.wan.device})`);
+	ok(u.network.voip?.device == 'pon0.200' && 'voip' in u.firewall.zwan.network, 'preconfig: voice VLAN interface');
+	ok(c.acs.url == 'http://acs.example.invalid:8080/cwmp' && c.acs.username == 'acs-user' && c.acs.password == 'acs-pass' &&
+		c.acs.periodic_interval == '14400' && c.acs.provisioning_code == 'EXMP' && c.connreq.username == 'cr&user' && c.connreq.password == 'cr-pass',
+		'preconfig: ACS and connection request filled');
+	ok(c.main.mode == 'provision' && c.main.auto_mode == 'provision', 'preconfig: TR-069 provision mode switched on');
+	ok(index(cmds(), '/etc/init.d/network reload') >= 0 && index(cmds(), 'g2425g-cwmp reload') >= 0 && index(cmds(), '--wan-watch') < 0,
+		'preconfig: network and client reloaded (no WAN watch: the WAN was down)');
+	for (let f in [ `${ROOT}/syslog.log`, `${ROOT}/var/run/g2425g-cwmp/pushed.log`, `${ROOT}/etc/g2425g-cwmp/pushed-summary.json` ])
+		for (let sec in [ 'boot-pass', 'acs-pass', 'cr-pass' ])
+			ok(index(text(f) ?? '', sec) < 0, `preconfig: no secret in ${substr(f, length(ROOT))}`);
+
+	/* again (every client start): nothing changes, nothing reloads */
+	let before = sprintf('%J', uci()), n = count(cmds(), 'network reload');
+	dm([], `--preconfig --no-reload '${PCF}'`);
+	ok(sprintf('%J', uci()) == before && count(cmds(), 'network reload') == n, 'preconfig: idempotent');
+
+	/* the ACS sent the customer's login and the WAN came up with it */
+	let fx = uci();
+	fx.network.wan.username = 'customer@isp.example.invalid';
+	fx.network.wan.password = 'customer-fake';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	wan_up(true);
+	n = count(cmds(), 'g2425g-cwmp reload');
+	dm([], `--preconfig --no-reload '${PCF}'`);
+	u = uci();
+	ok(u['g2425g-cwmp'].main.mode == 'off' && u['g2425g-cwmp'].main.auto_mode == 'done', 'preconfig: customer login up: TR-069 back to off');
+	ok(u.network.wan.username == 'customer@isp.example.invalid' && u.network.wan.password == 'customer-fake', 'preconfig: the customer login stays');
+	ok(count(cmds(), 'g2425g-cwmp reload') == n, 'preconfig: --no-reload leaves the client to the caller');
+	dm([], `--preconfig '${PCF}'`);
+	ok(uci()['g2425g-cwmp'].main.mode == 'off', 'preconfig: done: not switched on again');
+
+	/* a router the owner set up: own login, an iptv interface on the voice VLAN, own ACS */
+	pc_setup({ proto: 'pppoe', device: 'pon0.100', username: 'owner@isp.example.invalid', password: 'owner-fake' },
+		{ acs: { url: 'http://own.example.invalid/acs', username: 'own', password: 'own-fake' } });
+	fx = uci();
+	fx.network.iptv = { '.type': 'interface', '.index': 9, proto: 'dhcp', device: 'pon0.200' };
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	dm([], `--preconfig '${PCF}'`);
+	u = uci();
+	c = u['g2425g-cwmp'];
+	ok(u.network.wan.username == 'owner@isp.example.invalid' && u.network.wan.password == 'owner-fake' && u.network.wan.device == 'pon0.100',
+		'preconfig: owner router: login kept');
+	ok(u.network.voip == null && u.network.iptv.device == 'pon0.200', 'preconfig: owner router: no second interface on pon0.200');
+	ok(c.acs.url == 'http://own.example.invalid/acs' && c.acs.username == 'own' && c.acs.password == 'own-fake' && c.main.mode == 'off' &&
+		c.main.auto_mode == null, 'preconfig: owner router: own ACS and mode kept');
+
+	/* a router whose WAN is not the fibre: the file is not used */
+	pc_setup({ proto: 'dhcp', device: 'eth0' });
+	before = sprintf('%J', uci());
+	dm([], `--preconfig '${PCF}'`);
+	ok(sprintf('%J', uci()) == before, 'preconfig: WAN on eth0: nothing changed');
+
+	/* not a pre-configuration file; the switch off */
+	pc_setup({ proto: 'dhcp', device: 'pon0' });
+	fs.writefile(`${ROOT}/other.xml`, '<?xml version="1.0"?><VoIP/>');
+	before = sprintf('%J', uci());
+	dm([], `--preconfig '${ROOT}/other.xml'`);
+	ok(sprintf('%J', uci()) == before, 'preconfig: another file: nothing changed');
+	fx = uci();
+	fx['g2425g-cwmp'].main.preconfig = '0';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	before = sprintf('%J', uci());
+	dm([], `--preconfig '${PCF}'`);
+	ok(sprintf('%J', uci()) == before, 'preconfig: main.preconfig 0: nothing changed');
+}
+
 system(`rm -rf '${ROOT}'`);
 print(`g2425g-cwmp data model: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

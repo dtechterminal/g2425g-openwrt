@@ -1388,7 +1388,7 @@ const CONN_FIELDS = [
 
 const CDEV_FIELDS = [
 	[ 'vlan', /^(X_.+_)?(VLANIDMark|VLANID|VlanID|VLAN)$/ ],
-	[ 'prio', /^(X_.+_)?(802-1pMark|802_1pMark|8021pMark|Mark802_1p|802_1p|8021p)$/ ]
+	[ 'prio', /^(X_.+_|P_)?(802-1pMark|802_1pMark|8021pMark|Mark802_1p|802_1p|8021p)$/ ]
 ];
 
 function field_of(table, leaf) {
@@ -1624,7 +1624,9 @@ function bridged(c) {
  * OpenWrt. Pure; cwmp-dm.uc applies it, writing only what differs.
  *   st:  { conns: { key: section }, cdevs: { key: section }, iptv: section }
  *   ctx: { port: base device of network.wan (eth0, pon0, ...) or null,
- *          wan: network.wan as it is now or null }
+ *          wan: network.wan as it is now or null,
+ *          used: { device: interface } the devices other interfaces of
+ *                network already use (optional) }
  * -> { network: { sid: { '.type', opt: value|null } }, zone_join: [ iface ],
  *      fw_rules: { sid: {...} }, igmpproxy: { upstream } | null,
  *      snooping: '0'|'1'|null, wan: bool, notes: [ text ] }
@@ -1648,6 +1650,16 @@ export function plan_isp(st, ctx) {
 	let dev = (vid) => vid != '' ? `${port}.${vid}` : port;
 	let roles = { internet: null, iptv: null, voip: null };
 	let plain = [];
+	/* a second interface on a device another one already uses (e.g. an
+	 * "iptv" the OLT's service made on the voice VLAN) would run two
+	 * clients on one link: keep the existing one */
+	let taken = (sid, d) => {
+		let o = ctx?.used?.[d];
+
+		if (o == null || o == sid) return false;
+		note(`${d} is already used by interface "${o}": "${sid}" not set up`);
+		return true;
+	};
 
 	if (iptv.snooping != null)
 		out.snooping = iptv.snooping;
@@ -1762,7 +1774,7 @@ export function plan_isp(st, ctx) {
 			note(`${label(roles.iptv)}: bridged IPTV is not applied automatically (it needs a LAN port for the set-top box): recorded`);
 		else if (vid == '' || vid == ivlan)
 			up = 'wan';
-		else {
+		else if (!taken('iptv', dev(vid))) {
 			out.network.iptv = { '.type': 'interface', proto: 'dhcp', device: dev(vid) };
 			up = 'iptv';
 		}
@@ -1771,7 +1783,7 @@ export function plan_isp(st, ctx) {
 	if (!up && mvlan != '') {
 		if (mvlan == ivlan || (roles.internet == null && ctx?.wan?.device == dev(mvlan)))
 			up = 'wan';
-		else {
+		else if (!taken('iptv', dev(mvlan))) {
 			out.network.iptv = { '.type': 'interface', proto: 'dhcp', device: dev(mvlan) };
 			up = 'iptv';
 		}
@@ -1801,7 +1813,7 @@ export function plan_isp(st, ctx) {
 
 		if (vid == '' || vid == ivlan)
 			note(`${label(roles.voip)}: voice shares the WAN connection`);
-		else {
+		else if (!taken('voip', dev(vid))) {
 			out.network.voip = { '.type': 'interface', proto: (c.kind != 'ppp' && c.addressing == 'static') ? 'static' : 'dhcp', device: dev(vid) };
 			if (out.network.voip.proto == 'static') {
 				out.network.voip.ipaddr = c.ipaddr;
@@ -1852,4 +1864,335 @@ export function parse_config(text) {
 	}
 
 	return out;
+}
+
+/* ------------------------------------------------- ISP pre-configuration */
+
+/*
+ * Nokia/ALCL ONTs get an operator "pre-configuration" file from the OLT
+ * (OMCI software download into a configuration image, e.g. Tata Play's
+ * PRETSKY005): the WAN connections, the ACS and a bootstrap PPPoE login
+ * that gets a factory-fresh ONT online so the ACS can push the
+ * customer's own login (keyed by the serial number). Elements look like
+ *   <PPPUsername t="string" v="..." dburi="WANPPPConnection.%d.Username">
+ * inside sections such as
+ *   <WAN_1. n="WAN_1" a="dynamic" dburi="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d." dtype="PPP">
+ * Secrets carry ealgo="ab": base64 of AES-256-CBC (PKCS#7) under one
+ * fixed key and IV for every unit (the same scheme as the stock web
+ * UI's configuration export; published, so not a secret of this unit).
+ */
+const AB_KEY = '3DA373D7DC822E2A470DEC37896E80D72C49B31629DDC997354B840391779EA4';
+const AB_IV = 'D0E6DCCDA74A00DF760FC08511CB05EA';
+
+let aes_t = null;
+
+function xtime(a) {
+	return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff;
+}
+
+/* GF(2^8) log/antilog (generator 3), S-box and inverse S-box, computed
+ * once (FIPS-197 5.1.1) */
+function aes_tables() {
+	if (aes_t) return aes_t;
+
+	let exp = [], lg = [], sbox = [], inv = [];
+
+	for (let i = 0, x = 1; i < 255; i++) {
+		exp[i] = x;
+		lg[x] = i;
+		x ^= xtime(x);
+	}
+	for (let i = 0; i < 256; i++) {
+		let x = i ? exp[(255 - lg[i]) % 255] : 0;
+		let s = x;
+
+		for (let k = 1; k <= 4; k++)
+			s ^= ((x << k) | (x >> (8 - k))) & 0xff;
+		sbox[i] = s ^ 0x63;
+	}
+	for (let i = 0; i < 256; i++)
+		inv[sbox[i]] = i;
+
+	return (aes_t = { exp, lg, sbox, inv });
+}
+
+function gmul(a, b) {
+	let t = aes_tables();
+
+	return (a && b) ? t.exp[(t.lg[a] + t.lg[b]) % 255] : 0;
+}
+
+function hex_bytes(h) {
+	let o = [];
+
+	for (let i = 0; i < length(h); i += 2)
+		push(o, hex(substr(h, i, 2)));
+	return o;
+}
+
+/* AES-256 key schedule: 60 words of 4 bytes */
+function aes_expand(key) {
+	let sb = aes_tables().sbox;
+	let w = [], rcon = 1;
+
+	for (let i = 0; i < 8; i++)
+		push(w, slice(key, 4 * i, 4 * i + 4));
+	for (let i = 8; i < 60; i++) {
+		let t = [ ...w[i - 1] ];
+
+		if (i % 8 == 0) {
+			t = [ sb[t[1]] ^ rcon, sb[t[2]], sb[t[3]], sb[t[0]] ];
+			rcon = xtime(rcon);
+		}
+		else if (i % 8 == 4)
+			t = map(t, (b) => sb[b]);
+		push(w, map(t, (b, j) => b ^ w[i - 8][j]));
+	}
+	return w;
+}
+
+function aes_decrypt_block(w, c) {
+	let inv = aes_tables().inv;
+	let s = [ ...c ];
+	let add = (r) => { for (let i = 0; i < 16; i++) s[i] ^= w[r * 4 + (i >> 2)][i & 3]; };
+	let unshift_unsub = () => {
+		let o = [];
+
+		for (let c2 = 0; c2 < 4; c2++)
+			for (let r = 0; r < 4; r++)
+				o[r + 4 * c2] = inv[s[r + 4 * ((c2 - r + 4) % 4)]];
+		s = o;
+	};
+
+	add(14);
+	for (let round = 13; round >= 1; round--) {
+		unshift_unsub();
+		add(round);
+		for (let c2 = 0; c2 < 4; c2++) {
+			let a = slice(s, 4 * c2, 4 * c2 + 4);
+
+			s[4 * c2] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
+			s[4 * c2 + 1] = gmul(a[0], 9) ^ gmul(a[1], 14) ^ gmul(a[2], 11) ^ gmul(a[3], 13);
+			s[4 * c2 + 2] = gmul(a[0], 13) ^ gmul(a[1], 9) ^ gmul(a[2], 14) ^ gmul(a[3], 11);
+			s[4 * c2 + 3] = gmul(a[0], 11) ^ gmul(a[1], 13) ^ gmul(a[2], 9) ^ gmul(a[3], 14);
+		}
+	}
+	unshift_unsub();
+	add(0);
+	return s;
+}
+
+/*
+ * ab_decrypt(text) -> the plain value of an ealgo="ab" field, or null
+ * (not base64, not a whole number of blocks, bad padding, or not
+ * printable text: never a guess)
+ */
+export function ab_decrypt(text) {
+	text = trim('' + (text ?? ''));
+	if (text == '' || length(text) > 1024 || !match(text, /^[A-Za-z0-9+\/]+=*$/))
+		return null;
+
+	let raw = b64dec(text);
+
+	if (raw == null || length(raw) == 0 || length(raw) % 16)
+		return null;
+
+	let t = aes_tables();
+	let w = (t.ab_w ??= aes_expand(hex_bytes(AB_KEY)));
+	let prev = hex_bytes(AB_IV);
+	let out = [];
+
+	for (let i = 0; i < length(raw); i += 16) {
+		let c = map(split(substr(raw, i, 16), ''), (ch) => ord(ch));
+		let p = aes_decrypt_block(w, c);
+
+		for (let j = 0; j < 16; j++)
+			push(out, p[j] ^ prev[j]);
+		prev = c;
+	}
+
+	let n = out[length(out) - 1];
+
+	if (n < 1 || n > 16)
+		return null;
+	for (let j = length(out) - n; j < length(out); j++)
+		if (out[j] != n)
+			return null;
+
+	let v = join('', map(slice(out, 0, length(out) - n), (b) => chr(b)));
+
+	return match(v, /^[\x20-\x7e]*$/) ? v : null;
+}
+
+function attr(attrs, name) {
+	let m = match(attrs, regexp(`[ \t\r\n]${name}="([^"]*)"`));
+
+	return m ? xml_unescape(m[1]) : null;
+}
+
+/*
+ * parse_preconfig(text) -> [ [name, value] ] with full TR-098 names, or
+ * null when the text is not a Nokia pre-configuration file. Only what
+ * this router can use is returned: ManagementServer.*, the provisioning
+ * code and the WAN connections (each WANConnectionDevice.%d. section
+ * gets the next instance number, its connection is instance 1). An
+ * "ab" value that does not decrypt is left out.
+ */
+export function parse_preconfig(text) {
+	if (type(text) != 'string' || length(text) > 1048576 || index(substr(text, 0, 4096), '\x00') >= 0 ||
+	    !match(substr(text, 0, 4096), /<PreConfiguration[A-Za-z]*\./))
+		return null;
+
+	let out = [];
+	let stack = [];
+	let wan_n = 0;
+
+	for (let t in match(text, /<(\/?)([A-Za-z][A-Za-z0-9_.-]*)([^>]*)>/g) ?? []) {
+		if (length(out) >= 500) break;
+
+		let closing = t[1] == '/', tag = t[2], attrs = t[3];
+
+		if (substr(tag, -1) == '.') {
+			if (closing) pop(stack);
+			else {
+				let base = attr(attrs, 'dburi');
+
+				if (base != null && match(base, /^InternetGatewayDevice\.WANDevice\.[0-9]+\.WANConnectionDevice\.%d\.$/))
+					base = replace(base, '%d', '' + (++wan_n));
+				else
+					base = null;	/* Wi-Fi etc.: not taken from here */
+				push(stack, { base, dynamic: attr(attrs, 'a') == 'dynamic' });
+			}
+			continue;
+		}
+		if (closing) continue;
+
+		let uri = attr(attrs, 'dburi'), v = attr(attrs, 'v');
+
+		if (uri == null || v == null) continue;
+
+		let sec = stack[length(stack) - 1];
+		let name = null;
+
+		if (match(uri, /^InternetGatewayDevice\.(ManagementServer\.[A-Za-z]+|DeviceInfo\.ProvisioningCode)$/))
+			name = uri;
+		else if (sec?.dynamic && sec.base && !match(uri, /^InternetGatewayDevice\./))
+			name = sec.base + replace(uri, /%d/g, '1');
+
+		if (!name || !match(name, /^[A-Za-z0-9_.-]+$/)) continue;
+
+		if (attr(attrs, 'ealgo') != null) {
+			if (attr(attrs, 'ealgo') != 'ab') continue;
+			v = (v == '') ? '' : ab_decrypt(v);
+			if (v == null) continue;
+		}
+		push(out, [ name, v ]);
+	}
+
+	return out;
+}
+
+/*
+ * preconfig_plan(pairs, cur) -> what an ISP pre-configuration file
+ * (parse_preconfig) should change on this router. Pure.
+ *   cur: { wan_username, wan_up, mode, auto_provision, auto_mode,
+ *          acs: { url, username, password, provisioning_code },
+ *          connreq: { username, password } }
+ * -> { wan: [ [name, value] ]  WAN parameters for provision_set (the
+ *         PPPoE login only when the router has none: the bootstrap login
+ *         never replaces one the owner or the ACS set),
+ *      cwmp: [ [section, option, value] ]  only empty settings are filled,
+ *      auto_mode: new main.auto_mode ('' clears) or null (unchanged),
+ *      mode: new main.mode or null, bootstrap_user, notes: [ text ] }
+ * TR-069 runs in provision mode while the router waits for the
+ * customer's own PPPoE login (none, or the bootstrap one) and goes back
+ * to off once the WAN is up with another login. main.auto_mode: ''
+ * never switched, 'provision' switched on by this code, 'done' finished
+ * or taken over by the owner (a mode changed by hand), never again. An
+ * owner's mode is never changed; main.auto_provision=0 turns the switch
+ * off.
+ */
+export function preconfig_plan(pairs, cur) {
+	let r = { wan: [], cwmp: [], mode: null, auto_mode: null, bootstrap_user: '', notes: [] };
+	let get = (n) => { for (let p in pairs) if (p[0] == n) return p[1]; return null; };
+	let ms = (leaf) => get(`InternetGatewayDevice.ManagementServer.${leaf}`) ?? '';
+	let acs = cur?.acs ?? {}, cr = cur?.connreq ?? {};
+	let have_user = (cur?.wan_username ?? '') != '';
+	let ppp_user = null;
+
+	for (let p in pairs) {
+		let ip = isp_parse(p[0]);
+
+		if (!ip) continue;
+		if (ip.scope == 'conn' && ip.kind == 'ppp' && ip.field == 'username' && ppp_user == null)
+			ppp_user = p[1];
+		if (ip.field in [ 'username', 'password' ] && have_user) continue;
+		push(r.wan, p);
+	}
+	r.bootstrap_user = ppp_user ?? '';
+	if (have_user && ppp_user != null && cur.wan_username != ppp_user)
+		push(r.notes, 'the router has its own PPPoE login: the pre-configuration\'s login is not used');
+
+	let url = ms('URL');
+	let url_ok = length(url) <= 256 && match(url, /^https?:\/\/[^\/ "<>@]+(\/[^ "<>]*)?$/) != null;
+
+	if ((acs.url ?? '') == '' && url_ok) {
+		push(r.cwmp, [ 'acs', 'url', url ]);
+
+		let pi = parse_uint(ms('PeriodicInformInterval'), PERIODIC_MIN, PERIODIC_MAX);
+
+		if (pi != null) push(r.cwmp, [ 'acs', 'periodic_interval', '' + pi ]);
+	}
+	if ((acs.username ?? '') == '' && (acs.password ?? '') == '' && ms('Username') != '') {
+		push(r.cwmp, [ 'acs', 'username', ms('Username') ]);
+		push(r.cwmp, [ 'acs', 'password', ms('Password') ]);
+	}
+	if ((cr.username ?? '') == '' && (cr.password ?? '') == '' && ms('ConnectionRequestUsername') != '') {
+		push(r.cwmp, [ 'connreq', 'username', ms('ConnectionRequestUsername') ]);
+		push(r.cwmp, [ 'connreq', 'password', ms('ConnectionRequestPassword') ]);
+	}
+
+	let pc = get('InternetGatewayDevice.DeviceInfo.ProvisioningCode') ?? '';
+
+	if ((acs.provisioning_code ?? '') == '' && match(pc, /^[A-Za-z0-9._-]{1,64}$/))
+		push(r.cwmp, [ 'acs', 'provisioning_code', pc ]);
+
+	/* the TR-069 switch */
+	let mode = cur?.mode ?? 'off', auto = cur?.auto_mode ?? '';
+	let user = have_user ? cur.wan_username : r.bootstrap_user;
+	let waiting = (user == '' || (r.bootstrap_user != '' && user == r.bootstrap_user));
+	let can_acs = (acs.url ?? '') != '' || url_ok;
+
+	if (auto == 'provision' && mode != 'provision') {
+		r.auto_mode = 'done';	/* the owner changed the mode: theirs from now on */
+	}
+	else if (auto == 'provision') {
+		if (!waiting && cur?.wan_up) {
+			r.mode = 'off';
+			r.auto_mode = 'done';
+			push(r.notes, 'the WAN is up with the customer\'s own PPPoE login: TR-069 back to off');
+		}
+	}
+	else if (auto == '' && mode == 'off' && waiting && can_acs && cur?.auto_provision != '0') {
+		r.mode = 'provision';
+		r.auto_mode = 'provision';
+		push(r.notes, 'no PPPoE login of the customer yet: TR-069 provision mode until the ISP sends it');
+	}
+
+	return r;
+}
+
+/*
+ * preconfig_text(raw) -> the file inside an OMCI configuration image:
+ * the OLT sends it as one ustar member (name at 0, "ustar" at 257, the
+ * size in octal at 124, data from 512); anything else is returned as is
+ */
+export function preconfig_text(raw) {
+	if (type(raw) != 'string' || length(raw) < 512 || substr(raw, 257, 5) != 'ustar')
+		return raw;
+
+	let m = match(substr(raw, 124, 12), /^[ ]*([0-7]{1,11})/);
+	let n = m ? int(m[1], 8) : -1;
+
+	return (n >= 0 && 512 + n <= length(raw)) ? substr(raw, 512, n) : null;
 }

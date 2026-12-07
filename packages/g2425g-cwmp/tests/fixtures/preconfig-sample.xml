@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!-- A made-up ISP pre-configuration file in the Nokia/ALCL format (the
+     shape of an OLT-pushed PRETSKY file). Every value is an example:
+     documentation addresses, VLANs 100/200, invented logins. The "ab"
+     values are the invented passwords under the published fixed key. -->
+<PreConfigurationRemote. n="PreConfigurationRemote" t="staticObject" ver="0.0.1">
+<GENERIC. n="GENERIC" a="static" cfgmgr_ver="cfgmgr_ms">
+<Generic_set. n="genericwan_setting" a="static">
+<GlobalPPPConLost t="string" ml="12" v="true" dburi="InternetGatewayDevice.X_ASB_COM_PreConfig.X_ASB_COM_GlobalPPPConLost"></GlobalPPPConLost>
+</Generic_set.>
+</GENERIC.>
+<ALCO. n="ALCL,ALCO,REMOTE" a="static" cfgmgr_ver="cfgmgr_ms">
+<Basic. n="basic_setting" a="static">
+<IcmpEchoReqDisabled rw="RW" t="boolean" v="false" dburi="WANPPPConnection.%d.X_ALU-COM_WanAccessCfg.IcmpEchoReqDisabled"></IcmpEchoReqDisabled>
+<oui t="string" ml="8" v="000000" fri="" dburi="*DEL*"></oui>
+<ProvisioningCode t="string" ml="12" v="EXMP" dburi="InternetGatewayDevice.DeviceInfo.ProvisioningCode"></ProvisioningCode>
+</Basic.>
+<TR069. n="tr069" a="static">
+<Url t="string" ml="64" v="http://acs.example.invalid:8080/cwmp" dburi="InternetGatewayDevice.ManagementServer.URL"></Url>
+<ConnectionRequestURL t="string" ml="12" v="http://192.0.2.1:7547/" dburi="InternetGatewayDevice.ManagementServer.ConnectionRequestURL"></ConnectionRequestURL>
+<ConnectionRequestUsername t="string" ml="12" v="cr&amp;user" dburi="InternetGatewayDevice.ManagementServer.ConnectionRequestUsername"></ConnectionRequestUsername>
+<ConnectionRequestPassword t="string" ml="12" v="O/XjfLEmWyiMMEDZNu9UOg==" dburi="InternetGatewayDevice.ManagementServer.ConnectionRequestPassword" ealgo="ab"></ConnectionRequestPassword>
+<ManagementServerUsername t="string" ml="12" v="acs-user" dburi="InternetGatewayDevice.ManagementServer.Username"></ManagementServerUsername>
+<ManagementServerPassword t="string" ml="12" v="ke0fHBJrUk4NKpug1sosSw==" dburi="InternetGatewayDevice.ManagementServer.Password" ealgo="ab"></ManagementServerPassword>
+<PeriodicInformInterval t="string" ml="12" v="14400" dburi="InternetGatewayDevice.ManagementServer.PeriodicInformInterval"></PeriodicInformInterval>
+</TR069.>
+<AccountInfo. n="accountinfo" a="static">
+<WebAccountPwd t="string" ml="64" v="WL8V1NNSkdgMXqbuJrO1Mg==" dburi="InternetGatewayDevice.X_Authentication.WebAccount.Password" ealgo="ab"></WebAccountPwd>
+</AccountInfo.>
+<WAN_1. n="WAN_1" a="dynamic" dburi="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d." dtype="PPP">
+<Enable t="string" ml="12" v="true" dburi="WANPPPConnection.%d.Enable"></Enable>
+<ConnectionType t="string" ml="24" v="IP_Routed" dburi="WANPPPConnection.%d.ConnectionType"></ConnectionType>
+<ServiceList t="string" ml="64" v="INTERNET,TR069" dburi="WANPPPConnection.%d.X_CT-COM_ServiceList"></ServiceList>
+<NATEnabled t="string" ml="12" v="true" dburi="WANPPPConnection.%d.NATEnabled"></NATEnabled>
+<VLANIDMark t="string" ml="12" v="100" dburi="X_CT-COM_WANGponLinkConfig.VLANIDMark"></VLANIDMark>
+<P8021pMark t="string" ml="12" v="0" dburi="X_CT-COM_WANGponLinkConfig.P_802-1pMark"></P8021pMark>
+<PPPUsername t="string" ml="64" v="bootstrap" dburi="WANPPPConnection.%d.Username"></PPPUsername>
+<PPPPassword t="string" ml="12" v="4Q7ZIaZW88AoqihmpZDwSQ==" dburi="WANPPPConnection.%d.Password" ealgo="ab"></PPPPassword>
+</WAN_1.>
+<WAN_2. n="WAN_2" a="dynamic" dburi="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.%d." dtype="IP">
+<Enable t="string" ml="12" v="true" dburi="WANIPConnection.%d.Enable"></Enable>
+<ConnectionType t="string" ml="24" v="IP_Routed" dburi="WANIPConnection.%d.ConnectionType"></ConnectionType>
+<ServiceList t="string" ml="64" v="VOIP" dburi="WANIPConnection.%d.X_CT-COM_ServiceList"></ServiceList>
+<VLANIDMark t="string" ml="12" v="200" dburi="X_CT-COM_WANGponLinkConfig.VLANIDMark"></VLANIDMark>
+<BadSecret t="string" ml="12" v="bm90LWFlcw==" dburi="WANIPConnection.%d.Username" ealgo="ab"></BadSecret>
+</WAN_2.>
+<WLAN_5. n="WLAN_5" a="dynamic" dburi="InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.">
+<SSID t="string" ml="32" v="EXAMPLE-%4s" dburi="SSID"></SSID>
+<PSK t="string" ml="64" v="6Ni6QhLtDsAWAsS9r3s1AA==" dburi="PreSharedKey.1.PreSharedKey" ealgo="ab"></PSK>
+</WLAN_5.>
+</ALCO.>
+</PreConfigurationRemote.>

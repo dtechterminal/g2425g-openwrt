@@ -80,6 +80,19 @@ stop() { service_stopped; }
 start() { start_service; }
 reload() { reload_service; }
 
+# the ISP pre-configuration runs before render, with the files that exist
+mkdir -p "$tmp/pc"
+PRECONFIG="$tmp/pc/* $tmp/omci/*"
+DM="$tmp/dm"
+printf '#!/bin/sh\necho "$*" >> "%s/dm.log"\n' "$tmp" > "$DM"
+command chmod +x "$DM"
+RUN=0 start
+ok '[ ! -e "$tmp/dm.log" ]' "no pre-configuration file: the data model is not run"
+echo x > "$tmp/pc/PRETEST001"
+RUN=0 start
+ok '[ "$(cat "$tmp/dm.log")" = "--preconfig --no-reload $tmp/pc/PRETEST001" ]' "pre-configuration file handed over ($(cat "$tmp/dm.log" 2>&1))"
+rm -f "$tmp/pc/PRETEST001" "$tmp/reloads"
+
 RUN=1 PORT=7547
 start
 ok '[ "$(reloads)" = 1 ] && [ -f "$FW_WAN" ] && [ -f "$FW_LAN" ]' "start installs the rule with one fw4 reload ($(reloads))"

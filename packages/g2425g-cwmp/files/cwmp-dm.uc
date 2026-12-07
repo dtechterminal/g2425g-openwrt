@@ -779,11 +779,17 @@ function apply_isp() {
 
 	let w = sect('network', 'wan');
 	let base = (w?.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
+	let used = {};
+
+	uci.foreach('network', 'interface', (s) => {
+		if (type(s.device) == 'string' && s['.name'] != 'wan') used[s.device] = s['.name'];
+	});
+
 	let plan = cwmp.plan_isp({
 		conns: store.isp_all('isp_conn'),
 		cdevs: store.isp_all('isp_cdev'),
 		iptv: sect(CCONF, 'isp_iptv') ?? {}
-	}, { port: base, wan: w });
+	}, { port: base, wan: w, used });
 	let undo = [];
 	let changed = { network: false, firewall: false };
 	let wan_changed = false;
@@ -1007,6 +1013,98 @@ function apply_config_file(file) {
 	record_pushed('Download', entries);
 	logmsg(`configuration file from the ACS: ${length(pairs)} parameter(s), ${length(filter(entries, (e) => e.action == 'applied'))} applied`);
 	apply_services('Download');
+}
+
+/* --preconfig FILE...: the ISP's pre-configuration file (Nokia OLTs
+ * push it over OMCI; see cwmp.parse_preconfig). The first FILE that is
+ * one is used. The WAN goes through the provision path (only what
+ * differs is written; the WAN watch rolls a change back that does not
+ * come up); empty ACS settings are filled; TR-069 provision mode is
+ * switched on while the customer's own PPPoE login is missing
+ * (cwmp.preconfig_plan). --no-reload: the caller (the init script)
+ * reloads the client itself. Exit 0 also when nothing changed, 2 when no
+ * FILE is a pre-configuration file. */
+function preconfig(files, reload) {
+	if ((uci.get(CCONF, 'main', 'preconfig') ?? '1') == '0')
+		return 0;
+
+	let pairs = null, file = null;
+
+	for (let f in files) {
+		pairs = cwmp.parse_preconfig(cwmp.preconfig_text(fs.readfile(f, 1048576)));
+		if (pairs) { file = f; break; }
+	}
+	if (!pairs) return 2;
+
+	need('network');
+
+	/* the file describes the fibre service: only for a router whose WAN
+	 * is on the fibre port (as for omci-apply and g2425g-fibre) */
+	let w = sect('network', 'wan') ?? {};
+	let port = (w.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
+
+	if (port != 'pon0') {
+		logmsg('ISP pre-configuration: network.wan is not on the fibre port (pon0): not used');
+		return 0;
+	}
+
+	let up = wan_is_up();
+	let r = cwmp.preconfig_plan(pairs, {
+		wan_username: (w.proto == 'pppoe') ? (w.username ?? '') : '',
+		wan_up: up,
+		mode: uci.get(CCONF, 'main', 'mode') ?? 'off',
+		auto_provision: uci.get(CCONF, 'main', 'auto_provision') ?? '1',
+		auto_mode: uci.get(CCONF, 'main', 'auto_mode') ?? '',
+		acs: sect(CCONF, 'acs') ?? {},
+		connreq: sect(CCONF, 'connreq') ?? {}
+	});
+	let m = M();
+	let entries = [];
+	let mode_was = uci.get(CCONF, 'main', 'mode') ?? 'off';
+
+	for (let x in r.wan) {
+		let p = cwmp.isp_parse(x[0]);
+		let v = p ? cwmp.isp_value(p.field, x[1]) : null;
+
+		if (v == null || (uci.get(CCONF, p.key, p.field) ?? '') == v)
+			continue;
+
+		let e = cwmp.provision_set(m, x[0], x[1], sys);
+
+		e.value = shown(e, x[1]);
+		push(entries, e);
+	}
+
+	for (let x in r.cwmp)
+		if ((uci.get(CCONF, x[0], x[1]) ?? '') != x[2]) {
+			store.set_cwmp(x[0], x[1], x[2]);
+			push(entries, { name: `${x[0]}.${x[1]}`, cat: 'mgmt', action: 'applied', value: x[1] == 'password' ? null : x[2] });
+		}
+
+	if (r.auto_mode != null && (uci.get(CCONF, 'main', 'auto_mode') ?? '') != r.auto_mode)
+		store.set_cwmp('main', 'auto_mode', r.auto_mode);
+	if (r.mode != null && r.mode != mode_was)
+		store.set_cwmp('main', 'mode', r.mode);
+
+	let changed = dirty.cwmp || dirty.isp;
+
+	commit_all(null);
+	if (changed) {
+		/* the notes too only when something changed: this runs at
+		 * every start of the client */
+		for (let n in r.notes) {
+			push(entries, { cat: 'mgmt', action: 'note', note: n });
+			logmsg(`ISP pre-configuration: ${n}`);
+		}
+		record_pushed('Pre-configuration', entries);
+		logmsg(`ISP pre-configuration ${replace(file, /^.*\//, '')}: ${length(entries)} setting(s) taken`);
+	}
+	apply_services('Pre-configuration');
+
+	if (reload && r.mode != null && r.mode != mode_was)
+		service('/etc/init.d/g2425g-cwmp reload >/dev/null 2>&1 &');
+
+	return 0;
 }
 
 /* -------------------------------------------------------- dispatcher */
@@ -1526,6 +1624,12 @@ function handle(cmd) {
 
 if (ARGV[0] == '--wan-watch')
 	exit(wan_watch());
+
+if (ARGV[0] == '--preconfig') {
+	let reload = ARGV[1] != '--no-reload';
+
+	exit(preconfig(slice(ARGV, reload ? 1 : 2), reload));
+}
 
 if (ARGV[0] != '--json-input') {
 	warn('usage: easycwmp --json-input (started by easycwmpd)\n');
