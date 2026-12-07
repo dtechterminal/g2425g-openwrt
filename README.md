@@ -103,10 +103,10 @@ You need a root shell on the stock firmware, but no UART
    password ready.
 
 <!-- one-liner:begin (ci/build.sh readme) -->
-Release **v2026.12.25**. On the stock firmware's root shell, with internet:
+Release **v2026.12.26**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.25/install.sh && echo "949c503b510e55b7cffbd07fe8cebe6be65b1d7ae1956b4924d8dde54ed9d1cd  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.26/install.sh && echo "27887c29be460ce58831722b5cf0d3996b7cd95e882336c5029b65faa30d00b0  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
 ```
 
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
