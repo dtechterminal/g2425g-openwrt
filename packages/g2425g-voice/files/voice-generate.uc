@@ -15,7 +15,9 @@
 // main.wan_interface when it has one), read from netifd at each run.
 // Accounts whose server is IPv6 (ip_version, or auto: an IPv6 literal or a
 // name with only AAAA records) bind to the global IPv6 address of
-// main.wan_interface, of its DHCPv6 child <wan>_6, or of <wan>6, else ::.
+// main.wan_interface, of its DHCPv6 child <wan>_6, or of <wan>6; when the
+// provider only delegates a prefix (PPPoE often does), to the address that
+// prefix gives main.lan_interface; else ::.
 // Enabling lan_softphone without a password generates one (UCI, 0600);
 // it is never printed or logged.
 //
@@ -141,16 +143,28 @@ function iface_addr(conn, name) {
 	return { ip: a.address, cidr: `${join('.', net)}/${bits}` };
 }
 
-/* { ip } with the first global IPv6 address of a netifd interface, or null */
-function iface_addr6(conn, name) {
-	for (let n in [ name, `${name}_6`, `${name}6` ]) {
+function global6(a) {
+	return match(a ?? '', /^[23][0-9a-fA-F]{0,3}:/) != null;
+}
+
+/* { ip }: a global IPv6 address of the WAN (wan, wan_6, wan6), else the
+ * router's address in a delegated prefix (on the LAN), else null */
+function iface_addr6(conn, wan, lan) {
+	for (let n in [ wan, `${wan}_6`, `${wan}6` ]) {
 		let st = conn?.call(`network.interface.${n}`, 'status');
 
 		if (!st?.up) continue;
 		for (let a in st['ipv6-address'] ?? [])
-			if (match(a?.address ?? '', /^[23][0-9a-fA-F]{0,3}:/))
+			if (global6(a?.address))
 				return { ip: a.address };
 	}
+
+	let st = conn?.call(`network.interface.${lan}`, 'status');
+
+	if (st?.up)
+		for (let a in st['ipv6-prefix-assignment'] ?? [])
+			if (global6(a?.['local-address']?.address))
+				return { ip: a['local-address'].address };
 
 	return null;
 }
@@ -165,18 +179,22 @@ function resolve(host) {
 	if (!match(host, /^[A-Za-z0-9.-]+$/)) return null;
 
 	let r = { v4: false, v6: false };
-	let p = fs.popen(`nslookup '${host}' 2>/dev/null`, 'r');
-	let named = false;
 
-	for (let l in split(p?.read('all') ?? '', '\n')) {
-		if (match(l, /^Name:/)) { named = true; continue; }
-		let m = named ? match(l, /^Address( [0-9]+)?:[ \t]*([0-9A-Fa-f:.]+)/) : null;
+	/* twice: the first lookup after boot can time out (cold cache) */
+	for (let i = 0; i < 2 && !r.v4 && !r.v6; i++) {
+		let p = fs.popen(`nslookup '${host}' 2>/dev/null`, 'r');
+		let named = false;
 
-		if (!m) continue;
-		if (index(m[2], ':') >= 0) r.v6 = true;
-		else r.v4 = true;
+		for (let l in split(p?.read('all') ?? '', '\n')) {
+			if (match(l, /^Name:/)) { named = true; continue; }
+			let m = named ? match(l, /^Address( [0-9]+)?:[ \t]*([0-9A-Fa-f:.]+)/) : null;
+
+			if (!m) continue;
+			if (index(m[2], ':') >= 0) r.v6 = true;
+			else r.v4 = true;
+		}
+		p?.close();
 	}
-	p?.close();
 
 	return (dns_cache[host] = (r.v4 || r.v6) ? r : null);
 }
@@ -255,7 +273,7 @@ if (!check && cfg.softphone && voice.bool(cfg.softphone.enabled) && (cfg.softpho
 let conn = ubusmod.connect();
 let lan = iface_addr(conn, main.value.lan_interface);
 let wan = iface_addr(conn, main.value.wan_interface);
-let wan6 = iface_addr6(conn, main.value.wan_interface);
+let wan6 = iface_addr6(conn, main.value.wan_interface, main.value.lan_interface);
 
 conn?.disconnect();
 

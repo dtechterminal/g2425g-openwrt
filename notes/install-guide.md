@@ -384,8 +384,9 @@ the registrar, user, auth user and password from your provider, then Save & Appl
 account has Advanced → **IP Version**: Automatic (the default) registers over IPv6 when the
 registrar, or the outbound proxy if set, is an IPv6 address or a name with only IPv6
 addresses; IPv4 and IPv6 force one. IPv6 accounts bind to the WAN's global IPv6 address
-(the WAN interface, or its DHCPv6 part such as `wan_6` on PPPoE), or to all addresses
-when it has none, and carry the call audio (RTP) over IPv6 too. The WAN needs working
+(the WAN interface, or its DHCPv6 part such as `wan_6` on PPPoE); when the provider only
+delegates a prefix, which is common on PPPoE, to the router's own address in that prefix;
+and to all addresses when there is none. Call audio (RTP) goes over IPv6 too. The WAN needs working
 IPv6 (Settings → Internet).
 
 ## Recovery
