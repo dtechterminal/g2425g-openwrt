@@ -21,6 +21,9 @@
 //              this router's stock firmware (slot A, read-only) into
 //              /lib/firmware/airoha-voice (g2425g-dxs-extract, SHA-256
 //              pinned); restarts g2425g-voice when it is enabled
+//   install_addon {}           download and install the voice add-on of this
+//              release (Asterisk; /usr/libexec/g2425g-voice/addon) in the
+//              background; status.addon reports its progress
 //
 // Writes go through rpcd's own "uci" object with the caller's
 // ubus_rpc_session, i.e. they are staged in the caller's session exactly
@@ -52,6 +55,9 @@ const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]
 const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
 /* package g2425g-dxs-extract: reads the stock squashfs, never writes flash */
 const DXS_EXTRACT = '/usr/sbin/g2425g-dxs-extract';
+/* the voice add-on installer and its progress (JSON) */
+const ADDON = '/usr/libexec/g2425g-voice/addon';
+const ADDON_STATE = '/var/run/g2425g-voice/addon.json';
 const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
 /* the CWMP firewall includes; $STATE/status.json names them, these are
  * the fallback for a g2425g-cwmp without status.json */
@@ -135,6 +141,12 @@ function pid_running(name) {
 	p?.close();
 
 	return r != '';
+}
+
+/* the add-on installer holds this lock while it runs */
+function addon_busy() {
+	return access('/var/run/g2425g-voice/addon.lock') &&
+		system('flock -n /var/run/g2425g-voice/addon.lock true >/dev/null 2>&1') != 0;
 }
 
 function account_out(name, a, reg) {
@@ -222,6 +234,19 @@ function status() {
 	out.voice.asterisk.uses_generated = out.service.running && rj?.state == 'generated';
 
 	out.voice.asterisk.running = access('/var/run/asterisk/asterisk.ctl') && pid_running('asterisk') ? true : false;
+
+	/* the voice add-on (Asterisk is not in release images; a sysupgrade
+	 * removes it, so voice enabled + no asterisk asks for it again) */
+	let ad = read_json(ADDON_STATE);
+
+	out.addon = {
+		available: access(ADDON, 'x') ? true : false,
+		needed: !out.voice.asterisk.installed,
+		state: ad?.state ?? 'none',
+		detail: ad?.detail ?? null,
+		time: ad?.time ?? null,
+		busy: (ad?.state in [ 'starting', 'downloading', 'verifying', 'installing', 'restarting' ]) && addon_busy() ? true : false
+	};
 
 	let reg = out.voice.asterisk.running ? registrations() : null;
 
@@ -763,8 +788,29 @@ function copy_firmware_from_stock() {
 		output: lines, firmware_missing: missing, service_restarted: restarted };
 }
 
+/* start the add-on installer in the background; poll status.addon */
+function install_addon() {
+	if (!access(ADDON, 'x'))
+		return err('the voice add-on installer is missing');
+	if (access('/usr/sbin/asterisk'))
+		return { ok: true, state: 'done', detail: 'Asterisk is already installed' };
+
+	let ad = read_json(ADDON_STATE);
+
+	if ((ad?.state in [ 'starting', 'downloading', 'verifying', 'installing', 'restarting' ]) && addon_busy())
+		return { ok: true, state: ad.state, detail: ad.detail, busy: true };
+
+	system(`mkdir -p ${VSTATE}; printf '{"state":"starting","detail":"","time":%s}\\n' "$(date +%s)" > ${ADDON_STATE}`);
+	/* setsid: survives rpcd; the script locks, one run at a time */
+	system(`setsid ${ADDON} install </dev/null >/dev/null 2>&1 &`);
+
+	return { ok: true, state: 'starting', busy: true };
+}
+
 const methods = {
 	status: { call: () => status() },
+
+	install_addon: { call: () => install_addon() },
 
 	copy_firmware_from_stock: { call: () => copy_firmware_from_stock() },
 

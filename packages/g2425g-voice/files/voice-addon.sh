@@ -1,0 +1,149 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# /usr/libexec/g2425g-voice/addon install|status
+# /usr/libexec/g2425g-voice/addon install-file TAR SHA256SUMS
+#   (offline: a voice-addon.tar and the release's SHA256SUMS copied to the
+#   router; the same checks from step 4 on)
+#
+# Installs the voice add-on of THIS release: Asterisk and the libraries the
+# image does not carry, published as voice-addon.tar next to the image.
+#   1. RELEASE from /etc/g2425g-release, repo from cortex-update (uci)
+#   2. free space: the overlay needs ADDON_KB, /tmp twice the download
+#   3. SHA256SUMS and voice-addon.tar over HTTPS only (curl, CA checked)
+#   4. the tar's SHA-256 must be the one in SHA256SUMS
+#   5. apk add from the tar's packages.adb, signed with this build's key
+#      (/etc/apk/keys, put there by base-files): apk checks the index
+#      signature and every package's hash; nothing is installed untrusted
+#   6. restart g2425g-voice when it is enabled
+# Progress and the result go to $STATE (JSON) for cortex.voice to read.
+# Safe to run again: apk skips what is installed. One run at a time.
+
+ADDON=voice-addon.tar
+# installed, the add-on takes about 7 MB of the overlay (UBIFS compresses
+# the 14 MB of files); the tar is about 6 MB
+ADDON_KB=8000
+RUN=/var/run/g2425g-voice
+STATE=$RUN/addon.json
+WORK=/tmp/g2425g-voice-addon
+LOCK=$RUN/addon.lock
+CA=/etc/ssl/certs/ca-certificates.crt
+
+state() { # state detail
+	mkdir -p "$RUN"
+	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" \
+		"$(printf '%s' "$2" | tr -d '"\\' | tr '\n\t' '  ' | cut -c1-200)" "$(date +%s)" > "$STATE.tmp" &&
+		mv "$STATE.tmp" "$STATE"
+	logger -t g2425g-voice "add-on: $1${2:+: $2}"
+}
+
+fail() { state error "$1"; rm -rf "$WORK"; exit 1; }
+
+fetch() { # url out
+	set -- curl -sSfL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 -o "$2" "$1"
+	[ -f "$CA" ] && set -- "$@" --cacert "$CA"
+	"$@" 2>"$WORK/curl.err"
+}
+
+install_addon() {
+	local release repo base want
+
+	release=$(sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" /etc/g2425g-release 2>/dev/null)
+	[ -n "$release" ] || fail "no RELEASE in /etc/g2425g-release"
+	case "$release" in
+	v*) ;;
+	*) fail "release $release is a development build: it has no published add-on" ;;
+	esac
+	repo=$(uci -q get cortex-update.main.repo)
+	case "$repo" in
+	*/*) ;;
+	*) repo=dtechterminal/g2425g-openwrt ;;
+	esac
+	printf '%s' "$repo" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || fail "bad repository name in cortex-update"
+	base="https://github.com/$repo/releases/download/$release"
+
+	space_check
+
+	rm -rf "$WORK"
+	mkdir -p "$WORK" || fail "cannot create $WORK"
+
+	state downloading "SHA256SUMS of $release"
+	fetch "$base/SHA256SUMS" "$WORK/SHA256SUMS" || fail "cannot download SHA256SUMS of $release: $(head -c 160 "$WORK/curl.err")"
+	want=$(awk -v n="$ADDON" '$2 == n || $2 == "*" n { print $1 }' "$WORK/SHA256SUMS" | head -n 1)
+	printf '%s' "$want" | grep -qE '^[0-9a-f]{64}$' || fail "release $release has no voice add-on"
+
+	state downloading "$ADDON of $release"
+	fetch "$base/$ADDON" "$WORK/$ADDON" || fail "cannot download the add-on: $(head -c 160 "$WORK/curl.err")"
+	install_from "$release"
+}
+
+# $WORK/$ADDON and $WORK/SHA256SUMS are there; $1: the release, for messages
+install_from() {
+	local want got names
+
+	want=$(awk -v n="$ADDON" '$2 == n || $2 == "*" n { print $1 }' "$WORK/SHA256SUMS" | head -n 1)
+	printf '%s' "$want" | grep -qE '^[0-9a-f]{64}$' || fail "SHA256SUMS lists no $ADDON"
+	state verifying "$ADDON"
+	got=$(sha256sum "$WORK/$ADDON" | cut -d' ' -f1)
+	[ "$got" = "$want" ] || fail "the add-on's SHA-256 does not match SHA256SUMS"
+
+	mkdir -p "$WORK/x"
+	tar -xf "$WORK/$ADDON" -C "$WORK/x" || fail "cannot unpack the add-on"
+	rm -f "$WORK/$ADDON"
+	[ -s "$WORK/x/packages.adb" ] && [ -s "$WORK/x/PACKAGES" ] || fail "the add-on has no package index"
+	names=$(grep -E '^[a-z0-9][a-z0-9._+-]*$' "$WORK/x/PACKAGES" | tr '\n' ' ')
+	[ -n "$names" ] || fail "the add-on lists no packages"
+
+	state installing "$(echo $names | wc -w) packages"
+	# only this index: no feeds from the internet, no cache on flash
+	# shellcheck disable=SC2086
+	apk add --no-cache --repositories-file /dev/null --repository "$WORK/x/packages.adb" $names \
+		> "$WORK/apk.log" 2>&1 || fail "apk: $(tail -n 3 "$WORK/apk.log")"
+	command -v asterisk >/dev/null || [ -x /usr/sbin/asterisk ] || fail "apk finished but asterisk is missing"
+
+	rm -rf "$WORK"
+	if [ "$(uci -q get g2425g-voice.main.enabled)" = 1 ]; then
+		state restarting g2425g-voice
+		/etc/init.d/g2425g-voice restart >/dev/null 2>&1
+	fi
+	state done "installed for $1"
+}
+
+# free space checks shared by both modes
+space_check() {
+	local free kb
+
+	free=$(df -k /overlay 2>/dev/null | awk 'NR==2 { print $4 }')
+	[ -n "$free" ] || free=$(df -k / | awk 'NR==2 { print $4 }')
+	[ "${free:-0}" -ge "$ADDON_KB" ] || fail "not enough flash: ${free:-0} KB free, the add-on needs about $ADDON_KB KB"
+	kb=$(df -k /tmp | awk 'NR==2 { print $4 }')
+	[ "${kb:-0}" -ge $((ADDON_KB * 2)) ] || fail "not enough memory in /tmp for the download"
+}
+
+case "$1" in
+install)
+	mkdir -p "$RUN"
+	# one run at a time; a second caller reports busy
+	exec 9>"$LOCK"
+	flock -n 9 || { echo busy; exit 2; }
+	install_addon
+	;;
+install-file)
+	[ -f "$2" ] && [ -f "$3" ] || { echo "usage: $0 install-file TAR SHA256SUMS" >&2; exit 1; }
+	mkdir -p "$RUN"
+	exec 9>"$LOCK"
+	flock -n 9 || { echo busy; exit 2; }
+	space_check
+	rm -rf "$WORK"
+	mkdir -p "$WORK" || fail "cannot create $WORK"
+	cp "$2" "$WORK/$ADDON" && cp "$3" "$WORK/SHA256SUMS" || fail "cannot copy the files to $WORK"
+	install_from "$(sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" /etc/g2425g-release 2>/dev/null)"
+	;;
+status)
+	cat "$STATE" 2>/dev/null || echo '{"state":"none"}'
+	;;
+*)
+	echo "usage: $0 install|status" >&2
+	exit 1
+	;;
+esac

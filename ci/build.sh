@@ -11,7 +11,8 @@
 #     toolchain  downloads, host tools and the cross toolchain
 #     image      the flash tools for the box (static mipsel), then the image
 #   bundle   dist/: install.sh, install-from-pc.sh (hashes pinned), the
-#            flash tools, the factory and sysupgrade images, SHA256SUMS and
+#            flash tools, the factory and sysupgrade images, the voice
+#            add-on (release: voice-addon.tar), SHA256SUMS and
 #            release-notes.md (changelog since the previous v* tag, then
 #            the install text); checks the image before it is published
 #   check    (only when named) the bundle's image checks on bin/ alone
@@ -67,6 +68,11 @@ if [ -z "${RELEASE:-}" ]; then
 	fi
 fi
 BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
+# The voice add-on: release images carry no Asterisk (flash budget); these
+# =m packages and the libraries they pull in that the image lacks are built
+# anyway and published as voice-addon.tar (Settings > Phone installs it)
+VOICE_ADDON=voice-addon.tar
+VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-z]+)=m$'
 
 log() { printf '\n### %s\n' "$*"; }
 die() { printf 'ci/build.sh: %s\n' "$*" >&2; exit 1; }
@@ -205,6 +211,19 @@ prepare_config() {
 		[ "$y0" = "$y1" ] || { diff <(echo "$y0") <(echo "$y1") || true; die "dropping =m packages changed the image package set"; }
 		grep -q '^CONFIG_PACKAGE_.*=m$' "$c" && die "=m packages keep coming back: $(grep '^CONFIG_PACKAGE_.*=m$' "$c" | head -3)"
 		grep -q '^CONFIG_PACKAGE_g2425g-dxs-firmware=y' "$c" && die "g2425g-dxs-firmware selected"
+		# then the voice add-on's set back as =m: kconfig adds their missing
+		# libraries as =m, and the image set must stay the same
+		local v
+		v=$(grep -E "$VOICE_ADDON_RE" "$TOP/configs/g2425g-test.diffconfig" | sed 's/=m$//')
+		[ -n "$v" ] || die "no voice add-on packages (=m asterisk*) in the diffconfig"
+		for p in $v; do
+			sed -i "/^# $p is not set\$/d" "$c"
+			echo "$p=m" >> "$c"
+		done
+		owmake defconfig >/dev/null
+		for p in $v; do grep -qx "$p=m" "$c" || die "voice add-on: $p is not =m after defconfig"; done
+		y1=$(grep '^CONFIG_PACKAGE_.*=y$' "$c" | sort)
+		[ "$y0" = "$y1" ] || { diff <(echo "$y0") <(echo "$y1") || true; die "the voice add-on changed the image package set"; }
 	fi
 	grep -q "^CONFIG_TARGET_econet_en7528_DEVICE_$DEVICE=y" "$c" || die "device not selected after defconfig"
 	log "config: $(grep -c '^CONFIG_PACKAGE_.*=y$' "$c") packages in the image, $(grep -c '^CONFIG_PACKAGE_.*=m$' "$c" || true) as modules"
@@ -306,10 +325,16 @@ stage_bundle() {
 	cp "$bin/$fac" "$bin/$sup" "$DIST/"
 	cp "$TOP/tools/flash/build/mipsel/slotcompose" "$TOP/tools/flash/build/mipsel/slotwrite" \
 	   "$TOP/tools/flash/build/mipsel/bootflag" "$DIST/"
+	local addon=
+	if [ "$FLAVOUR" = release ]; then
+		bundle_voice_addon "$sup"
+		addon=$VOICE_ADDON
+	fi
 	file "$DIST/slotcompose" 2>/dev/null | grep -q 'MIPS.*statically linked' ||
 		{ command -v file >/dev/null && die "slotcompose is not a static MIPS binary"; }
 	ISHA=$(python3 "$TOP/ci/stamp.py" "$DIST" "$RELEASE" "$BASE_URL" "$fac")
-	(cd "$DIST" && sha256sum install.sh install-from-pc.sh install-from-pc.ps1 slotcompose slotwrite bootflag "$fac" "$sup" > SHA256SUMS)
+	# shellcheck disable=SC2086
+	(cd "$DIST" && sha256sum install.sh install-from-pc.sh install-from-pc.ps1 slotcompose slotwrite bootflag "$fac" "$sup" $addon > SHA256SUMS)
 	# the pins inside install.sh must be the published hashes
 	local name pin
 	for name in slotcompose slotwrite bootflag factory; do
@@ -323,6 +348,70 @@ stage_bundle() {
 	sed -n "/^## What's new/,/^## About/p" "$DIST/release-notes.md" | head -n 40
 	sed -n '/^## Install/,/^## Manual/p' "$DIST/release-notes.md" | head -n 20
 	ls -l "$DIST"
+}
+
+# voice-addon.tar: every =m package (the add-on set and the libraries
+# kconfig added for it), PACKAGES (their names) and packages.adb, an index
+# signed with this build's key. The image's /etc/apk/keys carries the
+# matching public key (base-files), so apk on the box checks the index
+# signature and through it each package's hash: no --allow-untrusted.
+bundle_voice_addon() {
+	local sup=$1 c=$OPENWRT_DIR/.config tmp names name f n=0 kb
+	local apk=$OPENWRT_DIR/staging_dir/host/bin/apk
+	[ -x "$apk" ] || die "voice add-on: no host apk in $apk"
+	[ -s "$OPENWRT_DIR/private-key.pem" ] && [ -s "$OPENWRT_DIR/public-key.pem" ] || die "voice add-on: no build key"
+	grep -q '^CONFIG_SIGNED_PACKAGES=y' "$c" || die "voice add-on: CONFIG_SIGNED_PACKAGES is off"
+
+	# the image must trust this build's key
+	tmp=$(mktemp -d)
+	tar -xOf "$DIST/$sup" "sysupgrade-$DEVICE/root" > "$tmp/root"
+	"$OPENWRT_DIR/staging_dir/host/bin/unsquashfs4" -no-progress -d "$tmp/r" "$tmp/root" etc/apk/keys >/dev/null
+	cmp -s "$tmp/r/etc/apk/keys/public-key.pem" "$OPENWRT_DIR/public-key.pem" ||
+		die "voice add-on: the image's /etc/apk/keys/public-key.pem is not this build's key"
+	rm -rf "$tmp"
+
+	tmp=$(mktemp -d)
+	names=$(sed -n 's/^CONFIG_PACKAGE_\(.*\)=m$/\1/p' "$c")
+	local info abi
+	info=$(echo "$OPENWRT_DIR"/staging_dir/target-*/pkginfo)
+	[ -d "$info" ] || die "voice add-on: no pkginfo in the staging dir (build stage)"
+	for name in $names; do
+		# libraries with an ABI version are packaged as <name><abi>, or
+		# <name>-<abi> when the name ends in a digit (libsqlite3-0)
+		abi=$(cat "$info/$name.version" 2>/dev/null || true)
+		case "$abi" in
+		'') ;;
+		*[!A-Za-z0-9.]*) die "voice add-on: odd ABI version for $name" ;;
+		*) case "$name" in *[0-9]) name=$name-$abi ;; *) name=$name$abi ;; esac ;;
+		esac
+		# <name>-<version>.apk, the newest if bin/ holds older builds
+		f=$(find "$OPENWRT_DIR/bin/packages" "$OPENWRT_DIR/bin/targets/$TARGET/packages" -name "$name-[0-9]*.apk" -printf '%T@ %p\n' 2>/dev/null |
+			sort -rn | head -n 1 | cut -d' ' -f2-)
+		[ -n "$f" ] || die "voice add-on: no apk for $name (build stage)"
+		cp "$f" "$tmp/"
+		echo "$name" >> "$tmp/PACKAGES"
+		n=$((n + 1))
+	done
+	(cd "$tmp" && "$apk" mkndx --root "$OPENWRT_DIR" --keys-dir "$OPENWRT_DIR" --allow-untrusted \
+		--sign "$OPENWRT_DIR/private-key.pem" --output packages.adb ./*.apk >/dev/null) ||
+		die "voice add-on: apk mkndx failed"
+	# the index must verify with the public key alone, as on the box:
+	# apk in an empty root lists its packages only when the signature is good
+	# (a bad one is "UNTRUSTED signature" and an empty result)
+	mkdir -p "$tmp/k" "$tmp/root" && cp "$OPENWRT_DIR/public-key.pem" "$tmp/k/"
+	"$apk" --root "$tmp/root" add --initdb --no-scripts --repositories-file /dev/null >/dev/null 2>&1 || true
+	"$apk" --root "$tmp/root" --no-cache --repositories-file /dev/null --repository "$tmp/packages.adb" \
+		--keys-dir "$tmp/k" search asterisk > "$tmp/search.log" 2>&1 || true
+	grep -q '^asterisk-[0-9]' "$tmp/search.log" && ! grep -qi untrusted "$tmp/search.log" ||
+		die "voice add-on: packages.adb does not verify with public-key.pem: $(head -c 200 "$tmp/search.log")"
+	rm -rf "$tmp/k" "$tmp/root" "$tmp/search.log"
+	(cd "$tmp" && sha256sum ./*.apk packages.adb PACKAGES | sed 's|  \./|  |' > MANIFEST.sha256)
+	tar -cf "$DIST/$VOICE_ADDON" -C "$tmp" --owner=0 --group=0 --sort=name .
+	rm -rf "$tmp"
+	kb=$(( $(stat -c %s "$DIST/$VOICE_ADDON") / 1024 ))
+	echo "voice add-on: $n packages, $kb KB"
+	# the box's installer wants twice ADDON_KB (8000) free in /tmp: tar + unpacked
+	[ "$kb" -lt 8000 ] || die "voice add-on is $kb KB; the box's installer (ADDON_KB 8000) expects less"
 }
 
 # The release dead-man window in minutes. LIMIT in sbin/g2425g-deadman is
@@ -499,6 +588,7 @@ Firmware, and a popup) and install it with one click. By hand: use
 | slotcompose, slotwrite, bootflag | static MIPS tools the installer runs (source: tools/flash) |
 | $fac | slot-B image without the stock loader (slotcompose adds the box's own) |
 | $sup | sysupgrade image for a box that already runs OpenWrt |
+| $VOICE_ADDON | voice add-on: Asterisk for the phone port (Settings > Phone installs it) |
 | SHA256SUMS | SHA-256 of every file |
 
 Kernel image 0x$(printf %x "$kl") bytes (the stock loader takes up to $KERNEL_MAX_HEX).

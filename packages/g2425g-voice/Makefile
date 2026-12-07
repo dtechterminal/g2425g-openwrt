@@ -20,7 +20,7 @@ define Package/g2425g-voice
   CATEGORY:=Utilities
   SUBMENU:=Voice over IP
   TITLE:=G-2425G phone service (FXS line, SIP accounts, Asterisk config)
-  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +rpcd-mod-ucode +jsonfilter +g2425g-fxs +g2425g-dxs-extract
+  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +rpcd-mod-ucode +jsonfilter +g2425g-fxs +g2425g-dxs-extract +curl +ca-bundle
   PKGARCH:=all
 endef
 
@@ -58,6 +58,7 @@ define Package/g2425g-voice/install
 	$(INSTALL_DATA) ./files/voice.uc $(1)/usr/share/ucode/g2425g/voice.uc
 	$(INSTALL_BIN) ./files/voice-generate.uc $(1)/usr/libexec/g2425g-voice/generate
 	$(INSTALL_BIN) ./files/g2425g-voice.run $(1)/usr/libexec/g2425g-voice/run
+	$(INSTALL_BIN) ./files/voice-addon.sh $(1)/usr/libexec/g2425g-voice/addon
 	$(INSTALL_DATA) ./files/cortex-voice.uc $(1)/usr/share/rpcd/ucode/cortex-voice.uc
 	$(INSTALL_DATA) ./files/cortex-voice.acl.json $(1)/usr/share/rpcd/acl.d/cortex-voice.json
 endef
