@@ -1,0 +1,6 @@
+codec_evs and res_format_attr_evs are new code for this port (GPL-2.0-only),
+modelled on the port's AMR-NB modules. They link libevs-fx (package evs-fx),
+which is built from the 3GPP EVS fixed-point reference code (TS 26.452
+v16.4.0, downloaded from 3gpp.org at build time). That code carries no
+licence text of its own. EVS is patent-pooled: users are responsible for any
+codec licensing that applies where they use it.

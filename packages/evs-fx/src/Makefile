@@ -15,9 +15,9 @@ SRCS      = $(filter-out lib_enc/encoder.c lib_dec/decoder.c,$(wildcard $(addsuf
 OBJS      = $(patsubst %.c,obj/%.o,$(notdir $(SRCS)))
 
 CFLAGS   ?= -O2
-CFLAGS   += -fPIC -fvisibility=hidden -DNDEBUG -w $(addprefix -I,$(DIRS)) -I$(SHIM)
+CFLAGS   += -fPIC -fvisibility=hidden -DNDEBUG -w -MMD -MP $(addprefix -I,$(DIRS)) -I$(SHIM)
 LDFLAGS  += -shared -Wl,-soname,$(SONAME) -Wl,--gc-sections -Wl,--no-undefined -Wl,-z,defs
-LDLIBS   += -lm -lpthread
+LDLIBS   += -lm
 
 vpath %.c $(DIRS) $(SHIM)
 
@@ -33,6 +33,8 @@ $(LIB): $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 	ln -sf $(LIB) $(SONAME)
 	ln -sf $(SONAME) libevs-fx.so
+
+-include $(OBJS:.o=.d)
 
 clean:
 	rm -rf obj $(LIB) $(SONAME) libevs-fx.so

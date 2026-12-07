@@ -73,7 +73,7 @@ BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
 # =m packages and the libraries they pull in that the image lacks are built
 # anyway and published as voice-addon.tar (Settings > Phone installs it)
 VOICE_ADDON=voice-addon.tar
-VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-z]+)=m$'
+VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-z]+|libevs-fx)=m$'
 
 log() { printf '\n### %s\n' "$*"; }
 die() { printf 'ci/build.sh: %s\n' "$*" >&2; exit 1; }
@@ -164,7 +164,8 @@ prepare_feeds() {
 	find "$OPENWRT_DIR/package" -mindepth 1 -maxdepth 1 -type l -delete
 	feed_patches apply
 	(cd "$OPENWRT_DIR" && ./scripts/feeds install -a >/dev/null)
-	install -C -m 0644 "$TOP"/packages/asterisk-codec-amr/patches-asterisk/*.patch \
+	# Asterisk core patches of our codec packages (AMR-NB, EVS formats)
+	install -C -m 0644 "$TOP"/packages/asterisk-codec-*/patches-asterisk/*.patch \
 		"$OPENWRT_DIR/feeds/telephony/net/asterisk/patches/"
 	for p in "$TOP"/packages/*/; do
 		p=${p%/}

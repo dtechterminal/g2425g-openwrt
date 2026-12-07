@@ -10,7 +10,6 @@
  *
  * SPDX-License-Identifier: GPL-2.0-only (this wrapper)
  */
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,14 +23,14 @@
 #define EVS_API __attribute__((visibility("default")))
 #include "evs.h"
 
-/* Frame counter the reference code expects from its main programs */
-long frame = 0;
-
 /*
- * The basic operators keep a global Overflow flag that the codec reads
- * back, so two streams must not run at the same time.
+ * Frame counter the reference code expects from its main programs; the
+ * codec itself never reads it. The only other state shared between
+ * instances, the basic operators' Overflow and Carry flags, is
+ * thread-local (patches/110-thread-local-flags.patch), so streams run in
+ * parallel without a lock.
  */
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+long frame = 0;
 
 struct evs_encoder {
 	Encoder_State_fx st;
@@ -116,9 +115,7 @@ EVS_API struct evs_encoder *evs_encoder_new(int input_fs, int bitrate, int max_b
 	st->input_frame_fx = (Word16)(input_fs / 50);
 	st->ind_list_fx = e->indices;
 
-	pthread_mutex_lock(&lock);
 	init_encoder_fx(st);
-	pthread_mutex_unlock(&lock);
 	return e;
 }
 
@@ -129,7 +126,6 @@ EVS_API int evs_encode(struct evs_encoder *e, const short *pcm, unsigned char *o
 	Word16 bits = 0;
 
 	memcpy(data, pcm, st->input_frame_fx * sizeof(data[0]));
-	pthread_mutex_lock(&lock);
 	/* encoder.c, without channel-aware mode */
 	if (st->total_brate_fx == ACELP_13k20) {
 		st->codec_mode = MODE1;
@@ -144,8 +140,6 @@ EVS_API int evs_encode(struct evs_encoder *e, const short *pcm, unsigned char *o
 	evs_enc_fx(st, data, st->input_frame_fx);
 	indices_to_serial(st, out, &bits);
 	reset_indices_enc_fx(st);
-	frame++;
-	pthread_mutex_unlock(&lock);
 	return bits;
 }
 
@@ -158,9 +152,7 @@ EVS_API void evs_encoder_free(struct evs_encoder *e)
 {
 	if (!e)
 		return;
-	pthread_mutex_lock(&lock);
 	destroy_encoder_fx(&e->st);
-	pthread_mutex_unlock(&lock);
 	free(e);
 }
 
@@ -192,7 +184,7 @@ EVS_API struct evs_decoder *evs_decoder_new(int output_fs)
 	return d;
 }
 
-/* One frame through the decoder, as EVS_RX_GetSamples() does; called locked */
+/* One frame through the decoder, as EVS_RX_GetSamples() does */
 static void decode_frame(struct evs_decoder *d, unsigned char *bits, Word16 nbits, Word16 amrwb_io,
 	Word16 frame_type, Word16 q, short *pcm)
 {
@@ -246,7 +238,6 @@ EVS_API int evs_decode(struct evs_decoder *d, const unsigned char *payload, int 
 	if (!payload || len <= 0 || len > 0x7fff || max_frames <= 0)
 		return -1;
 
-	pthread_mutex_lock(&lock);
 	for (; following && frames < max_frames; index++) {
 		bool amrwb_io = false, q = true;
 		uint16_t frame_type = 0, nbits = 0;
@@ -268,18 +259,13 @@ EVS_API int evs_decode(struct evs_decoder *d, const unsigned char *payload, int 
 			continue;
 		decode_frame(d, bits, (Word16)nbits, amrwb_io, (Word16)frame_type, q, pcm + frames * samples);
 		frames++;
-		frame++;
 	}
-	pthread_mutex_unlock(&lock);
 	return bad ? -1 : frames * samples;
 }
 
 EVS_API int evs_decode_lost(struct evs_decoder *d, short *pcm)
 {
-	pthread_mutex_lock(&lock);
 	decode_frame(d, NULL, 0, 0, 0, 0, pcm);
-	frame++;
-	pthread_mutex_unlock(&lock);
 	return d->st.output_frame_fx;
 }
 
@@ -287,10 +273,7 @@ EVS_API void evs_decoder_free(struct evs_decoder *d)
 {
 	if (!d)
 		return;
-	if (d->started) {
-		pthread_mutex_lock(&lock);
+	if (d->started)
 		destroy_decoder(&d->st);
-		pthread_mutex_unlock(&lock);
-	}
 	free(d);
 }

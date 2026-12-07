@@ -42,7 +42,9 @@ export const CODECS = {
 	g726: 'G.726',
 	gsm: 'GSM-FR',
 	ilbc: 'iLBC',
-	opus: 'Opus'
+	opus: 'Opus',
+	amr: 'AMR',
+	evs: 'EVS'
 };
 
 export const TRANSPORTS = [ 'udp', 'tcp', 'tls' ];

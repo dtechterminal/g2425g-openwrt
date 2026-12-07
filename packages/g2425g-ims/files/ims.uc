@@ -237,7 +237,8 @@ export function jio_pjsip_fragment(p) {
 		'transport=transport-ims-tls\n' +
 		'context=ims-in\n' +
 		'disallow=all\n' +
-		'allow=amr\n' +		// AMR-NB first (IMS); G.711 for the local/FXS leg
+		'allow=evs\n' +		// EVS first: Jio answers it Jio-to-Jio (HD+)
+		'allow=amr\n' +		// then AMR-NB (IMS); G.711 for the local/FXS leg
 		'allow=ulaw\n' +
 		'allow=alaw\n' +
 		'100rel=require\n' +

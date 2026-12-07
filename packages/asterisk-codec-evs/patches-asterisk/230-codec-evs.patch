@@ -1,0 +1,95 @@
+From: G-2425G OpenWrt port
+Subject: [PATCH] Register a built-in EVS format
+
+EVS (3GPP TS 26.441), RTP clock 16 kHz, 20 ms frames. Appended after
+AMR-NB (220-codec-amr-nb.patch) so the existing codec IDs stay. The
+transcoder and SDP attributes are in asterisk-codec-evs, which advertises
+the format only while it is loaded.
+
+--- a/include/asterisk/format_cache.h
++++ b/include/asterisk/format_cache.h
+@@ -219,6 +219,11 @@
+ extern struct ast_format *ast_format_amr;
+ 
+ /*!
++ * \brief Built-in cached EVS format.
++ */
++extern struct ast_format *ast_format_evs;
++
++/*!
+  * \brief Built-in cached Codec 2 format.
+  */
+ extern struct ast_format *ast_format_codec2;
+--- a/main/codec_builtin.c
++++ b/main/codec_builtin.c
+@@ -803,6 +803,31 @@
+ 	.get_length = amr_length,
+ };
+ 
++static int evs_samples(struct ast_frame *frame)
++{
++	/* One 20 ms frame per RTP packet, as the codec module sends and Jio
++	 * sends; the decoder counts the frames of a header-full payload. */
++	return frame->datalen >= 1 ? 320 : 0;
++}
++
++static int evs_length(unsigned int samples)
++{
++	/* Upper bound: a header-full 128 kbit/s frame per 20 ms. */
++	return ((samples + 319) / 320) * 321;
++}
++
++static struct ast_codec evs = {
++	.name = "evs",
++	.description = "EVS",
++	.type = AST_MEDIA_TYPE_AUDIO,
++	.sample_rate = 16000,
++	.minimum_ms = 20,
++	.maximum_ms = 20,
++	.default_ms = 20,
++	.samples_count = evs_samples,
++	.get_length = evs_length,
++};
++
+ static struct ast_codec jpeg = {
+ 	.name = "jpeg",
+ 	.description = "JPEG image",
+@@ -1027,6 +1052,7 @@
+ 	res |= CODEC_REGISTER_AND_CACHE_NAMED("silk16", silk16);
+ 	res |= CODEC_REGISTER_AND_CACHE_NAMED("silk24", silk24);
+ 	res |= CODEC_REGISTER_AND_CACHE(amr);
++	res |= CODEC_REGISTER_AND_CACHE(evs);
+ 
+ 	return res;
+ }
+--- a/main/format_cache.c
++++ b/main/format_cache.c
+@@ -226,6 +226,11 @@
+ struct ast_format *ast_format_amr;
+ 
+ /*!
++ * \brief Built-in cached EVS format.
++ */
++struct ast_format *ast_format_evs;
++
++/*!
+  * \brief Built-in cached codec2 format.
+  */
+ struct ast_format *ast_format_codec2;
+@@ -346,6 +351,7 @@
+ 	ao2_replace(ast_format_g719, NULL);
+ 	ao2_replace(ast_format_opus, NULL);
+ 	ao2_replace(ast_format_amr, NULL);
++	ao2_replace(ast_format_evs, NULL);
+ 	ao2_replace(ast_format_codec2, NULL);
+ 	ao2_replace(ast_format_jpeg, NULL);
+ 	ao2_replace(ast_format_png, NULL);
+@@ -440,6 +446,8 @@
+ 		ao2_replace(ast_format_opus, format);
+ 	} else if (!strcmp(name, "amr")) {
+ 		ao2_replace(ast_format_amr, format);
++	} else if (!strcmp(name, "evs")) {
++		ao2_replace(ast_format_evs, format);
+ 	} else if (!strcmp(name, "jpeg")) {
+ 		ao2_replace(ast_format_jpeg, format);
+ 	} else if (!strcmp(name, "png")) {

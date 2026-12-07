@@ -159,7 +159,7 @@ ok(index(all, 'protocol=tlsv1_2') >= 0, 'quirk: TLS 1.2 transport');
 ok(index(all, 'P-Access-Network-Info)=GPON') >= 0, 'quirk: P-Access-Network-Info GPON');
 ok(index(all, 'P-Preferred-Identity)=') >= 0, 'quirk: P-Preferred-Identity');
 ok(index(all, 'username=FAKESERIAL0001') >= 0, 'quirk: Digest username = serial');
-ok(index(all, 'allow=amr') >= 0, 'quirk: AMR offered first');
+ok(index(all, 'allow=evs\nallow=amr\n') >= 0, 'quirk: EVS offered first, then AMR');
 ok(index(all, '+91') >= 0, 'quirk: +91 rewrite in dialplan');
 // the password must appear ONLY in the auth section, never in the summary:
 ok(index(frag.auth, 'FAKEPW') >= 0, 'password in auth section');

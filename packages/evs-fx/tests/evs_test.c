@@ -10,6 +10,9 @@
  *   evs_test stack in.raw                     encode + decode + concealment in a
  *                                             thread with Asterisk's 240 KB stack;
  *                                             prints the deepest use
+ *   evs_test par N RATE in.raw ref.mime ref.raw
+ *                                             N threads encode and decode at once;
+ *                                             each must match the references
  *
  * SPDX-License-Identifier: GPL-2.0-only
  */
@@ -198,6 +201,95 @@ static int stack(const char *in)
 	return job.rc ? die("encode/decode in the thread failed") : 0;
 }
 
+struct par_job {
+	int rate;
+	const char *in;
+	unsigned char *ref_bits, *ref_pcm;
+	long ref_bits_len, ref_pcm_len;
+	int rc;
+};
+
+static unsigned char *slurp(const char *path, long *len)
+{
+	FILE *f = fopen(path, "rb");
+	unsigned char *buf;
+
+	if (!f)
+		return NULL;
+	fseek(f, 0, SEEK_END);
+	*len = ftell(f);
+	rewind(f);
+	buf = malloc(*len ? *len : 1);
+	if (buf && fread(buf, 1, *len, f) != (size_t)*len) {
+		free(buf);
+		buf = NULL;
+	}
+	fclose(f);
+	return buf;
+}
+
+/* encode the input and decode the reference bitstream, comparing as it goes */
+static void *par_run(void *arg)
+{
+	struct par_job *job = arg;
+	struct evs_encoder *e = evs_encoder_new(FS, job->rate, 1);
+	struct evs_decoder *d = evs_decoder_new(FS);
+	FILE *fi = fopen(job->in, "rb");
+	unsigned char frame[EVS_MAX_FRAME_BYTES];
+	short pcm[SAMPLES], out[8 * SAMPLES];
+	long bpos = strlen(MAGIC) + 4, ppos = 0;
+	size_t n;
+
+	job->rc = 1;
+	if (!e || !d || !fi)
+		return NULL;
+	while ((n = fread(pcm, sizeof(short), SAMPLES, fi)) > 0) {
+		int bits, bytes, got;
+
+		if (n < SAMPLES)
+			memset(pcm + n, 0, (SAMPLES - n) * sizeof(short));
+		bits = evs_encode(e, pcm, frame);
+		bytes = (bits + 7) / 8;
+		if (bpos + 1 + bytes > job->ref_bits_len || job->ref_bits[bpos] != rate_index(bits) ||
+			memcmp(job->ref_bits + bpos + 1, frame, bytes))
+			return NULL;
+		got = evs_decode(d, job->ref_bits + bpos + 1, bytes, 0, out, 8);
+		if (got != SAMPLES || ppos + got * 2 > job->ref_pcm_len ||
+			memcmp(job->ref_pcm + ppos, out, got * 2))
+			return NULL;
+		bpos += 1 + bytes;
+		ppos += got * 2;
+	}
+	fclose(fi);
+	evs_encoder_free(e);
+	evs_decoder_free(d);
+	job->rc = bpos == job->ref_bits_len && ppos == job->ref_pcm_len ? 0 : 1;
+	return NULL;
+}
+
+static int par(int threads, int rate, const char *in, const char *ref_bits, const char *ref_pcm)
+{
+	struct par_job jobs[16];
+	pthread_t t[16];
+	long bl, pl;
+	unsigned char *b = slurp(ref_bits, &bl), *p = slurp(ref_pcm, &pl);
+	int i, bad = 0;
+
+	if (!b || !p || threads < 1 || threads > 16)
+		return die("par setup");
+	for (i = 0; i < threads; i++) {
+		jobs[i] = (struct par_job) { rate, in, b, p, bl, pl, 1 };
+		if (pthread_create(&t[i], NULL, par_run, &jobs[i]))
+			return die("pthread_create");
+	}
+	for (i = 0; i < threads; i++) {
+		pthread_join(t[i], NULL);
+		bad += jobs[i].rc;
+	}
+	printf("par: %d threads at %d bit/s, %d differ from the reference\n", threads, rate, bad);
+	return bad != 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 6 && !strcmp(argv[1], "enc"))
@@ -208,6 +300,8 @@ int main(int argc, char **argv)
 		return fuzz(atoi(argv[2]));
 	if (argc == 3 && !strcmp(argv[1], "stack"))
 		return stack(argv[2]);
-	fprintf(stderr, "usage: evs_test enc RATE BAND in.raw out.mime | dec in.mime out.raw [hf] | fuzz N | stack in.raw\n");
+	if (argc == 7 && !strcmp(argv[1], "par"))
+		return par(atoi(argv[2]), atoi(argv[3]), argv[4], argv[5], argv[6]);
+	fprintf(stderr, "usage: evs_test enc RATE BAND in.raw out.mime | dec in.mime out.raw [hf] | fuzz N | stack in.raw | par N RATE in.raw ref.mime ref.raw\n");
 	return 2;
 }

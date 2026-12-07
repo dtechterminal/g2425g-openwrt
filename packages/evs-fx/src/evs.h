@@ -2,9 +2,9 @@
  * libevs-fx: frame-at-a-time EVS (3GPP TS 26.441) for RTP, on the 3GPP
  * fixed-point code (TS 26.452). One encoder or decoder per media stream.
  *
- * Audio is 16-bit PCM at 8, 16, 32 or 48 kHz; one frame is 20 ms. Every
- * call takes one library-wide lock: the 3GPP code keeps global state (the
- * Overflow flag of its basic operators), so streams run one at a time.
+ * Audio is 16-bit PCM at 8, 16, 32 or 48 kHz; one frame is 20 ms. Each
+ * encoder or decoder must be used by one thread at a time; different ones
+ * may run in parallel.
  *
  * SPDX-License-Identifier: GPL-2.0-only (this wrapper)
  */

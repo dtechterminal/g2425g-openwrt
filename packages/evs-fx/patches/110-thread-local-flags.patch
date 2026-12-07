@@ -1,0 +1,30 @@
+Make the basic operators' Overflow and Carry flags thread-local: they are
+the only state the codec shares between encoder and decoder instances, so
+with them per thread, streams can run in parallel without a lock.
+
+--- a/basic_op/basop32.h
++++ b/basic_op/basop32.h
+@@ -51,8 +51,8 @@
+  | $Id $
+  |___________________________________________________________________________|
+ */
+-extern Flag Overflow;
+-extern Flag Carry;
++extern __thread Flag Overflow;
++extern __thread Flag Carry;
+ 
+ #define BASOP_SATURATE_WARNING_ON
+ #define BASOP_SATURATE_WARNING_OFF
+--- a/basic_op/basop32.c
++++ b/basic_op/basop32.c
+@@ -146,8 +146,8 @@
+  |   Constants and Globals                                                   |
+  |___________________________________________________________________________|
+ */
+-Flag Overflow = 0;
+-Flag Carry = 0;
++__thread Flag Overflow = 0;
++__thread Flag Carry = 0;
+ 
+ 
+ /*___________________________________________________________________________

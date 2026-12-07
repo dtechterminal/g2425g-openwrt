@@ -162,6 +162,7 @@ const cases = [
 	[ { transport: 'TLS' }, [] ],
 	[ { expiry: '30' }, [ 'expiry' ] ],
 	[ { codec: 'alaw,ulaw' }, [] ],
+	[ { codec: 'evs,amr,ulaw' }, [] ],
 	[ { codec: 'alaw speex' }, [ 'codec' ] ],
 	[ { dtmf_mode: 'rfc2833' }, [ 'dtmf_mode' ] ],
 	[ { registrar_port: '70000' }, [ 'registrar_port' ] ],
