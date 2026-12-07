@@ -1,0 +1,62 @@
+{
+	"main": {
+		"enabled": "1",
+		"region": "in"
+	},
+	"lines": {
+		"line0": {
+			"enabled": "1",
+			"outgoing_account": "sip1"
+		}
+	},
+	"accounts": {
+		"sip0": {
+			"enabled": "1",
+			"registrar": "2001:db8::10",
+			"user": "1000",
+			"password": "fake-pw-0",
+			"line": "line0"
+		},
+		"sip1": {
+			"enabled": "1",
+			"registrar": "v6only.example.invalid",
+			"user": "+15550101",
+			"auth_user": "auth-1@example.invalid",
+			"password": "fake-pw-1",
+			"line": "line0"
+		},
+		"sip2": {
+			"enabled": "1",
+			"registrar": "dual.example.invalid",
+			"user": "2000",
+			"password": "fake-pw-2",
+			"line": "line0"
+		},
+		"sip3": {
+			"enabled": "1",
+			"registrar": "tls.example.invalid",
+			"ip_version": "6",
+			"transport": "tls",
+			"user": "3000",
+			"password": "fake-pw-3",
+			"line": "line0"
+		}
+	},
+	"_resolve": {
+		"v6only.example.invalid": { "v4": false, "v6": true },
+		"dual.example.invalid": { "v4": true, "v6": true }
+	},
+	"_opts": {
+		"lan": {
+			"ip": "192.168.1.254",
+			"cidr": "192.168.1.0/24"
+		},
+		"wan": {
+			"ip": "198.51.100.2",
+			"cidr": "198.51.100.0/24"
+		},
+		"wan6": {
+			"ip": "2001:db8:1::2"
+		}
+	}
+}

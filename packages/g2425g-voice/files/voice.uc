@@ -42,6 +42,10 @@ export const CODECS = {
 };
 
 export const TRANSPORTS = [ 'udp', 'tcp', 'tls' ];
+/* address family an account registers over; auto: IPv6 when the server
+ * is an IPv6 literal, or a name with only IPv6 addresses (or with both,
+ * and the WAN has no IPv4) */
+export const IP_VERSIONS = [ 'auto', '4', '6' ];
 export const DTMF_MODES = [ 'rfc4733', 'inband', 'info', 'auto' ];
 export const SOURCES = [ 'manual', 'tr069' ];
 export const MAX_ACCOUNTS = 4;
@@ -67,7 +71,7 @@ export const ACCOUNT_FIELDS = [
 	'enabled', 'registrar', 'registrar_port', 'proxy', 'proxy_port',
 	'outbound_proxy', 'outbound_proxy_port', 'domain', 'user', 'auth_user',
 	'password', 'display_name', 'transport', 'expiry', 'codec', 'dtmf_mode',
-	'line'
+	'line', 'ip_version'
 ];
 
 /* indications.conf zones shipped with Asterisk 23 */
@@ -154,6 +158,7 @@ const CHECK = {
 		return [ v, null ];
 	},
 	number_opt: (v) => (v == '' || match(v, /^[0-9+*#]{1,32}$/)) ? [ v, null ] : [ v, 'digits, + * # only (up to 32)' ],
+	ip_version: (v) => (lc(v) in IP_VERSIONS) ? [ lc(v), null ] : [ v, 'must be auto, 4 or 6' ],
 	transport: (v) => (lc(v) in TRANSPORTS) ? [ lc(v), null ] : [ v, 'must be udp, tcp or tls' ],
 	expiry: (v) => (match(v, /^[0-9]+$/) && +v >= 60 && +v <= 86400) ? [ '' + +v, null ] : [ v, 'must be 60-86400 seconds' ],
 	dtmf_mode: (v) => (lc(v) in DTMF_MODES) ? [ lc(v), null ] : [ v, 'must be rfc4733, inband, info or auto' ],
@@ -195,6 +200,7 @@ const ACCOUNT_SPEC = {
 	password: [ 'password', '' ],
 	display_name: [ 'display_name', '' ],
 	transport: [ 'transport', 'udp' ],
+	ip_version: [ 'ip_version', 'auto' ],
 	expiry: [ 'expiry', '3600' ],
 	codec: [ 'codec', [ 'alaw', 'ulaw' ] ],
 	dtmf_mode: [ 'dtmf_mode', 'rfc4733' ],
@@ -347,6 +353,42 @@ export function esc(v) {
 	return replace(str(v), ';', '\\;');
 }
 
+function is_ipv6_literal(h) {
+	return index(h, ':') >= 0;
+}
+
+function is_ipv4_literal(h) {
+	return match(h, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/) != null;
+}
+
+function bare_host(h) {
+	return replace(replace(h, '[', ''), ']', '');
+}
+
+/*
+ * account_family(a, opts) -> '4' or '6'
+ *   The host the REGISTER goes to (outbound proxy, else registrar) decides.
+ *   opts.resolve(host) -> { v4: bool, v6: bool } or null (unknown): the
+ *   generator looks names up; host tests pass a table.
+ *   opts.wan.ip: the WAN has IPv4.
+ */
+export function account_family(a, opts) {
+	if (a.ip_version in [ '4', '6' ])
+		return a.ip_version;
+
+	let h = bare_host(a.outbound_proxy != '' ? a.outbound_proxy : a.registrar);
+
+	if (is_ipv6_literal(h)) return '6';
+	if (is_ipv4_literal(h)) return '4';
+
+	let r = opts?.resolve ? opts.resolve(h) : null;
+
+	if (r?.v6 && (!r?.v4 || !opts?.wan?.ip))
+		return '6';
+
+	return '4';
+}
+
 function default_port(transport) {
 	return transport == 'tls' ? '5061' : '5060';
 }
@@ -443,6 +485,9 @@ export function render(cfg, opts) {
 		}
 	}
 
+	for (let a in accounts)
+		a.family = account_family(a, opts);
+
 	/* ---- addresses: LAN for local endpoints, WAN for accounts ---- */
 	let any = (M.bind == 'any');
 	let lan_ip = opts?.lan?.ip;
@@ -452,20 +497,32 @@ export function render(cfg, opts) {
 		push(warnings, `no IPv4 address on interface ${M.lan_interface}: SIP binds to 127.0.0.1 only`);
 		lan_ip = '127.0.0.1';
 	}
-	if (!any && length(accounts) && !wan_ip)
+	let v4_accounts = filter(accounts, (a) => a.family == '4');
+	let v6_accounts = filter(accounts, (a) => a.family == '6');
+	let wan_ip6 = any ? null : opts?.wan6?.ip;
+
+	if (!any && length(v4_accounts) && !wan_ip)
 		push(warnings, `no IPv4 address on interface ${M.wan_interface}: accounts register from the LAN address`);
+	if (!any && length(v6_accounts) && !wan_ip6)
+		push(warnings, `no IPv6 address on interface ${M.wan_interface}: IPv6 accounts bind to all addresses (::)`);
 
 	/* scope of an account: where its SIP and RTP bind */
 	let acc_ip = any ? null : (wan_ip ?? lan_ip);
 	let acc_scope = any ? '' : (wan_ip ? 'wan' : 'lan');
 	let tname = (scope, t) => 'transport' + (scope != '' ? `-${scope}` : '') + (t != 'udp' || scope == '' ? `-${t}` : '');
+	/* IPv6: one transport per protocol, on the WAN's IPv6 address when it
+	 * has one (source routing then picks that uplink), else on :: */
+	let tname6 = (t) => `transport-ipv6-${t}`;
+	let acc_tr = (a) => a.family == '6' ? tname6(a.transport) : tname(acc_scope, a.transport);
 
 	/* ---- pjsip.conf ---- */
 	let used = {};
 
 	if (!any || sp) used[tname(any ? '' : 'lan', 'udp')] = [ any ? '0.0.0.0' : lan_ip, 'udp' ];
-	for (let a in accounts)
+	for (let a in v4_accounts)
 		used[tname(acc_scope, a.transport)] = [ any ? '0.0.0.0' : acc_ip, a.transport ];
+	for (let a in v6_accounts)
+		used[tname6(a.transport)] = [ wan_ip6 ?? '::', a.transport ];
 
 	let p = header('pjsip.conf') + '\n[global]\ntype=global\nuser_agent=G-2425G OpenWrt\n';
 
@@ -498,7 +555,7 @@ export function render(cfg, opts) {
 	for (let a in accounts) {
 		let n = a.name;
 		let t = a.transport;
-		let tr = tname(acc_scope, t);
+		let tr = acc_tr(a);
 		let rport = a.registrar_port != '' ? a.registrar_port : default_port(t);
 		let domain = a.domain != '' ? a.domain : a.registrar;
 		let contact_host = a.proxy != '' ? a.proxy : a.registrar;
@@ -536,7 +593,10 @@ export function render(cfg, opts) {
 			p += `outbound_auth=${n}-auth\n`;
 		if (obp != '')
 			p += `outbound_proxy=${esc(obp)}\n`;
-		p += media(acc_ip);
+		if (a.family == '6')
+			p += media(wan_ip6) + 'rtp_ipv6=yes\n';
+		else
+			p += media(acc_ip);
 		p += `dtmf_mode=${a.dtmf_mode}\ndirect_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\n\n`;
 
 		p += `[${n}]\ntype=identify\nendpoint=${n}\n`;
@@ -544,7 +604,7 @@ export function render(cfg, opts) {
 		for (let h in [ a.registrar, a.proxy, a.outbound_proxy ]) {
 			if (h == '' || seen[h]) continue;
 			seen[h] = true;
-			p += `match=${esc(replace(replace(h, '[', ''), ']', ''))}\n`;
+			p += `match=${esc(bare_host(h))}\n`;
 		}
 	}
 

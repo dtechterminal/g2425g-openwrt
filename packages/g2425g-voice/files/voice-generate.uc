@@ -13,6 +13,9 @@
 //
 // SIP binds to the address of g2425g-voice.main.lan_interface (accounts:
 // main.wan_interface when it has one), read from netifd at each run.
+// Accounts whose server is IPv6 (ip_version, or auto: an IPv6 literal or a
+// name with only AAAA records) bind to the global IPv6 address of
+// main.wan_interface, of its DHCPv6 child <wan>_6, or of <wan>6, else ::.
 // Enabling lan_softphone without a password generates one (UCI, 0600);
 // it is never printed or logged.
 //
@@ -138,6 +141,46 @@ function iface_addr(conn, name) {
 	return { ip: a.address, cidr: `${join('.', net)}/${bits}` };
 }
 
+/* { ip } with the first global IPv6 address of a netifd interface, or null */
+function iface_addr6(conn, name) {
+	for (let n in [ name, `${name}_6`, `${name}6` ]) {
+		let st = conn?.call(`network.interface.${n}`, 'status');
+
+		if (!st?.up) continue;
+		for (let a in st['ipv6-address'] ?? [])
+			if (match(a?.address ?? '', /^[23][0-9a-fA-F]{0,3}:/))
+				return { ip: a.address };
+	}
+
+	return null;
+}
+
+/* DNS answer for host: { v4, v6 } (busybox nslookup through the local
+ * resolver), null when the name does not resolve. host is a valid_host()
+ * name: letters, digits, '-' and '.' only. */
+let dns_cache = {};
+
+function resolve(host) {
+	if (exists(dns_cache, host)) return dns_cache[host];
+	if (!match(host, /^[A-Za-z0-9.-]+$/)) return null;
+
+	let r = { v4: false, v6: false };
+	let p = fs.popen(`nslookup '${host}' 2>/dev/null`, 'r');
+	let named = false;
+
+	for (let l in split(p?.read('all') ?? '', '\n')) {
+		if (match(l, /^Name:/)) { named = true; continue; }
+		let m = named ? match(l, /^Address( [0-9]+)?:[ \t]*([0-9A-Fa-f:.]+)/) : null;
+
+		if (!m) continue;
+		if (index(m[2], ':') >= 0) r.v6 = true;
+		else r.v4 = true;
+	}
+	p?.close();
+
+	return (dns_cache[host] = (r.v4 || r.v6) ? r : null);
+}
+
 /* 20 characters from /dev/urandom, no look-alikes */
 function random_password() {
 	const A = 'abcdefghijkmnpqrstuvwxyzACDEFGHJKLMNPQRTUVWXYZ2346789';
@@ -212,13 +255,14 @@ if (!check && cfg.softphone && voice.bool(cfg.softphone.enabled) && (cfg.softpho
 let conn = ubusmod.connect();
 let lan = iface_addr(conn, main.value.lan_interface);
 let wan = iface_addr(conn, main.value.wan_interface);
+let wan6 = iface_addr6(conn, main.value.wan_interface);
 
 conn?.disconnect();
 
 let ims_warnings = [];
 let ims = ims_opts(ims_warnings);
 let r = voice.render(cfg, {
-	lan, wan,
+	lan, wan, wan6, resolve,
 	stock_indications: fs.readfile(`${STOCK}/indications.conf`),
 	stock_asterisk: fs.readfile(`${STOCK}/asterisk.conf`),
 	etcdir: ETCDIR,
@@ -230,6 +274,7 @@ out.accounts = r.accounts;
 out.softphone = r.softphone;
 out.lan_ip = lan?.ip;
 out.wan_ip = wan?.ip;
+out.wan_ip6 = wan6?.ip;
 out.warnings = [ ...r.warnings, ...ims_warnings ];
 out.ims = r.ims;
 

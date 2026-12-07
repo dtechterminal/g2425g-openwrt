@@ -794,7 +794,7 @@ const methods = {
 			registrar: 'host', registrar_port: 5060, proxy: 'host', proxy_port: 5060,
 			outbound_proxy: 'host', outbound_proxy_port: 5060, domain: 'host',
 			user: 'user', auth_user: 'user', password: 'pass', clear_password: false,
-			display_name: 'name', transport: 'udp', expiry: 3600, codec: [],
+			display_name: 'name', transport: 'udp', ip_version: 'auto', expiry: 3600, codec: [],
 			dtmf_mode: 'rfc4733', line: 'line0',
 			source: 'manual', sources: {}, keep_source: false,
 			commit: false

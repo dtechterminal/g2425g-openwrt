@@ -21,13 +21,22 @@ const stock = {
 	etcdir: '/var/etc/g2425g-voice/asterisk'
 };
 
+/* _opts from the fixture; _resolve: host -> { v4, v6 }, the DNS answers */
+function fopts(cfg) {
+	let o = { ...stock, ...(cfg._opts ?? {}) };
+
+	if (cfg._resolve)
+		o.resolve = (h) => cfg._resolve[h];
+	return o;
+}
+
 for (let f in sort(fs.lsdir(`${dir}/fixtures`))) {
 	let m = match(f, /^(.*)\.json$/);
 	if (!m) continue;
 
 	let name = m[1];
 	let cfg = json(fs.readfile(`${dir}/fixtures/${f}`));
-	let r = voice.render(cfg, { ...stock, ...(cfg._opts ?? {}) });
+	let r = voice.render(cfg, fopts(cfg));
 	let out = { ...r.files, 'summary.json': sprintf('%.J\n', { accounts: r.accounts, lines: r.lines, warnings: r.warnings }) };
 	let edir = `${dir}/expected/${name}`;
 
@@ -60,7 +69,7 @@ ok(index(voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), stock).fi
 function fx(name) {
 	let cfg = json(fs.readfile(`${dir}/fixtures/${name}.json`));
 
-	return voice.render(cfg, { ...stock, ...(cfg._opts ?? {}) });
+	return voice.render(cfg, fopts(cfg));
 }
 
 let sp = fx('softphone-only');
@@ -228,6 +237,56 @@ if (h?.fragment) {
 	ok(index(ir.files['modules.conf'], 'noload=res_pjsip_outbound_registration.so') < 0, 'IMS: outbound registration loaded');
 	ok(index(join('\n', ir.warnings), 'fake') < 0 && length(filter(ir.warnings, (w) => match(w, /replaced by the IMS profile/))) == 1, 'IMS: warning names the account only');
 }
+
+/* IPv6 accounts */
+let v6 = fx('ipv6'), v6p = v6.files['pjsip.conf'];
+let v6cfg = json(fs.readfile(`${dir}/fixtures/ipv6.json`));
+let section = (txt, name, typ) => {
+	let i = index(txt, `[${name}]\ntype=${typ}\n`);
+	if (i < 0) return '';
+	let rest = substr(txt, i + 1);
+	let j = index(rest, '\n[');
+	return j < 0 ? rest : substr(rest, 0, j);
+};
+
+ok(index(v6p, '[transport-ipv6-udp]\ntype=transport\nprotocol=udp\nbind=[2001:db8:1::2]:5060\n') >= 0, 'ipv6: UDP transport on the WAN IPv6 address');
+ok(index(v6p, '[transport-ipv6-tls]\ntype=transport\nprotocol=tls\nbind=[2001:db8:1::2]:5061\n') >= 0, 'ipv6: TLS transport on the WAN IPv6 address');
+ok(index(v6p, '[transport-wan]\ntype=transport\nprotocol=udp\nbind=198.51.100.2:5060\n') >= 0, 'ipv6: the IPv4 account keeps its WAN transport');
+ok(index(section(v6p, 'sip0', 'registration'), 'transport=transport-ipv6-udp\n') >= 0, 'ipv6: literal registrar uses the IPv6 transport');
+ok(index(section(v6p, 'sip0', 'registration'), 'server_uri=sip:[2001:db8::10]:5060\n') >= 0, 'ipv6: literal in brackets');
+ok(index(section(v6p, 'sip1', 'registration'), 'transport=transport-ipv6-udp\n') >= 0, 'ipv6: AAAA-only name uses the IPv6 transport');
+ok(index(section(v6p, 'sip2', 'registration'), 'transport=transport-wan\n') >= 0, 'ipv6: dual-stack name stays on IPv4 while the WAN has IPv4');
+ok(index(section(v6p, 'sip3', 'registration'), 'transport=transport-ipv6-tls\n') >= 0, 'ipv6: ip_version 6 forces IPv6');
+for (let n in [ 'sip0', 'sip1', 'sip3' ]) {
+	let e = section(v6p, n, 'endpoint');
+	ok(index(e, 'rtp_ipv6=yes\n') >= 0 && index(e, 'media_address=2001:db8:1::2\n') >= 0 && index(e, '198.51.100.2') < 0, `ipv6: ${n} RTP over IPv6 from the WAN address`);
+}
+ok(index(section(v6p, 'sip2', 'endpoint'), 'rtp_ipv6') < 0 && index(section(v6p, 'sip2', 'endpoint'), 'media_address=198.51.100.2\n') >= 0, 'ipv6: IPv4 account RTP unchanged');
+ok(index(section(v6p, 'sip0', 'identify'), 'match=2001:db8::10\n') >= 0, 'ipv6: identify matches the bare address');
+ok(length(v6.warnings) == 0, 'ipv6: no warnings with a WAN IPv6 address');
+
+/* no WAN IPv6 address yet: bind ::, no media_address, a warning */
+let nw = voice.render(v6cfg, { ...fopts(v6cfg), wan6: null }), nwp = nw.files['pjsip.conf'];
+ok(index(nwp, '[transport-ipv6-udp]\ntype=transport\nprotocol=udp\nbind=[::]:5060\n') >= 0, 'ipv6: :: without a WAN IPv6 address');
+ok(index(section(nwp, 'sip0', 'endpoint'), 'media_address') < 0 && index(section(nwp, 'sip0', 'endpoint'), 'rtp_ipv6=yes\n') >= 0, 'ipv6: no media_address without a WAN IPv6 address');
+ok(length(filter(nw.warnings, (w) => match(w, /no IPv6 address on interface wan/))) == 1, 'ipv6: warning without a WAN IPv6 address');
+
+/* IPv6-only WAN: dual-stack names go IPv6, no IPv4 transport for accounts */
+let n4 = voice.render(v6cfg, { ...fopts(v6cfg), wan: null });
+ok(index(section(n4.files['pjsip.conf'], 'sip2', 'registration'), 'transport=transport-ipv6-udp\n') >= 0, 'ipv6: dual-stack name goes IPv6 when the WAN has no IPv4');
+ok(length(filter(n4.warnings, (w) => match(w, /no IPv4 address on interface/))) == 0, 'ipv6: no IPv4 warning when every account is IPv6');
+
+/* bind any: IPv6 transports on :: */
+v6cfg.main.bind = 'any';
+let bap = voice.render(v6cfg, fopts(v6cfg)).files['pjsip.conf'];
+ok(index(bap, 'bind=[::]:5060\n') >= 0 && index(bap, 'bind=0.0.0.0:5060\n') >= 0, 'ipv6: bind any listens on :: and 0.0.0.0');
+ok(index(section(bap, 'sip0', 'endpoint'), 'media_address') < 0, 'ipv6: bind any sets no media address');
+
+/* account_family */
+ok(voice.account_family({ ip_version: 'auto', outbound_proxy: '[2001:db8::7]', registrar: '192.0.2.1' }, {}) == '6', 'family: the outbound proxy decides');
+ok(voice.account_family({ ip_version: '4', outbound_proxy: '', registrar: '2001:db8::1' }, {}) == '4', 'family: ip_version 4 wins');
+ok(voice.account_family({ ip_version: 'auto', outbound_proxy: '', registrar: 'x.example.invalid' }, { resolve: () => null }) == '4', 'family: unresolved name stays IPv4');
+ok(voice.validate_account({ ip_version: '5' }).errors.ip_version != null && voice.validate_account({}).value.ip_version == 'auto', 'ip_version: validation and default');
 
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);

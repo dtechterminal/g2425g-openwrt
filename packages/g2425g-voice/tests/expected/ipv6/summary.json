@@ -1,0 +1,13 @@
+{
+	"accounts": [
+		"sip0",
+		"sip1",
+		"sip2",
+		"sip3"
+	],
+	"lines": [
+		"line0"
+	],
+	"warnings": [
+	]
+}

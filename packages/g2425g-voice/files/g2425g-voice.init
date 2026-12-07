@@ -197,12 +197,12 @@ service_stopped() {
 reload_service() {
 	local before after changed
 
-	before="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.lan_ip' -e '@.wan_ip' 2>/dev/null | tr '\n' ' ')"
+	before="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.lan_ip' -e '@.wan_ip' -e '@.wan_ip6' 2>/dev/null | tr '\n' ' ')"
 	start
 	asterisk_running || return 0
 	[ "$(jsonfilter -i "$STATE_DIR/render.json" -e '@.state')" = generated ] || return 0
 
-	after="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.lan_ip' -e '@.wan_ip' 2>/dev/null | tr '\n' ' ')"
+	after="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.lan_ip' -e '@.wan_ip' -e '@.wan_ip6' 2>/dev/null | tr '\n' ' ')"
 	changed="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.changed[*]' | tr '\n' ' ')"
 	[ -n "$changed" ] || [ "$before" != "$after" ] || return 0
 
@@ -239,6 +239,9 @@ service_triggers() {
 	wan="$(uci -q get g2425g-voice.main.wan_interface)"
 	procd_add_interface_trigger "interface.*" "${lan:-lan}" /etc/init.d/g2425g-voice reload
 	procd_add_interface_trigger "interface.*" "${wan:-wan}" /etc/init.d/g2425g-voice reload
+	# IPv6 accounts: the WAN's DHCPv6 child (PPPoE: wan_6) or a separate wan6
+	procd_add_interface_trigger "interface.*" "${wan:-wan}_6" /etc/init.d/g2425g-voice reload
+	procd_add_interface_trigger "interface.*" "${wan:-wan}6" /etc/init.d/g2425g-voice reload
 }
 
 retry() {
