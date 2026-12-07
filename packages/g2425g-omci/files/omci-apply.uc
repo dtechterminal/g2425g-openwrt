@@ -199,7 +199,7 @@ if (w2 && w2.vid) {
 	conns.omci_2_wan2 = {
 		kind: 'ip',
 		addressing: w2.proto == 'static' ? 'static' : 'dhcp',
-		services: w2.service ?? 'IPTV',
+		services: w2.service ?? 'VOIP',
 		vlan: `${w2.vid}`,
 		path: `OMCI VLAN ${w2.vid}`
 	};
@@ -210,7 +210,7 @@ if (w2 && w2.vid) {
 let used = {};
 
 c.foreach('network', 'interface', (s) => {
-	if (type(s.device) == 'string' && !(s['.name'] in [ 'wan', 'iptv' ])) used[s.device] = s['.name'];
+	if (type(s.device) == 'string' && s['.name'] != 'wan') used[s.device] = s['.name'];
 });
 
 let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: 'pon0', wan: w, used });

@@ -768,7 +768,7 @@ static void test_provisioning(struct omci_ctx *ctx, const char *tmp)
 	OK(strstr(json, "\"single_tagged\":\"drop\"") != NULL, "other single tags dropped");
 	OK(strstr(json, "{\"name\":\"internet\",\"vid\":4051,\"device\":\"pon0.4051\",\"proto\":\"pppoe\",\"omci\":true,"
 		      "\"network_vid\":2513}") != NULL, "internet WAN on pon0.4051");
-	OK(strstr(json, "{\"name\":\"wan2\",\"vid\":4052,\"device\":\"pon0.4052\",\"proto\":\"dhcp\",\"service\":\"IPTV\","
+	OK(strstr(json, "{\"name\":\"wan2\",\"vid\":4052,\"device\":\"pon0.4052\",\"proto\":\"dhcp\",\"service\":\"VOIP\","
 		      "\"omci\":false") != NULL, "second WAN 4052 listed, not passed by the OLT");
 	OK(strstr(json, "\"multicast\":[{\"gem_port\":2047,\"from\":\"224.0.0.0\",\"to\":\"239.255.255.255\"}]") != NULL,
 	   "multicast flow");

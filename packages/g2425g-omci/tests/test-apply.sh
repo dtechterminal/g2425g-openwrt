@@ -35,8 +35,9 @@ FW='"firewall":{"wan":{".type":"zone",".index":1,"name":"wan","network":["wan","
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe","username":"u","password":"p"}},'"$FW"'}'
 ok 'd["network"]["wan"]["device"] == "pon0.4051" and d["network"]["wan"]["proto"] == "pppoe"' "WAN moved to pon0.4051, PPPoE"
 ok 'd["network"]["wan"]["username"] == "u" and d["network"]["wan"]["password"] == "p"' "local PPPoE credentials kept"
-ok 'd["network"]["iptv"]["device"] == "pon0.4052" and d["network"]["iptv"]["proto"] == "dhcp"' "DHCP WAN on pon0.4052 (network.iptv)"
-ok '"iptv" in d["firewall"]["wan"]["network"]' "iptv joined the wan zone"
+ok 'd["network"]["voip"]["device"] == "pon0.4052" and d["network"]["voip"]["proto"] == "dhcp" and "iptv" not in d["network"]' "voice VLAN on pon0.4052 (network.voip)"
+ok 'd["network"]["voip"]["ip4table"] == "5052" and d["network"]["voip"]["peerdns"] == "0" and "defaultroute" not in d["network"]["voip"]' "voice VLAN: own routing table, no DNS, never the default route"
+ok '"voip" in d["firewall"]["wan"]["network"]' "voip joined the wan zone"
 ok 'any(s.get("direction") == "upstream" and s.get("network") == "wan" for s in d["igmpproxy"].values())' "IGMP proxy upstream = wan (multicast on VLAN 4051)"
 ok 'd["firewall"]["isp_iptv_mcast"]["dest_ip"] == "224.0.0.0/4"' "multicast firewall rule"
 cp "$tmp/root/uci.json" "$tmp/first.json"
@@ -45,9 +46,17 @@ G2425G_CWMP_TEST_ROOT="$tmp/root" G2425G_OMCI_STATE="$tmp/state" G2425G_OMCI_TES
 	LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$tmp/mods" "$here/../files/omci-apply.uc" 2>"$tmp/err"
 ok 'not any(a["changed"].values())' "idempotent: second run changes nothing"
 
-# a "voip" interface (the ISP's pre-configuration) already on pon0.4052: no iptv on top
-run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0.4051","proto":"pppoe","username":"u"},"voip":{".type":"interface",".index":1,"device":"pon0.4052","proto":"dhcp"}},'"$FW"'}'
-ok '"iptv" not in d["network"] and d["network"]["voip"]["device"] == "pon0.4052"' "no second interface on the voice VLAN"
+# an existing "voip" on pon0.4052 (e.g. from the ISP's pre-configuration) gets the routing table
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0.4051","proto":"pppoe","username":"u"},"voip":{".type":"interface",".index":1,"device":"pon0.4052","proto":"dhcp","defaultroute":"1"}},'"$FW"'}'
+ok 'd["network"]["voip"]["ip4table"] == "5052" and "defaultroute" not in d["network"]["voip"] and "iptv" not in d["network"]' "existing voip interface updated, nothing stacked"
+
+# an old "iptv" on pon0.4052 (before the VOIP default, not migrated): no voip stacked on it
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0.4051","proto":"pppoe","username":"u"},"iptv":{".type":"interface",".index":1,"device":"pon0.4052","proto":"dhcp"}},'"$FW"'}'
+ok '"voip" not in d["network"] and d["network"]["iptv"]["device"] == "pon0.4052"' "no voip stacked on an old iptv interface"
+
+# another interface the owner put on pon0.4052: no voip on top
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0.4051","proto":"pppoe","username":"u"},"mine":{".type":"interface",".index":1,"device":"pon0.4052","proto":"static"}},'"$FW"'}'
+ok '"voip" not in d["network"] and d["network"]["mine"]["proto"] == "static"' "no second interface on the owner's VLAN interface"
 ok 'any("already used" in n for n in a["notes"])' "the reason is noted"
 
 # no PPPoE user name yet: WAN left alone

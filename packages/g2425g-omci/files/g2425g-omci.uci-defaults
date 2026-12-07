@@ -1,0 +1,49 @@
+#!/bin/sh
+# Up to 2026-12 the second fibre VLAN (4052 by default) was set up as
+# IPTV: interface "iptv" on pon0.4052, DHCP, default route and DNS
+# included. On Tata Play that VLAN carries the landline (its
+# pre-configuration file calls it VOIP), and once the OLT opened it the
+# DHCP default route took the Internet traffic away from PPPoE. Here an
+# install that still has the old default becomes a voice VLAN:
+# g2425g-omci.wan.wan2_service VOIP, network.iptv on that VLAN renamed
+# "voip" with its own routing table (1000 + VLAN, as the planner does)
+# and no DNS for the router. A second VLAN the owner set up some other
+# way (another VLAN, service or device) is left alone.
+
+vid=$(uci -q get g2425g-omci.wan.wan2_vlan)
+[ "$vid" = 4052 ] && [ "$(uci -q get g2425g-omci.wan.wan2_service)" = IPTV ] || exit 0
+
+uci set g2425g-omci.wan.wan2_service=VOIP
+uci commit g2425g-omci
+
+[ "$(uci -q get network.iptv.device)" = "pon0.$vid" ] || exit 0
+[ "$(uci -q get network.iptv.proto)" = dhcp ] || exit 0
+uci -q get network.voip >/dev/null && exit 0
+
+table=$((1000 + vid))
+uci rename network.iptv=voip
+uci set network.voip.ip4table=$table
+uci set network.voip.ip6table=$table
+uci set network.voip.peerdns=0
+uci -q delete network.voip.defaultroute
+uci commit network
+
+# the wan zone listed "iptv"
+for z in $(uci -q show firewall | sed -n 's/^firewall\.\([^.=]*\)=zone$/\1/p'); do
+	nets=$(uci -q get firewall.$z.network) || continue
+	case " $nets " in *" iptv "*) ;; *) continue ;; esac
+	uci -q delete firewall.$z.network
+	for n in $nets; do
+		[ "$n" = iptv ] && n=voip
+		uci add_list firewall.$z.network="$n"
+	done
+done
+uci commit firewall
+
+# an IGMP proxy upstream on "iptv" (multicast comes on the Internet VLAN)
+for s in $(uci -q show igmpproxy | sed -n 's/^igmpproxy\.\([^.=]*\)\.network=.iptv.$/\1/p'); do
+	uci set igmpproxy.$s.network=wan
+done
+[ -f /etc/config/igmpproxy ] && uci commit igmpproxy
+
+exit 0

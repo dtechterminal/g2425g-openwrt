@@ -141,7 +141,7 @@ void config_defaults(struct config *cfg)
 	snprintf(cfg->internet_proto, sizeof(cfg->internet_proto), "pppoe");
 	cfg->wan2_vlan = 4052;
 	snprintf(cfg->wan2_proto, sizeof(cfg->wan2_proto), "dhcp");
-	snprintf(cfg->wan2_service, sizeof(cfg->wan2_service), "IPTV");
+	snprintf(cfg->wan2_service, sizeof(cfg->wan2_service), "VOIP");
 	for (unsigned i = 0; i < NLAN; i++)
 		snprintf(cfg->lan_ifname[i], sizeof(cfg->lan_ifname[i]), "lan%u", i + 1);
 	memcpy(cfg->sw, stock, sizeof(stock));

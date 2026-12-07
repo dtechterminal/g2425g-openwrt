@@ -16,7 +16,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-omci
 PKG_VERSION:=0.1
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -78,6 +78,8 @@ define Package/g2425g-omci/install
 	$(INSTALL_CONF) ./files/g2425g-omci.config $(1)/etc/config/g2425g-omci
 	$(INSTALL_BIN) ./files/g2425g-omci.init $(1)/etc/init.d/g2425g-omci
 	$(INSTALL_DATA) ./files/g2425g-omci.hotplug $(1)/etc/hotplug.d/iface/50-g2425g-omci
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_DATA) ./files/g2425g-omci.uci-defaults $(1)/etc/uci-defaults/90-g2425g-omci-voip
 endef
 
 $(eval $(call KernelPackage,g2425g-omci))
