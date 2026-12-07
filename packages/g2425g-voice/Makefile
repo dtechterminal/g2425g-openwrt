@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-voice
 PKG_VERSION:=1.0
-PKG_RELEASE:=12
+PKG_RELEASE:=13
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -29,8 +29,8 @@ define Package/g2425g-voice/description
  an optional LAN softphone of the G-2425G phone port. The service
  /etc/init.d/g2425g-voice loads the FXS stack, renders Asterisk's
  pjsip.conf, extensions.conf, en75xx.conf and modules.conf into tmpfs and
- runs Asterisk on them; the rpcd object cortex.voice exposes status and
- validated setters to the web UI. Does nothing until
+ runs Asterisk on them; the rpcd object cortex.voice exposes status,
+ the call log and validated setters to the web UI. Does nothing until
  g2425g-voice.main.enabled=1; Asterisk itself is a separate package.
 endef
 
@@ -59,6 +59,7 @@ define Package/g2425g-voice/install
 	$(INSTALL_BIN) ./files/voice-generate.uc $(1)/usr/libexec/g2425g-voice/generate
 	$(INSTALL_BIN) ./files/g2425g-voice.run $(1)/usr/libexec/g2425g-voice/run
 	$(INSTALL_BIN) ./files/voice-addon.sh $(1)/usr/libexec/g2425g-voice/addon
+	$(INSTALL_BIN) ./files/calllog.sh $(1)/usr/libexec/g2425g-voice/calllog
 	$(INSTALL_DATA) ./files/cortex-voice.uc $(1)/usr/share/rpcd/ucode/cortex-voice.uc
 	$(INSTALL_DATA) ./files/cortex-voice.acl.json $(1)/usr/share/rpcd/acl.d/cortex-voice.json
 endef

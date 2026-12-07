@@ -20,6 +20,10 @@
 # FXS kernel stack is only loaded once the boot is marked healthy (see
 # $RUN). Disabling (main.enabled=0) unloads the FXS stack again once
 # Asterisk has exited; stop/restart leave it loaded.
+#
+# The call log (main.call_log, default on) is Asterisk's CDRs as CSV in
+# tmpfs; $CALLLOG brings the flash copy back at start, saves it at stop
+# and, as the procd instance "calllog", trims and saves it hourly.
 
 START=95
 STOP=05
@@ -27,6 +31,7 @@ USE_PROCD=1
 
 GEN=/usr/libexec/g2425g-voice/generate
 RUN=/usr/libexec/g2425g-voice/run
+CALLLOG=/usr/libexec/g2425g-voice/calllog
 ETCDIR=/var/etc/g2425g-voice/asterisk
 STATE_DIR=/var/run/g2425g-voice
 FW_DIR=/lib/firmware/airoha-voice
@@ -144,6 +149,9 @@ start_service() {
 
 	render || { set_state failed "generator failed"; return 1; }
 	state="$(jsonfilter -i "$STATE_DIR/render.json" -e '@.state')"
+	# the call log: its directory, the flash copy back after a reboot, or
+	# both copies deleted when call_log=0
+	$CALLLOG start
 
 	if [ "$state" = disabled ]; then
 		set_state disabled ""
@@ -181,12 +189,22 @@ start_service() {
 	procd_set_param stdout 0
 	procd_set_param stderr 1
 	procd_close_instance
+
+	# trims the call log and copies it to flash at most hourly
+	if [ "$state" = generated ] && [ "$(uci -q get g2425g-voice.main.call_log)" != 0 ]; then
+		procd_open_instance calllog
+		procd_set_param command "$CALLLOG" keeper
+		procd_set_param respawn 3600 60 0
+		procd_close_instance
+	fi
 }
 
 # a clean stop (restart, shutdown) with the line up: the stack survived,
 # so this is not a crash for the run wrapper's crash-loop guard
 stop_service() {
 	[ -c "$FXS_DEV" ] && rm -f /etc/g2425g-voice/fxs-load-attempt
+	# the call log to flash (when kept) before a restart or reboot
+	[ -x "$CALLLOG" ] && $CALLLOG save
 	return 0
 }
 

@@ -11,7 +11,8 @@
 //              picks the PeriodicInformInterval bounds, set_mode sets it
 //   set_account{ id?, <fields>?, sources?, commit? }
 //   del_account{ id, commit? }
-//   set_voice  { enabled?, config_source?, region?, ..., commit? }
+//   set_voice  { enabled?, config_source?, region?, ..., call_log?,
+//              call_log_keep?, commit? }
 //   set_line   { id?, <fields>?, commit? }
 //   set_service{ enabled, commit? }      g2425g-voice.main.enabled
 //   set_softphone { enabled?, username?, extension?, line_extension?,
@@ -29,6 +30,13 @@
 //   install_addon {}           download and install the voice add-on of this
 //              release (Asterisk; /usr/libexec/g2425g-voice/addon) in the
 //              background; status.addon reports its progress
+//   call_log   { limit? }      -> { ok, enabled, keep, available, seen, missed,
+//              calls: [ { id, time, direction, answered, status, number,
+//              name, duration, account, device } ] } newest first (read ACL;
+//              g2425g.voice call_list())
+//   call_log_seen {}           the newest missed call has been seen: status
+//              and call_log count missed calls after it (call_log.missed)
+//   clear_call_log {}          delete the call log (RAM and flash copy)
 //
 // Writes go through rpcd's own "uci" object with the caller's
 // ubus_rpc_session, i.e. they are staged in the caller's session exactly
@@ -40,7 +48,7 @@
 // Passwords are write-only: status reports password_set, never the value.
 'use strict';
 
-import { readfile, access, lsdir, popen, stat } from 'fs';
+import { readfile, writefile, access, lsdir, popen, stat, unlink, mkdir } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import * as voice from 'g2425g.voice';
@@ -64,6 +72,11 @@ const DXS_EXTRACT = '/usr/sbin/g2425g-dxs-extract';
 const ADDON = '/usr/libexec/g2425g-voice/addon';
 const ADDON_STATE = '/var/run/g2425g-voice/addon.json';
 const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
+/* the call log helper (trim, flash copy) and the "seen up to" mark */
+const CALLLOG = '/usr/libexec/g2425g-voice/calllog';
+const CALLS_SEEN = '/var/run/g2425g-voice/calls.seen';
+const CDR_MODULE = '/usr/lib/asterisk/modules/cdr_custom.so';
+const CALLS_MAX = 200;
 /* the CWMP firewall includes; $STATE/status.json names them, these are
  * the fallback for a g2425g-cwmp without status.json */
 const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
@@ -182,6 +195,43 @@ function pushed_record() {
 	return { summary: read_json('/etc/g2425g-cwmp/pushed-summary.json'), log: slice(log, -100) };
 }
 
+/* the calls of the call log (RAM, else the flash copy before the service
+ * brought it back), cached while the file is unchanged */
+let calls_cache = null;
+
+function call_log_calls() {
+	let path = access(voice.CALL_LOG) ? voice.CALL_LOG : voice.CALL_LOG_KEEP;
+	let st = stat(path);
+	let key = st ? `${path}:${st.size}:${st.mtime}` : null;
+
+	if (!key)
+		return [];
+	if (calls_cache?.key != key)
+		calls_cache = { key, calls: voice.call_list(voice.parse_call_log(readfile(path))) };
+
+	return calls_cache.calls;
+}
+
+function calls_seen() {
+	return +(trim(readfile(CALLS_SEEN) ?? '0')) || 0;
+}
+
+function call_log_state(m) {
+	let on = (m?.call_log ?? '1') == '1';
+	let seen = calls_seen();
+	let calls = on ? call_log_calls() : [];
+
+	return {
+		enabled: on,
+		keep: (m?.call_log_keep ?? '1') == '1',
+		/* the voice add-on has the CDR backend (older add-ons do not) */
+		available: access(CDR_MODULE) ? true : false,
+		seen,
+		missed: length(filter(calls, (c) => c.status == 'missed' && c.time > seen)),
+		total: length(calls)
+	};
+}
+
 function status() {
 	let c = cursor();
 	let out = { voice: {}, cwmp: {}, accounts: [], lines: [] };
@@ -199,6 +249,7 @@ function status() {
 		out.voice.rtp_end = m.rtp_end;
 		out.voice.wan_interface = m.wan_interface;
 		out.voice.lan_interface = m.lan_interface;
+		out.call_log = call_log_state(m);
 		/* the interfaces SIP can register through (Settings > Phone: a
 		 * provider's separate voice connection, e.g. a VLAN) */
 		out.voice.interfaces = [];
@@ -775,7 +826,8 @@ function set_voice(req) {
 	if (!c.load(VCONF))
 		return err('package g2425g-voice is not installed');
 
-	for (let k in [ 'enabled', 'config_source', 'region', 'sip_port', 'rtp_start', 'rtp_end', 'bind', 'test_extensions', 'lan_interface', 'wan_interface' ])
+	for (let k in [ 'enabled', 'config_source', 'region', 'sip_port', 'rtp_start', 'rtp_end', 'bind', 'test_extensions', 'lan_interface', 'wan_interface',
+	                'call_log', 'call_log_keep' ])
 		if (a[k] != null) values[k] = to_str(a[k]);
 
 	let v = voice.validate_main({ ...(c.get_all(VCONF, 'main') ?? {}), ...values });
@@ -885,8 +937,52 @@ function install_addon() {
 	return { ok: true, state: 'starting', busy: true };
 }
 
+function call_log(req) {
+	let c = cursor();
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+
+	let m = voice.validate_main(c.get_all(VCONF, 'main') ?? {}).value;
+	let st = call_log_state(m);
+	let limit = +(req.args?.limit ?? CALLS_MAX);
+
+	if (!(limit >= 1 && limit <= CALLS_MAX)) limit = CALLS_MAX;
+
+	return { ok: true, ...st, calls: st.enabled ? slice(call_log_calls(), 0, limit) : [] };
+}
+
+function call_log_seen() {
+	let newest = filter(call_log_calls(), (c) => c.status == 'missed')[0];
+	let t = newest?.time ?? 0;
+
+	if (t > calls_seen()) {
+		mkdir(VSTATE, 0700);
+		writefile(CALLS_SEEN, `${t}\n`);
+	}
+
+	return { ok: true, seen: calls_seen(), missed: 0 };
+}
+
+function clear_call_log() {
+	if (access(CALLLOG, 'x'))
+		system(`${CALLLOG} clear`);
+	else
+		for (let f in [ voice.CALL_LOG, voice.CALL_LOG_KEEP, CALLS_SEEN ])
+			unlink(f);
+	calls_cache = null;
+
+	return { ok: !access(voice.CALL_LOG) && !access(voice.CALL_LOG_KEEP) };
+}
+
 const methods = {
 	status: { call: () => status() },
+
+	call_log: { args: { limit: 200 }, call: call_log },
+
+	call_log_seen: { call: () => call_log_seen() },
+
+	clear_call_log: { call: () => clear_call_log() },
 
 	install_addon: { call: () => install_addon() },
 
@@ -930,7 +1026,7 @@ const methods = {
 
 	set_voice: {
 		args: { enabled: false, config_source: 'generated', region: 'us', sip_port: 5060, rtp_start: 10000, rtp_end: 10200,
-			bind: 'lan', test_extensions: false, lan_interface: 'lan', wan_interface: 'wan', commit: false },
+			bind: 'lan', test_extensions: false, lan_interface: 'lan', wan_interface: 'wan', call_log: false, call_log_keep: false, commit: false },
 		call: set_voice
 	},
 

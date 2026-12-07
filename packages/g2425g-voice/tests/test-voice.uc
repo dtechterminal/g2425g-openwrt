@@ -339,6 +339,53 @@ ok(voice.account_family({ ip_version: '4', outbound_proxy: '', registrar: '2001:
 ok(voice.account_family({ ip_version: 'auto', outbound_proxy: '', registrar: 'x.example.invalid' }, { resolve: () => null }) == '4', 'family: unresolved name stays IPv4');
 ok(voice.validate_account({ ip_version: '5' }).errors.ip_version != null && voice.validate_account({}).value.ip_version == 'auto', 'ip_version: validation and default');
 
+/* call log: rendering */
+let cl_cfg = json(fs.readfile(`${dir}/fixtures/basic.json`));
+let cl_on = voice.render(cl_cfg, fopts(cl_cfg)).files;
+let cl_off = voice.render({ ...cl_cfg, main: { ...cl_cfg.main, call_log: '0' } }, fopts(cl_cfg)).files;
+ok(index(cl_on['cdr_custom.conf'], `${voice.CALL_LOG} => 1,\${CDR(start,u)},`) >= 0, 'call log: cdr_custom mapping to CALL_LOG');
+ok(index(cl_on['cdr_custom.conf'], '${CSV_QUOTE(${CDR(linkedid)})},${CDR(sequence)}\n') >= 0, 'call log: linkedid and sequence last');
+ok(index(voice.CALL_LOG_FORMAT, ';') < 0, 'call log: no ";" in the mapping (a comment to Asterisk)');
+ok(index(cl_on['cdr.conf'], 'enable=yes\nunanswered=yes\n') >= 0 && index(cl_on['modules.conf'], 'noload=cdr_custom.so') < 0, 'call log on: CDRs on');
+ok(index(cl_off['cdr.conf'], 'enable=no\n') >= 0 && index(cl_off['cdr_custom.conf'], '=>') < 0 && index(cl_off['modules.conf'], 'noload=cdr_custom.so\n') >= 0,
+	'call log off: no CDRs, no mapping, module not loaded');
+ok(voice.validate_main({ call_log: 'x' }).errors.call_log != null && voice.validate_main({}).value.call_log == '1' &&
+	voice.validate_main({}).value.call_log_keep == '1', 'call_log: validation and defaults');
+
+/* call log: CSV */
+ok(join('|', voice.csv_fields('1,"a ""q"", b",,"",x')) == '1|a "q", b|||x', 'csv: quotes, commas, empty fields');
+ok(voice.csv_fields('"open') == null, 'csv: unterminated quote');
+
+/* call log: records -> calls */
+let recs = voice.parse_call_log(fs.readfile(`${dir}/fixtures/calls.csv`));
+ok(length(recs) == 10, `call log: 10 format-1 records parsed (${length(recs)})`);
+let calls = voice.call_list(recs);
+let byn = {};
+for (let c in calls) byn[c.id] = c;
+ok(length(calls) == 7, `call log: 7 calls (handset lifted without dialling dropped) (${length(calls)})`);
+ok(calls[0].time >= calls[1].time && calls[0].id == '1733650000.14', 'call log: newest first');
+let c1 = byn['1733650000.1'];
+ok(c1?.direction == 'in' && c1.answered && c1.status == 'answered' && c1.device == 'line0' && c1.account == 'sip0' && c1.duration == 42 &&
+	c1.number == '5550100' && c1.name == '', 'call log: incoming, rang two phones, the phone port answered');
+let c2 = byn['1733650000.4'];
+ok(c2?.direction == 'in' && !c2.answered && c2.status == 'missed' && c2.name == 'Jane Doe' && c2.number == '5550111' && c2.device == null,
+	'call log: missed incoming call with a caller name');
+let c3 = byn['1733650000.6'];
+ok(c3?.direction == 'out' && c3.answered && c3.number == '5550122' && c3.device == 'line0' && c3.account == 'sip0' && c3.duration == 65,
+	'call log: outgoing from the phone port');
+ok(byn['1733650000.8'] == null, 'call log: lifting the handset is not a call');
+let c5 = byn['1733650000.9'];
+ok(c5?.direction == 'internal' && c5.answered && c5.number == '600' && c5.device == 'webphone', 'call log: echo test is internal');
+let c6 = byn['1733650000.10'];
+ok(c6?.direction == 'out' && c6.status == 'busy' && c6.device == 'webphone' && c6.account == 'sip0', 'call log: busy outgoing from the web phone');
+let c7 = byn['1733650000.12'];
+ok(c7?.direction == 'in' && c7.account == 'ims-test' && c7.name == 'Bob "B" Smith, Esq' && c7.number == '+15550144', 'call log: IMS endpoint, quoted name');
+let c8 = byn['1733650000.14'];
+ok(c8?.direction == 'internal' && c8.device == 'line0' && c8.account == null, 'call log: phone port rings the web phone (internal)');
+ok(voice.call_party('PJSIP/ims-test-0000000c')?.id == 'ims-test' && voice.call_party('EN75XX/1-00000001')?.id == 'line1' &&
+	voice.call_party('') == null, 'call_party: endpoint names with "-", lines');
+ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_call_log(null)) == 0, 'call log: empty');
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

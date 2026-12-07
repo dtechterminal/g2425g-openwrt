@@ -5,7 +5,8 @@
 //
 // Renders the Asterisk configuration for the G-2425G phone port from
 // /etc/config/g2425g-voice into ETCDIR (tmpfs):
-//   pjsip.conf extensions.conf en75xx.conf rtp.conf modules.conf (generated)
+//   pjsip.conf extensions.conf en75xx.conf rtp.conf modules.conf http.conf
+//   cdr.conf cdr_custom.conf                     (generated; the call log)
 //   indications.conf asterisk.conf               (stock file, one line changed)
 //   every other /etc/asterisk/*.conf              (symlink to the stock file)
 // /etc/init.d/g2425g-voice runs Asterisk with "-C ETCDIR/asterisk.conf".
@@ -44,7 +45,8 @@ import * as voice from 'g2425g.voice';
 
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const STOCK = '/etc/asterisk';
-const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'indications.conf', 'asterisk.conf' ];
+const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'cdr.conf', 'cdr_custom.conf',
+	'indications.conf', 'asterisk.conf' ];
 const SRTP_MODULE = '/usr/lib/asterisk/modules/res_srtp.so';
 const CONF = 'g2425g-voice';
 const DELTA = '/var/run/g2425g-voice/uci-delta';

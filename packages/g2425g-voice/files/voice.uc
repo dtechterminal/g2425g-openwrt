@@ -56,6 +56,18 @@ export const MAX_ACCOUNTS = 4;
 export const TEST_EXTENSIONS = [ '600', '601' ];
 export const FXS_DEVICE = '/dev/en75xx-fxs';
 
+/* the call log: cdr_custom appends one CSV line per CDR (format 1, see
+ * CALL_LOG_FORMAT) to CALL_LOG in tmpfs; /usr/libexec/g2425g-voice/calllog
+ * trims it and keeps a copy on flash */
+export const CALL_LOG = '/var/log/g2425g-voice/calls.csv';
+export const CALL_LOG_KEEP = '/etc/g2425g-voice/calls.csv';
+/* the fields of a format 1 line, after the leading "1" */
+export const CALL_LOG_FIELDS = [ 'start', 'answer', 'end', 'billsec', 'disposition', 'clid', 'src', 'dst', 'dcontext',
+	'channel', 'dstchannel', 'lastapp', 'uniqueid', 'linkedid', 'sequence' ];
+const CALL_LOG_RAW = [ 'start', 'answer', 'end', 'billsec', 'sequence' ];
+export const CALL_LOG_FORMAT = '1,' + join(',', map(CALL_LOG_FIELDS, (f) =>
+	(f in CALL_LOG_RAW) ? `\${CDR(${f}${f in [ 'start', 'answer', 'end' ] ? ',u' : ''})}` : `\${CSV_QUOTE(\${CDR(${f})})}`));
+
 /* TR-069 ManagementServer.PeriodicInformInterval bounds, in seconds. They
  * live here because cortex.voice (this package) validates the interval
  * too and cannot import g2425g.cwmp (package g2425g-cwmp, optional);
@@ -235,7 +247,13 @@ const MAIN_SPEC = {
 	lan_interface: [ 'iface', 'lan' ],
 	wan_interface: [ 'iface', 'wan' ],
 	/* 600 echo test, 601 test tone */
-	test_extensions: [ 'enabled', '1' ]
+	test_extensions: [ 'enabled', '1' ],
+	/* call history: Asterisk writes a CSV line per call (CALL_LOG, RAM);
+	 * 0 turns it off and deletes what was kept */
+	call_log: [ 'enabled', '1' ],
+	/* also keep a copy on flash (CALL_LOG_KEEP) so it survives a reboot:
+	 * written when the service stops and at most hourly, only if it changed */
+	call_log_keep: [ 'enabled', '1' ]
 };
 
 /* the LAN-only softphone account (section lan_softphone) */
@@ -872,7 +890,28 @@ export function render(cfg, opts) {
 		h += 'enabled=no\n';
 	if (!length(accounts) && !ims)
 		mo += 'noload=res_pjsip_outbound_registration.so\n';
+
+	/* ---- the call log: CDRs, one CSV line each, to CALL_LOG ---- */
+	let logging = (M.call_log == '1');
+
+	mo += 'noload=cdr_manager.so\n';
+	if (!logging)
+		mo += 'noload=cdr_custom.so\n';
 	mo += custom_include('modules.conf');
+
+	/* unanswered: also calls nothing was dialled for (rejected, or the
+	 * echo test); the parser drops a handset lifted and put down again */
+	let cdr = header('cdr.conf') + `\n[general]\nenable=${logging ? 'yes' : 'no'}\n`;
+
+	if (logging)
+		cdr += 'unanswered=yes\ncongestion=yes\nendbeforehexten=yes\nbatch=no\n';
+	cdr += custom_include('cdr.conf');
+
+	let cdrc = header('cdr_custom.conf') + '\n[mappings]\n';
+
+	if (logging)
+		cdrc += `${CALL_LOG} => ${CALL_LOG_FORMAT}\n`;
+	cdrc += custom_include('cdr_custom.conf');
 
 	/* ---- rtp.conf ---- */
 	let r = header('rtp.conf') + `\n[general]\nrtpstart=${M.rtp_start}\nrtpend=${M.rtp_end}\nstrictrtp=yes\n`;
@@ -883,7 +922,9 @@ export function render(cfg, opts) {
 		'en75xx.conf': e,
 		'rtp.conf': r,
 		'modules.conf': mo,
-		'http.conf': h
+		'http.conf': h,
+		'cdr.conf': cdr,
+		'cdr_custom.conf': cdrc
 	};
 
 	/* ---- indications.conf: the stock file with our default country ---- */
@@ -1090,6 +1131,182 @@ export function ims_handoff(mode, env_text, fragment_fn, handoff) {
 			return { warning: `ims: fragment has no ${k}, IMS profile not rendered` };
 
 	return { fragment: f, account, line };
+}
+
+/*
+ * The call log. CALL_LOG holds Asterisk's CDRs, one CSV line each (format
+ * 1: CALL_LOG_FORMAT). Asterisk writes one CDR per pair of channels it
+ * bridged or tried to: an incoming call that rings the phone port and two
+ * Web Phone tabs leaves three, all with the linkedid of the call. The
+ * calls are rebuilt from those groups.
+ */
+
+/* one CSV line -> [ fields ] or null; RFC 4180 quoting ("" inside "...") */
+export function csv_fields(l) {
+	let out = [];
+	let rest = l;
+
+	for (let n = 0; n < 64; n++) {
+		let m, v;
+
+		if (substr(rest, 0, 1) == '"') {
+			m = match(rest, /^"(([^"]|"")*)"(,|$)/);
+			if (!m) return null;
+			v = replace(m[1], '""', '"');
+		}
+		else {
+			m = match(rest, /^([^,"]*)(,|$)/);
+			if (!m) return null;
+			v = m[1];
+		}
+
+		push(out, v);
+		if (m[length(m) - 1] == '')
+			return out;
+		rest = substr(rest, length(m[0]));
+	}
+
+	return null;
+}
+
+/* CALL_LOG text -> [ { <CALL_LOG_FIELDS> } ], unknown formats skipped */
+export function parse_call_log(text) {
+	let out = [];
+
+	for (let l in split(text ?? '', '\n')) {
+		l = rtrim(l, '\r');
+		if (substr(l, 0, 2) != '1,') continue;
+
+		let f = csv_fields(l);
+
+		if (!f || length(f) != length(CALL_LOG_FIELDS) + 1) continue;
+
+		let r = {};
+
+		for (let i, k in CALL_LOG_FIELDS)
+			r[k] = f[i + 1];
+		for (let k in [ 'start', 'answer', 'end' ])
+			r[k] = int(+r[k] || 0);
+		r.billsec = int(+r.billsec || 0);
+		r.sequence = int(+r.sequence || 0);
+		if (r.start <= 0 || r.channel == '') continue;
+		push(out, r);
+	}
+
+	return out;
+}
+
+/* a channel name -> { kind: line|webphone|softphone|account|other, id } */
+export function call_party(ch) {
+	let m;
+
+	if (ch == null || ch == '')
+		return null;
+	if ((m = match(ch, /^EN75XX\/([0-9]+)/)))
+		return { kind: 'line', id: `line${m[1]}` };
+	/* PJSIP/<endpoint>-<8 hex digits>; IMS endpoints have a '-' too */
+	if ((m = match(ch, /^PJSIP\/(.+)-[0-9a-f]{8}$/)) || (m = match(ch, /^PJSIP\/(.+)$/))) {
+		if (m[1] in [ 'webphone', 'softphone' ])
+			return { kind: m[1], id: m[1] };
+		return { kind: 'account', id: m[1] };
+	}
+
+	return { kind: 'other', id: split(ch, '/')[0] };
+}
+
+const LOCAL_KINDS = [ 'line', 'webphone', 'softphone' ];
+
+/* '"Name" <number>' -> [ name, number ] */
+function clid_parts(clid) {
+	let m = match(clid ?? '', /^"(.*)" <([^>]*)>$/);
+
+	if (m) return [ m[1], m[2] ];
+	if ((m = match(clid ?? '', /^<([^>]*)>$/))) return [ '', m[1] ];
+
+	return [ '', '' ];
+}
+
+/*
+ * parse_call_log() records -> calls, newest first:
+ *   { id, time, direction: in|out|internal, answered, status, number, name,
+ *     duration, account, device }
+ * status: answered | missed (incoming, not answered) | busy | no-answer |
+ * failed | congestion. device: who took an incoming call / who placed an
+ * outgoing one: line0 (the phone port), webphone, softphone, or null.
+ * account: the SIP account (endpoint) it came in or went out on.
+ */
+export function call_list(records) {
+	let groups = {}, order = [];
+
+	for (let r in records ?? []) {
+		let k = r.linkedid != '' ? r.linkedid : r.uniqueid;
+
+		if (!groups[k]) {
+			groups[k] = [];
+			push(order, k);
+		}
+		push(groups[k], r);
+	}
+
+	let calls = [];
+
+	for (let k in order) {
+		let g = sort(groups[k], (a, b) => (a.start - b.start) || (a.sequence - b.sequence));
+		/* the first channel of the call has uniqueid == linkedid */
+		let a_leg = filter(g, (r) => r.uniqueid == k);
+
+		if (!length(a_leg)) a_leg = [ g[0] ];
+
+		let first = a_leg[0];
+		let origin = call_party(first.channel);
+		let peers = filter(map(a_leg, (r) => call_party(r.dstchannel)), (p) => p != null);
+		let won = filter(a_leg, (r) => r.disposition == 'ANSWERED');
+		let picked = filter(won, (r) => r.dstchannel != '')[0] ?? won[0];
+		let incoming = !(origin?.kind in LOCAL_KINDS);
+		let c = {
+			id: k,
+			time: first.start,
+			answered: picked != null,
+			duration: picked ? picked.billsec : 0,
+			account: null,
+			device: null
+		};
+
+		if (incoming) {
+			let p = clid_parts(first.clid);
+
+			c.direction = 'in';
+			c.number = first.src != '' ? first.src : p[1];
+			c.name = (p[0] != '' && p[0] != c.number) ? p[0] : '';
+			c.account = origin?.kind == 'account' ? origin.id : null;
+
+			let by = call_party(picked?.dstchannel);
+
+			c.device = (by?.kind in LOCAL_KINDS) ? by.id : null;
+			c.status = c.answered ? 'answered' : 'missed';
+		}
+		else {
+			let remote = filter(peers, (p) => !(p.kind in LOCAL_KINDS))[0];
+
+			c.number = first.dst;
+			c.name = '';
+			c.device = origin.id;
+			c.account = remote?.kind == 'account' ? remote.id : null;
+			/* the handset lifted and put down without dialling */
+			if (!length(peers) && !c.answered && (c.number == '' || c.number == 's'))
+				continue;
+			c.direction = (length(peers) && !remote) || (!length(peers) && c.number in TEST_EXTENSIONS) ? 'internal' : 'out';
+
+			let d = lc(first.disposition);
+
+			c.status = c.answered ? 'answered' : (d == 'busy' ? 'busy' : d == 'no answer' ? 'no-answer' :
+				d == 'congestion' ? 'congestion' : 'failed');
+		}
+
+		push(calls, c);
+	}
+
+	return sort(calls, (a, b) => b.time - a.time);
 }
 
 /* ---- impure boundary ---- */
