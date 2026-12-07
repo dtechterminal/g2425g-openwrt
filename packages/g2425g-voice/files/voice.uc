@@ -447,6 +447,59 @@ function bare_host(h) {
 }
 
 /*
+ * voice_dns(cfg, iface) -> dnsmasq configuration text, '' for none.
+ * When the SIP Interface (main.wan_interface) is not the Internet
+ * connection ("wan"), the provider's SIP names often only resolve on the
+ * voice network (a fibre ISP's landline domain, an IMS domain): those names
+ * are sent to that interface's DNS servers, from its own address (so the
+ * query leaves through the voice VLAN's routing table), and allowed to
+ * answer private addresses (dnsmasq's rebind protection drops them
+ * otherwise). Pure.
+ *   cfg: { main, accounts } as voice-generate loads them (enabled,
+ *        valid accounts count; their registrar, proxy, outbound proxy and
+ *        domain names)
+ *   iface: { name, ip: its IPv4 address, ip6: its IPv6 address,
+ *           dns: [ servers ] }
+ */
+export function voice_dns(cfg, iface) {
+	let M = validate_main(cfg?.main ?? {}).value;
+
+	if (!iface || M.wan_interface == 'wan' || iface.name != M.wan_interface)
+		return '';
+
+	let hosts = {};
+
+	for (let name in sort(keys(cfg?.accounts ?? {}))) {
+		let r = validate_account(cfg.accounts[name]);
+
+		if (length(r.errors) || !bool(r.value.enabled, true)) continue;
+		for (let h in [ r.value.registrar, r.value.proxy, r.value.outbound_proxy, r.value.domain ]) {
+			h = lc(bare_host(h ?? ''));
+			/* names only: an address needs no DNS */
+			if (h != '' && match(h, /[a-z]/) && index(h, ':') < 0 && valid_host(h))
+				hosts[h] = true;
+		}
+	}
+
+	let rules = [];
+
+	for (let d in iface.dns ?? []) {
+		let v6 = index(d, ':') >= 0;
+		let src = v6 ? iface.ip6 : iface.ip;
+
+		if (type(d) != 'string' || !match(d, /^[0-9A-Fa-f:.]+$/) || !src) continue;
+		for (let h in sort(keys(hosts)))
+			push(rules, `server=/${h}/${d}@${src}`);
+	}
+
+	if (!length(rules)) return '';
+	for (let h in sort(keys(hosts)))
+		push(rules, `rebind-domain-ok=/${h}/`);
+
+	return `# g2425g-voice: SIP names through the voice interface "${iface.name}"\n${join('\n', rules)}\n`;
+}
+
+/*
  * account_family(a, opts) -> '4' or '6'
  *   The host the REGISTER goes to (outbound proxy, else registrar) decides.
  *   opts.resolve(host) -> { v4: bool, v6: bool } or null (unknown): the

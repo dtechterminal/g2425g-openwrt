@@ -196,6 +196,60 @@ function iface_addr6(conn, wan, lan) {
 	return null;
 }
 
+/* the SIP Interface for voice.voice_dns(): { name, ip, ip6, dns } or null.
+ * A voice VLAN keeps its DNS servers out of the router's resolver
+ * (peerdns 0): netifd lists them under "inactive". */
+function iface_dns(conn, name, a4, a6) {
+	let st = conn?.call(`network.interface.${name}`, 'status');
+
+	if (!st?.up) return null;
+
+	return { name, ip: a4?.ip, ip6: a6?.ip,
+		dns: uniq([ ...(st['dns-server'] ?? []), ...(st.inactive?.['dns-server'] ?? []) ]) };
+}
+
+/*
+ * Keep voice_dns()'s rules in every dnsmasq instance's conf-dir
+ * (/tmp/dnsmasq.<instance>.d). On a change dnsmasq restarts ("reload"
+ * does not: procd only restarts it when its uci configuration changed),
+ * and that takes a while with a large block list, so wait (at most 45 s)
+ * until the first of the names answers: they are looked up right after
+ * this. The old instance can still answer for a moment, so the wait is
+ * on a voice name, not on dnsmasq.
+ */
+const DNS_CONF = 'g2425g-voice.conf';
+
+function voice_dns_apply(text) {
+	let changed = false;
+
+	for (let d in fs.glob('/tmp/dnsmasq.*.d') ?? []) {
+		let path = `${d}/${DNS_CONF}`;
+
+		if (text == '') {
+			if (fs.unlink(path)) changed = true;
+		}
+		else if (fs.readfile(path) != text) {
+			fs.writefile(`${path}.new`, text);
+			fs.rename(`${path}.new`, path);
+			changed = true;
+		}
+	}
+
+	if (!changed) return;
+	system('/etc/init.d/dnsmasq restart >/dev/null 2>&1');
+
+	let first = match(text, /server=\/([a-z0-9.-]+)\//);
+
+	for (let i = 0; first && i < 45; i++) {
+		let p = fs.popen(`nslookup '${first[1]}' 127.0.0.1 2>/dev/null`, 'r');
+		let up = match(p?.read('all') ?? '', /\nName:/) != null;
+
+		p?.close();
+		if (up) break;
+		sleep(1000);
+	}
+}
+
 /* DNS answer for host: { v4, v6 } (busybox nslookup through the local
  * resolver), null when the name does not resolve. host is a valid_host()
  * name: letters, digits, '-' and '.' only. */
@@ -353,8 +407,12 @@ let conn = ubusmod.connect();
 let lan = iface_addr(conn, main.value.lan_interface);
 let wan = iface_addr(conn, main.value.wan_interface);
 let wan6 = iface_addr6(conn, main.value.wan_interface, main.value.lan_interface);
+let dns_text = voice.voice_dns(cfg, iface_dns(conn, main.value.wan_interface, wan, wan6));
 
 conn?.disconnect();
+
+if (!check)
+	voice_dns_apply(dns_text);
 
 let ims_warnings = [];
 let ims = ims_opts(ims_warnings);

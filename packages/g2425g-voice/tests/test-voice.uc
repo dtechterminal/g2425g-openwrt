@@ -465,6 +465,24 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(length(plans) >= 7 && !length(bad), `dialplan uses only the add-on's applications and functions: ${join('; ', uniq(bad))}`);
 }
 
+/* voice_dns: SIP names through the voice VLAN's DNS (documentation values) */
+{
+	let acc = { enabled: '1', registrar: 'sip.example.net', outbound_proxy: 'Proxy.Example.net', proxy: '192.0.2.5',
+		domain: '', user: '5551234', auth_user: '5551234', password: 'x', transport: 'udp' };
+	let cfg = { main: { wan_interface: 'voip' }, accounts: { sip0: acc, sip1: { ...acc, enabled: '0', registrar: 'off.example.org' } } };
+	let ifc = { name: 'voip', ip: '198.51.100.7', ip6: null, dns: [ '203.0.113.53', '2001:db8::53' ] };
+	let t = voice.voice_dns(cfg, ifc);
+
+	ok(index(t, 'server=/sip.example.net/203.0.113.53@198.51.100.7\n') >= 0 &&
+	   index(t, 'server=/proxy.example.net/203.0.113.53@198.51.100.7\n') >= 0, 'voice_dns: names to the voice DNS, from the voice address');
+	ok(index(t, 'rebind-domain-ok=/sip.example.net/\n') >= 0, 'voice_dns: private answers allowed for those names');
+	ok(index(t, '192.0.2.5') < 0 && index(t, 'off.example.org') < 0 && index(t, '2001:db8::53') < 0,
+	   'voice_dns: no addresses, no disabled accounts, no IPv6 server without an IPv6 address');
+	ok(voice.voice_dns({ ...cfg, main: { wan_interface: 'wan' } }, { ...ifc, name: 'wan' }) == '', 'voice_dns: nothing for the Internet connection');
+	ok(voice.voice_dns(cfg, { ...ifc, dns: [] }) == '' && voice.voice_dns(cfg, null) == '', 'voice_dns: nothing without DNS servers or interface');
+	ok(voice.voice_dns(cfg, { ...ifc, dns: [ '203.0.113.53; rm -rf /' ] }) == '', 'voice_dns: a server that is not an address is dropped');
+}
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);
