@@ -479,6 +479,7 @@ for (let all in [ false, true ]) {
 
 	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, vlan: '100' } }, iptv: { mvlan: '300', igmp: '1' } });
 	ok(p.network.iptv?.device == 'eth0.300' && p.igmpproxy?.upstream == 'iptv' && p.zone_join[0] == 'iptv' && p.fw_rules.isp_iptv_mcast, 'plan: multicast VLAN -> iptv + IGMP proxy');
+	ok(p.network.iptv.defaultroute == '0' && p.network.iptv.peerdns == '0', 'plan: the IPTV VLAN takes neither the default route nor the DNS');
 
 	p = P({ conns: { igd_1_1_ppp_1: { ...ppp, vlan: '100', services: 'INTERNET_IPTV' } } });
 	ok(p.network.iptv == null && p.igmpproxy?.upstream == 'wan', 'plan: IPTV on the Internet connection -> proxy on wan');
@@ -488,6 +489,15 @@ for (let all in [ false, true ]) {
 
 	p = P({ conns: { igd_1_1_ppp_1: ppp, igd_1_3_ip_1: { kind: 'ip', services: 'VOIP', vlan: '500' } } });
 	ok(p.network.voip?.device == 'eth0.500' && 'voip' in p.zone_join, 'plan: voice VLAN interface');
+	ok(p.network.voip.ip4table == '1500' && p.network.voip.ip6table == '1500' && p.network.voip.peerdns == '0' &&
+	   'defaultroute' in p.network.voip && p.network.voip.defaultroute == null,
+	   'plan: the voice VLAN routes through its own table, no DNS for the router');
+	ok(cwmp.voip_table('4052') == '5052' && cwmp.voip_table(1) == '1001', 'voip_table: 1000 + VLAN, never a kernel table');
+
+	p = P({ conns: { igd_1_1_ppp_1: ppp, igd_1_3_ip_1: { kind: 'ip', services: 'VOIP', vlan: '500', addressing: 'static',
+		ipaddr: '192.0.2.10', netmask: '255.255.255.0', gateway: '192.0.2.1' } } });
+	ok(p.network.voip.proto == 'static' && p.network.voip.gateway == '192.0.2.1' && p.network.voip.ip4table == '1500',
+	   'plan: a static voice VLAN keeps its gateway, in its own table');
 
 	p = P({ conns: { igd_1_1_ppp_1: ppp } }, { port: null, wan: null });
 	ok(!length(keys(p.network)) && length(p.notes) == 1, 'plan: no WAN port -> nothing applied');

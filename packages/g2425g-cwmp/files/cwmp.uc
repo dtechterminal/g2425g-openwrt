@@ -1700,6 +1700,28 @@ function bridged(c) {
  * VLAN becomes "voip". TR069-only connections are left alone: the router
  * keeps the management link it has.
  */
+/*
+ * A routed IPTV VLAN never takes the default route or the router's DNS:
+ * its DHCP server hands out a gateway and DNS servers that only reach the
+ * ISP's IPTV network, and with the default metric 0 that route won over
+ * the Internet connection (seen live on Tata Play, 2026-12-08).
+ */
+function side_vlan(device) {
+	return { '.type': 'interface', proto: 'dhcp', device, defaultroute: '0', peerdns: '0' };
+}
+
+/*
+ * The voice VLAN's routing table (netifd ip4table/ip6table): its DHCP
+ * routes, the default included, go there, and netifd adds "from <its
+ * address> lookup <table>", so SIP and RTP bound to the voice address
+ * leave through the voice gateway while everything else keeps the
+ * Internet connection's routes. 1000 + VLAN id: never one of the kernel's
+ * own tables (253..255).
+ */
+export function voip_table(vid) {
+	return `${1000 + +vid}`;
+}
+
 export function plan_isp(st, ctx) {
 	let out = { network: {}, zone_join: [], fw_rules: {}, igmpproxy: null, snooping: null, wan: false, notes: [] };
 	let note = (t) => push(out.notes, t);
@@ -1838,7 +1860,7 @@ export function plan_isp(st, ctx) {
 		else if (vid == '' || vid == ivlan)
 			up = 'wan';
 		else if (!taken('iptv', dev(vid))) {
-			out.network.iptv = { '.type': 'interface', proto: 'dhcp', device: dev(vid) };
+			out.network.iptv = side_vlan(dev(vid));
 			up = 'iptv';
 		}
 	}
@@ -1847,7 +1869,7 @@ export function plan_isp(st, ctx) {
 		if (mvlan == ivlan || (roles.internet == null && ctx?.wan?.device == dev(mvlan)))
 			up = 'wan';
 		else if (!taken('iptv', dev(mvlan))) {
-			out.network.iptv = { '.type': 'interface', proto: 'dhcp', device: dev(mvlan) };
+			out.network.iptv = side_vlan(dev(mvlan));
 			up = 'iptv';
 		}
 	}
@@ -1877,13 +1899,17 @@ export function plan_isp(st, ctx) {
 		if (vid == '' || vid == ivlan)
 			note(`${label(roles.voip)}: voice shares the WAN connection`);
 		else if (!taken('voip', dev(vid))) {
-			out.network.voip = { '.type': 'interface', proto: (c.kind != 'ppp' && c.addressing == 'static') ? 'static' : 'dhcp', device: dev(vid) };
-			if (out.network.voip.proto == 'static') {
-				out.network.voip.ipaddr = c.ipaddr;
-				out.network.voip.netmask = c.netmask;
+			let v = { '.type': 'interface', proto: (c.kind != 'ppp' && c.addressing == 'static') ? 'static' : 'dhcp', device: dev(vid),
+				ip4table: voip_table(vid), ip6table: voip_table(vid), peerdns: '0', defaultroute: null };
+
+			if (v.proto == 'static') {
+				v.ipaddr = c.ipaddr;
+				v.netmask = c.netmask;
+				if ((c.gateway ?? '') != '') v.gateway = c.gateway;
 			}
+			out.network.voip = v;
 			push(out.zone_join, 'voip');
-			note(`${label(roles.voip)}: voice VLAN ${vid} set up as interface "voip"; the phone service keeps its own binding`);
+			note(`${label(roles.voip)}: voice VLAN ${vid} set up as interface "voip" (its own routing table: only traffic from its address uses it); the phone service keeps its own binding`);
 		}
 	}
 
