@@ -140,6 +140,11 @@ once you are on OpenWrt again.
 - [Install guide](notes/install-guide.md): manual install, updating, going back to stock, building
   from source, recovery, repository layout.
 - [Notes](notes/): bootloader, hardware, GPON, FXS, UI.
+- Something not working? Settings › Management › **Report an issue** makes a report of the router's
+  status and logs (fibre, internet, Wi-Fi, SSH, phone, hardware NAT, TR-069, system and kernel logs),
+  hides addresses, phone numbers, user names, passwords and Wi-Fi names on the router, and opens a
+  [GitHub issue](https://github.com/dtechterminal/g2425g-openwrt/issues) for it. Attach the
+  downloaded file, after reading it.
 
 ### Fibre (GPON)
 
