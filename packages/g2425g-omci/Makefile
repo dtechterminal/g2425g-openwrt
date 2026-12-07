@@ -16,7 +16,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-omci
 PKG_VERSION:=0.1
-PKG_RELEASE:=4
+PKG_RELEASE:=6
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -74,6 +74,7 @@ define Package/g2425g-omci/install
 		$(1)/etc/init.d $(1)/etc/hotplug.d/iface
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/omcid $(1)/usr/sbin/omcid
 	$(INSTALL_BIN) ./files/omci-apply.uc $(1)/usr/libexec/g2425g-omci/apply
+	$(INSTALL_BIN) ./files/pon-restart.sh $(1)/usr/libexec/g2425g-omci/pon-restart
 	$(INSTALL_CONF) ./files/g2425g-omci.config $(1)/etc/config/g2425g-omci
 	$(INSTALL_BIN) ./files/g2425g-omci.init $(1)/etc/init.d/g2425g-omci
 	$(INSTALL_DATA) ./files/g2425g-omci.hotplug $(1)/etc/hotplug.d/iface/50-g2425g-omci

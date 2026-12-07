@@ -58,6 +58,12 @@ ok 'd["network"]["wan"]["device"] == "eth1" and "iptv" not in d["network"]' "WAN
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe","username":"u"}},"g2425g-cwmp":{"main":{".type":"cwmp",".index":5,"mode":"provision"},"c1":{".type":"isp_conn",".index":6,"services":"INTERNET"}},'"$FW"'}'
 ok 'd["network"]["wan"]["device"] == "pon0" and any("TR-069" in n for n in a["notes"])' "ACS-provisioned WAN: OMCI defers"
 
+# omcid's PON restart request: taken and cleared
+: > "$tmp/state/pon-restart"
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
+ok 'any("PON restart" in n for n in a["notes"])' "PON restart request handled"
+[ -e "$tmp/state/pon-restart" ] && { failed=$((failed + 1)); echo "FAIL: PON restart request not cleared" >&2; } || passed=$((passed + 1))
+
 # a configuration image omcid kept: handed over once, again when it changes
 mkdir -p "$tmp/state/config-images"
 echo one > "$tmp/state/config-images/image4"

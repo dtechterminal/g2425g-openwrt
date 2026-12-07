@@ -49,6 +49,16 @@ function finish(changed) {
 	exit(0);
 }
 
+/* omcid asks for a PON restart (an emulated ONU reboot the driver cannot
+ * do itself): restart the fibre link in the background, detached, so
+ * this script's end does not wait for it */
+if (fs.access(`${STATE}/pon-restart`)) {
+	fs.unlink(`${STATE}/pon-restart`);
+	note('PON restart requested by omcid: restarting the fibre link');
+	if (!TEST)
+		run('start-stop-daemon -S -b -x /usr/libexec/g2425g-omci/pon-restart');
+}
+
 /* configuration images omcid kept from the OLT (an ISP's
  * pre-configuration file): the TR-069 client reads them at its start
  * (g2425g-cwmp: WAN, ACS); a new or changed one restarts it. Before the

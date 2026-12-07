@@ -171,6 +171,51 @@ static void apply_datapath(struct omci_ctx *ctx)
 	ctx->cfgimg_new = false;
 }
 
+/* The ONU driver cannot restart activation itself: leave the request
+ * in the state dir (tmpfs) for the apply script, which restarts the
+ * fibre link (laser off, the ONU modules reloaded, ranging again; this
+ * daemon keeps running and keeps the image states). At most once a
+ * minute: a request within that minute waits for its end (an OLT that
+ * pushes two files activates the second about 40 s after the first
+ * restart, and waits for this one too). */
+static time_t pr_last;
+static bool pr_pending;
+
+static void pon_restart_run(struct omci_ctx *ctx, time_t now)
+{
+	char path[200];
+	int fd;
+
+	pr_pending = false;
+	snprintf(path, sizeof(path), "%s/pon-restart", ctx->cfg.state_dir);
+	fd = ram_open_write(path);
+	if (fd < 0)
+		return;
+	close(fd);
+	pr_last = now;
+	logmsg(5, "PON restart: handed to the apply script (fibre link restart)");
+	dp_run_apply(ctx);
+}
+
+static void pon_restart_userspace(struct omci_ctx *ctx, time_t now)
+{
+	if (errno != EOPNOTSUPP && errno != ENOTTY) {
+		logmsg(4, "PON restart failed: %s", strerror(errno));
+		return;
+	}
+	if (!ctx->cfg.state_dir[0]) {
+		logmsg(5, "PON restart not available");
+		return;
+	}
+	if (pr_last && now - pr_last < 60) {
+		if (!pr_pending)
+			logmsg(5, "PON restart: one ran %ld s ago, this one waits", (long)(now - pr_last));
+		pr_pending = true;
+		return;
+	}
+	pon_restart_run(ctx, now);
+}
+
 static void usage(void)
 {
 	fputs("usage: omcid [-f] [-v] [-d device] [-r root]\n", stderr);
@@ -250,8 +295,10 @@ int main(int argc, char **argv)
 
 			ctx.reboot_pending = false;
 			if (devfd >= 0 && ioctl(devfd, G2425G_OMCI_IOC_RESET, &rs) < 0)
-				logmsg(5, "PON restart not available: %s", strerror(errno));
+				pon_restart_userspace(&ctx, now);
 		}
+		if (pr_pending && now - pr_last >= 60)
+			pon_restart_run(&ctx, now);
 		/* provisioning comes in bursts: apply 2 s after the last change */
 		if ((ctx.dp_dirty || ctx.cfgimg_new) && now - last_frame >= 2)
 			apply_datapath(&ctx);
