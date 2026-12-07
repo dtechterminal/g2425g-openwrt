@@ -1,6 +1,6 @@
 # Speed test: stock design and the in-kernel engine (kmod-cortex-speedtest)
 
-Status: 2026-12-01. Package `packages/cortex-speedtest` (ucode client + `kmod-cortex-speedtest`), UI in
+Status: 2026-12-01. Package `packages/cortex-speedtest` in [luci-cortex](https://github.com/dtechterminal/luci-cortex) (ucode client + `kmod-cortex-speedtest`), UI in
 `packages/luci-app-cortex` `cortex/speedtest.js`. Builds on `chip-docs.md` §7 and the box TCP costs in
 `hw-accel.md`. Evidence tags as elsewhere: **[V]** verified on this box or in a stock binary, **[I]** inference.
 

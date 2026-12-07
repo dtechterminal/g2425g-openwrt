@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
 FILES="ci/build.sh tools/flash/common.h configs/files/sbin/g2425g-deadman
-installer/install.sh README.md packages/cortex-update/files/lib/cortex/update.uc
+installer/install.sh README.md
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run"
 
@@ -18,8 +18,13 @@ fresh() {
 	rm -rf -- "$tmp/t"
 	mkdir -p "$tmp/t"
 	(cd "$TOP" && cp --parents $FILES openwrt-patches/*.patch "$tmp/t/")
+	# the updater's names as the cortex feed's lib/cortex/update.uc has them
+	cat >"$tmp/t/update.uc" <<'EOF'
+export const ASSET = 'openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin';
+export const SUMS = 'SHA256SUMS';
+EOF
 }
-lint() { RELEASE=test "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
+lint() { CORTEX_UPDATE_UC=$tmp/t/update.uc RELEASE=test "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; sed 's/^/     /' "$tmp/out"; }
 expect_pass() { if lint; then ok "$1"; else bad "$1"; fi; }
@@ -49,11 +54,14 @@ fresh; sed -i '/HDR2_MAX_KERNEL/d' "$tmp/t/tools/flash/common.h"
 expect_fail "HDR2_MAX_KERNEL missing" 'no HDR2_MAX_KERNEL'
 
 fresh; sed -i "s/^export const ASSET = '.*';/export const ASSET = 'other.bin';/" \
-	"$tmp/t/packages/cortex-update/files/lib/cortex/update.uc"
+	"$tmp/t/update.uc"
 expect_fail "updater ASSET renamed" "ASSET 'other.bin'"
 
+fresh; rm "$tmp/t/update.uc"
+expect_pass "no cortex feed yet: lint leaves the updater names to prepare"
+
 fresh; sed -i "s/^export const SUMS = '.*';/export const SUMS = 'sha256sums';/" \
-	"$tmp/t/packages/cortex-update/files/lib/cortex/update.uc"
+	"$tmp/t/update.uc"
 expect_fail "updater SUMS renamed" "SUMS 'sha256sums'"
 
 fresh; sed -i 's|/tmp/deadman.state|/tmp/deadman.st|g' "$tmp/t/configs/files/usr/share/rpcd/ucode/g2425g-slot.uc"

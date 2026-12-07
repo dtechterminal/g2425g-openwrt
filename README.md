@@ -77,7 +77,7 @@ Details: [the community port](notes/research/community-port.md), [upstream OpenW
 
 *On a phone.*
 
-Demo data. [How these are made](tools/ui/screenshots.py).
+Demo data. [How these are made](https://github.com/dtechterminal/luci-cortex/blob/main/tools/ui/screenshots.py).
 
 ## What works
 
@@ -139,7 +139,9 @@ once you are on OpenWrt again.
 
 - [Install guide](notes/install-guide.md): manual install, updating, going back to stock, building
   from source, recovery, repository layout.
-- [Notes](notes/): bootloader, hardware, GPON, FXS, UI.
+- [Notes](notes/): bootloader, hardware, GPON, FXS.
+- The Cortex web UI and its services live in [dtechterminal/luci-cortex](https://github.com/dtechterminal/luci-cortex), an OpenWrt feed
+  pinned in `configs/feeds.conf`; UI changes go there, then bump the pin.
 - Something not working? Settings › Management › **Report an issue** makes a report of the router's
   status and logs (fibre, internet, Wi-Fi, SSH, phone, hardware NAT, TR-069, system and kernel logs),
   hides addresses, phone numbers, user names, passwords and Wi-Fi names on the router, and opens a
@@ -211,14 +213,14 @@ Ubiquiti or Nokia.
 Nokia and the Nokia logo are trademarks of Nokia Corporation. This project is not
 affiliated with or endorsed by Nokia; the logo is used only to identify the hardware it
 runs on. The file is
-`packages/luci-theme-cortex/htdocs/luci-static/cortex/brand-logo.svg`, the 2023 wordmark
+[`luci-theme-cortex/htdocs/luci-static/cortex/brand-logo.svg`](https://github.com/dtechterminal/luci-cortex/blob/main/packages/luci-theme-cortex/htdocs/luci-static/cortex/brand-logo.svg) in luci-cortex, the 2023 wordmark
 from Wikimedia Commons: <https://commons.wikimedia.org/wiki/File:Nokia_2023.svg> (listed
 there as public-domain text, but trademarked). A logo uploaded under Settings › System ›
 Appearance replaces it on that router.
 
 OpenWrt logo © OpenWrt project, CC BY-SA 4.0, source:
 <https://commons.wikimedia.org/wiki/File:OpenWrt_Logo.svg>. The login page shows it
-(`packages/luci-theme-cortex/htdocs/luci-static/cortex/openwrt-logo.svg`, Inkscape metadata
+([`luci-theme-cortex/htdocs/luci-static/cortex/openwrt-logo.svg`](https://github.com/dtechterminal/luci-cortex/blob/main/packages/luci-theme-cortex/htdocs/luci-static/cortex/openwrt-logo.svg), Inkscape metadata
 removed) in the "White & Blue" colourway of OpenWrt's
 [logo usage guidelines](https://openwrt.org/_media/docs/guide-graphic-designer/openwrt-logo-usage-guidelines.pdf).
 

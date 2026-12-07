@@ -22,7 +22,8 @@
 #   base     (only when named) print the pinned OpenWrt base commit
 #   lint     (also run by prepare) drift checks that need no OpenWrt tree:
 #            slot geometry, the dead-man window text, the slot contract
-#            file names
+#            file names; the updater's asset names once the cortex feed is
+#            checked out (prepare checks them after the feeds)
 #
 # Environment
 #   OPENWRT_DIR  OpenWrt tree (default ./openwrt). Cloned if missing; an
@@ -130,13 +131,19 @@ prepare_feeds() {
 	while read -r _ name url; do
 		rev=${url#*^}
 		[ "$(git -C "$OPENWRT_DIR/feeds/$name" rev-parse HEAD 2>/dev/null)" = "$rev" ] || stale=1
-	done < <(grep '^src-git ' "$TOP/configs/feeds.conf")
+	done < <(grep -E '^src-git(-full)? ' "$TOP/configs/feeds.conf")
 	if [ "$stale" = 1 ]; then
 		log "feeds: update (pinned)"
 		(cd "$OPENWRT_DIR" && ./scripts/feeds update -a)
 	else
 		log "feeds: already at the pinned revisions"
 	fi
+	# The packages/ links from an earlier prepare go first: a package that
+	# moved to a feed (the Cortex UI, now feed "cortex") must not be built
+	# from a stale link, which would also keep feeds install from installing
+	# it; nor a package this flavour skips. OpenWrt has no links of its own
+	# at this level.
+	find "$OPENWRT_DIR/package" -mindepth 1 -maxdepth 1 -type l -delete
 	(cd "$OPENWRT_DIR" && ./scripts/feeds install -a >/dev/null)
 	install -C -m 0644 "$TOP"/packages/asterisk-codec-amr/patches-asterisk/*.patch \
 		"$OPENWRT_DIR/feeds/telephony/net/asterisk/patches/"
@@ -226,6 +233,12 @@ prepare_config() {
 		[ "$y0" = "$y1" ] || { diff <(echo "$y0") <(echo "$y1") || true; die "the voice add-on changed the image package set"; }
 	fi
 	grep -q "^CONFIG_TARGET_econet_en7528_DEVICE_$DEVICE=y" "$c" || die "device not selected after defconfig"
+	# defconfig drops a package it cannot find without a word: the web UI
+	# comes from the cortex feed
+	local p
+	for p in $(grep -E '^CONFIG_PACKAGE_(luci-app-cortex|luci-theme-cortex|cortex-[a-z-]+)=y$' "$TOP/configs/g2425g-test.diffconfig"); do
+		grep -qx "$p" "$c" || die "${p%=y} is not in the image after defconfig (cortex feed not installed?)"
+	done
 	log "config: $(grep -c '^CONFIG_PACKAGE_.*=y$' "$c") packages in the image, $(grep -c '^CONFIG_PACKAGE_.*=m$' "$c" || true) as modules"
 }
 
@@ -234,6 +247,7 @@ stage_prepare() {
 	need_dev_key
 	prepare_tree
 	prepare_feeds
+	check_updater_assets
 	prepare_files
 	prepare_config
 }
@@ -427,10 +441,13 @@ deadman_minutes() {
 	echo $((l / 60))
 }
 
-# The updater (cortex-update) looks for these asset names in the release;
-# lib/cortex/update.uc owns them, this build has to produce them.
+# The updater (cortex-update, feed "cortex") looks for these asset names in
+# the release; its lib/cortex/update.uc owns them, this build has to produce
+# them. CORTEX_UPDATE_UC overrides the file (ci/test-lint.sh).
+CORTEX_UPDATE_UC=${CORTEX_UPDATE_UC:-$OPENWRT_DIR/feeds/cortex/packages/cortex-update/files/lib/cortex/update.uc}
 check_updater_assets() {
-	local u=$TOP/packages/cortex-update/files/lib/cortex/update.uc asset sums
+	local u=$CORTEX_UPDATE_UC asset sums
+	[ -f "$u" ] || die "no $u (cortex feed not checked out)"
 	asset=$(sed -n "s/^export const ASSET = '\([^']*\)';.*/\1/p" "$u")
 	sums=$(sed -n "s/^export const SUMS = '\([^']*\)';.*/\1/p" "$u")
 	[ "$asset" = "$IMG_PREFIX-squashfs-sysupgrade.bin" ] ||
@@ -470,9 +487,10 @@ stage_lint() {
 	done
 	grep -Eq "^UBI_AT=$UBI_AT_HEX([[:space:]]|\$)" "$TOP/installer/install.sh" ||
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
-	check_updater_assets
+	local ua="updater assets after the feeds"
+	if [ -f "$CORTEX_UPDATE_UC" ]; then check_updater_assets; ua="updater assets"; fi
 	lint_contract
-	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, updater assets, slot contract"
+	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract"
 }
 
 # "## What's new in RELEASE": the commit subjects since the previous v* tag,
@@ -491,19 +509,44 @@ changelog() {
 		return
 	fi
 	[ -n "$prev" ] || echo "First release."
-	git -C "$TOP" log --no-merges --format=%H "$range" | while read -r c; do
-		subj=$(git -C "$TOP" log -1 --format=%s "$c")
+	changelog_commits "$TOP" "$range"
+	changelog_cortex "$prev"
+	[ -z "$prev" ] || printf '\nChanges since %s.\n' "$prev"
+	echo
+}
+
+# One bullet per commit subject in RANGE of the git tree DIR
+changelog_commits() {
+	local dir=$1 range=$2 c subj files
+	git -C "$dir" log --no-merges --format=%H "$range" | while read -r c; do
+		subj=$(git -C "$dir" log -1 --format=%s "$c")
 		case "$subj" in
 		docs:*|doc:*|notes:*|notes/*|ci:*|README*|Merge\ *|tools:*|research:*|vpn-bench:*|bench:*) continue ;;
 		esac
-		files=$(git -C "$TOP" diff-tree --no-commit-id --name-only -r "$c" |
+		files=$(git -C "$dir" diff-tree --no-commit-id --name-only -r "$c" |
 			grep -Ev '^(notes/|handoff/|docs/|ci/|\.github/)|\.md$' || true)
 		[ -n "$files" ] || continue
 		# Markdown: keep the subject as text
 		printf -- '- %s\n' "$(printf '%s' "$subj" | sed 's/[<>]/\\&/g')"
 	done
-	[ -z "$prev" ] || printf '\nChanges since %s.\n' "$prev"
-	echo
+}
+
+# The web UI's part: the cortex feed's commits from its pin at the previous
+# tag to its pin now. A tag from before the split has no pin; then from
+# CORTEX_SPLIT, the feed's first commit of its own (the ones before it are
+# in this repository's log). The feed is a full clone (src-git-full).
+CORTEX_SPLIT=dcce45e85cd83d34c08796bf815e84cf35cf7cc3
+cortex_pin() { sed -n 's|^src-git-full cortex [^^]*\^\([0-9a-f]*\).*|\1|p'; }
+changelog_cortex() {
+	local prev=$1 old='' new feed=$OPENWRT_DIR/feeds/cortex
+	new=$(cortex_pin <"$TOP/configs/feeds.conf")
+	[ -n "$new" ] || die "changelog: no cortex pin in configs/feeds.conf"
+	[ -z "$prev" ] || old=$(git -C "$TOP" show "$prev:configs/feeds.conf" 2>/dev/null | cortex_pin)
+	old=${old:-$CORTEX_SPLIT}
+	[ "$old" != "$new" ] || return 0
+	git -C "$feed" cat-file -e "$old^{commit}" 2>/dev/null && git -C "$feed" cat-file -e "$new^{commit}" 2>/dev/null ||
+		die "changelog: $feed does not have the cortex commits $old..$new (run prepare)"
+	changelog_commits "$feed" "$old..$new"
 }
 
 write_notes() {
