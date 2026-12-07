@@ -625,6 +625,9 @@ int dp_run_apply(struct omci_ctx *ctx)
 	if (pid == 0) {
 		char *const argv[] = { (char *)APPLY_SCRIPT, NULL };
 
+		/* omcid ignores SIGCHLD; an ignored SIGCHLD survives exec and
+		 * would make every wait in the script fail (ECHILD) */
+		signal(SIGCHLD, SIG_DFL);
 		execv(APPLY_SCRIPT, argv);
 		_exit(127);
 	}

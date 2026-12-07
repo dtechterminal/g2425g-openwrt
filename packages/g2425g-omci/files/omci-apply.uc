@@ -27,6 +27,12 @@ import * as cwmp from 'g2425g.cwmp';
 const STATE = getenv('G2425G_OMCI_STATE') ?? '/var/run/g2425g-omci';
 const TEST = getenv('G2425G_OMCI_TEST') == '1';
 
+/* a service command in the background; a failed wait (an inherited
+ * ignored SIGCHLD) must not end the script */
+function run(cmd) {
+	try { system(cmd); } catch (e) { warn(`omci-apply: ${cmd}: ${e.message}\n`); }
+}
+
 let notes = [];
 let note = (t) => push(notes, t);
 
@@ -64,7 +70,7 @@ function finish(changed) {
 		fs.writefile(seen, `${now}\n`);
 		note('a configuration image from the OLT: handed to the TR-069 client');
 		if (!TEST && fs.access('/etc/init.d/g2425g-cwmp'))
-			system('/etc/init.d/g2425g-cwmp reload >/dev/null 2>&1 &');
+			run('/etc/init.d/g2425g-cwmp reload >/dev/null 2>&1 &');
 	}
 }
 
@@ -232,7 +238,7 @@ if (!TEST) {
 	if (changed.firewall) push(cmds, '/etc/init.d/firewall reload');
 	if (changed.igmpproxy) push(cmds, '/etc/init.d/igmpproxy enable', '/etc/init.d/igmpproxy restart');
 	if (length(cmds))
-		system(`( ${join('; ', cmds)} ) >/dev/null 2>&1 &`);
+		run(`( ${join('; ', cmds)} ) >/dev/null 2>&1 &`);
 }
 
 finish(changed);

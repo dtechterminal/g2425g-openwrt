@@ -745,9 +745,12 @@ void omci_handle(struct omci_ctx *ctx, const uint8_t *f, size_t len)
 
 	if (mt == MT_REBOOT && r[8] == RC_OK)
 		reboot_emulated(ctx);
-	/* the ONU "boots" a newly activated firmware bank (0/1); the
-	 * config-profile banks 2..5 change without a reboot */
-	if (mt == MT_ACTIVATE_IMAGE && r[8] == RC_OK && ctx->cfg.download_policy && be16(f + 6) < 2)
+	/* Activate image means "reboot into it" (G.988 A.2.29), for the
+	 * configuration banks too: a Nokia OLT that activated a pushed
+	 * configuration file waits for the ONU to come back and holds the
+	 * service until then (live: no service 2 min after an activation
+	 * answered without one). The image states survive. */
+	if (mt == MT_ACTIVATE_IMAGE && r[8] == RC_OK && ctx->cfg.download_policy)
 		reboot_emulated(ctx);
 }
 

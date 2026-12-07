@@ -287,7 +287,7 @@ static void test_swdl(struct omci_ctx *ctx)
 }
 
 /* a Nokia-style push: dl data bytes per section in a baseline-id frame
- * with an 8-byte trailer whose length field is right (len_field) or 0 */
+ * ending in a 4-byte MIC (junk: non-zero, or zero) */
 static int download_long(struct omci_ctx *ctx, uint16_t inst, const uint8_t *img, uint32_t n, unsigned window,
 			 unsigned dl, bool len_field, bool bad_crc, uint8_t *end_rc)
 {
@@ -306,7 +306,7 @@ static int download_long(struct omci_ctx *ctx, uint16_t inst, const uint8_t *img
 
 		for (unsigned k = 0; k < w; k++) {
 			static uint8_t f[8 + 1 + SWDL_SEC_MAX + 8];
-			size_t off = (size_t)(sec + k) * dl, len = 8 + 1 + dl + 8;
+			size_t off = (size_t)(sec + k) * dl, len = 8 + 1 + dl + 4;
 			unsigned before = nout;
 			uint16_t t = tci++;
 
@@ -319,7 +319,7 @@ static int download_long(struct omci_ctx *ctx, uint16_t inst, const uint8_t *img
 			f[8] = (uint8_t)k;
 			memcpy(f + 9, img + off, n - off < dl ? n - off : dl);
 			if (len_field)
-				put16(f + len - 6, (uint16_t)(8 + 1 + dl));
+				put32(f + len - 4, 0xa5c3e1f7u);
 			omci_handle(ctx, f, len);
 			r = NULL;
 			for (unsigned i = before; i < nout; i++)
@@ -374,19 +374,29 @@ static void test_cfgimg(struct omci_ctx *ctx, const char *tmp)
 	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
 	unlink(path);
 	OK(download_long(ctx, 4, img, sizeof(img), 8, 256, true, false, &end_rc) == 0 && end_rc == RC_OK,
-	   "256-byte sections (trailer length field): download ok (%u)", end_rc);
+	   "256-byte sections + MIC: download ok (%u)", end_rc);
 	OK(ctx->sw.windows_bad == 0, "256-byte sections: no window refused");
 	im = me_find(ctx, 7, 4);
 	OK(im && !memcmp(me_attr(im, 0), "PRETEST001\0\0\0\0", 14) && me_uint(im, 3) == 1,
 	   "configuration image: version = the tar member name, valid");
 	OK(file_is(path, img, sizeof(img)), "configuration image stored whole in the state dir");
 	OK(ctx->cfgimg_new, "configuration image: apply run requested");
+	{
+		unsigned rb = ctx->stats_reboots;
+		uint8_t *ra = req(ctx, MT_ACTIVATE_IMAGE, true, 7, 4, NULL, 0);
+
+		OK(ra && ra[8] == RC_OK && ctx->stats_reboots == rb + 1 && ctx->reboot_pending,
+		   "activating a configuration bank emulates the reboot the OLT waits for");
+		im = me_find(ctx, 7, 4);
+		OK(im && me_uint(im, 2) == 1 && me_uint(im, 3) == 1 && !memcmp(me_attr(im, 0), "PRETEST001", 10),
+		   "configuration bank active and valid after the emulated reboot");
+	}
 
 	setup(ctx, 1);
 	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);
 	unlink(path);
 	OK(download_long(ctx, 4, img, sizeof(img), 4, 256, false, false, &end_rc) == 0 && end_rc == RC_OK &&
-	   file_is(path, img, sizeof(img)), "256-byte sections (8-byte trailer, no length): stored (%u)", end_rc);
+	   file_is(path, img, sizeof(img)), "256-byte sections, zero MIC, window 4: stored (%u)", end_rc);
 
 	setup(ctx, 1);
 	snprintf(ctx->cfg.state_dir, sizeof(ctx->cfg.state_dir), "%s", st);

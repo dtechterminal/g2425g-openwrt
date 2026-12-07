@@ -31,9 +31,9 @@
  * the name of the tar member the OLT wraps it in. Nothing is run from it.
  *
  * Section size: 31 data bytes in a baseline message. Some OLTs (Nokia)
- * send longer sections with the baseline device id; the length comes
- * from the frame (swdl_content_len) and every section of a download
- * must be that long (the last may be shorter).
+ * send longer sections with the baseline device id and a 4-byte MIC;
+ * the length comes from the frame (swdl_content_len) and no section of
+ * a download may be longer than its first.
  *
  * Every file this daemon writes is opened by ram_open_write() below. It
  * refuses /dev, /sys and /proc paths, symlinks, non-regular files and
@@ -146,20 +146,16 @@ void swdl_reset(struct omci_ctx *ctx)
 }
 
 /* the content length (section number + data) of a Download section
- * frame of len bytes: 32 for a baseline-sized frame; a longer one is
- * taken from its trailer when the trailer's length field (CPCS-UU, CPI,
- * length, CRC-32) matches the frame, else the frame minus the 8-byte
- * header and an 8-byte trailer */
+ * frame of len bytes: 32 for a baseline-sized frame. A longer one (a
+ * Nokia OLT: baseline device id, 256 data bytes) is laid out like an
+ * extended message without its length field: the 8-byte header, the
+ * content, and a 4-byte MIC instead of the 8-byte baseline trailer.
+ * Seen live: 269-byte frames, 8 + 1 + 256 + 4. */
 size_t swdl_content_len(const uint8_t *f, size_t len)
 {
-	size_t l;
-
 	if (len <= OMCI_FRAME_LEN)
 		return OMCI_CONTENT;
-	l = be16(f + len - 6);
-	if (l > 8 && l + 8 == len)
-		return l - 8;
-	return len - 16;
+	return len - 8 - 4;
 }
 
 /* the name of the tar member an OLT wraps a configuration file in (at
@@ -287,7 +283,8 @@ int swdl_section(struct omci_ctx *ctx, const uint8_t *c, size_t clen, bool last)
 			return RC_PROC_ERR;
 		s->sec_len = (unsigned)dl;
 		if (dl != 31)
-			logmsg(5, "software download to image %u: %u data bytes per section", s->inst, s->sec_len);
+			logmsg(5, "software download to image %u: %u data bytes per section (%zu-byte frames)",
+			       s->inst, s->sec_len, clen + 12);
 	} else if (dl > s->sec_len) {
 		return RC_PARAM_ERR;
 	}
