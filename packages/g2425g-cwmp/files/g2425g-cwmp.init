@@ -32,6 +32,9 @@ RENDER=/usr/libexec/g2425g-cwmp/render
 STATE=/var/run/g2425g-cwmp
 FW_WAN=/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft
 FW_LAN=/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft
+# the ACS name as the ACS interface's DNS servers resolve it (dnsmasq
+# hostsdir, RAM only); see acs_dns
+ACS_HOSTS=/tmp/hosts/g2425g-cwmp-acs
 
 EXTRA_COMMANDS="render show"
 EXTRA_HELP="	render	Regenerate the client configuration only
@@ -82,6 +85,47 @@ fw_remove() {
 	return 0
 }
 
+# An ISP's ACS name often resolves only on the ISP's own DNS servers
+# (the stock firmware binds TR-069 to the WAN connection and its DNS),
+# while this router may send every query elsewhere (DoH, adblock, own
+# servers). Look the name up through the DNS servers of the ACS
+# interface ($2) and publish the answer to dnsmasq through its hostsdir.
+# dnsmasq reads a new or rewritten file there at once (inotify); no
+# SIGHUP, which would reload every list (adblock: 200k+ entries, seconds
+# without DNS for the LAN). It does not forget a deleted file's entries
+# until it restarts, so a stale address for the ACS name may outlive the
+# file; nothing but the TR-069 client uses that name.
+# No answer from those servers: the last answer stays (an ISP DNS hiccup
+# must not cut the ACS off); without one the router's resolver is used.
+# $1 host name ("" removes the entry)
+acs_dns() {
+	local host="$1" iface="$2" d a addrs="" new
+
+	if [ -n "$host" ]; then
+		for d in $(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@["dns-server"][*]'); do
+			addrs="$(nslookup "$host" "$d" 2>/dev/null | sed -n '/^Name:/,$p' | awk '/^Address/ { print $2 }' |
+				grep -E '^[0-9A-Fa-f.:]+$' | sort -u)"
+			[ -n "$addrs" ] && break
+		done
+	fi
+
+	if [ -z "$host" ]; then
+		rm -f "$ACS_HOSTS"
+	elif [ -z "$addrs" ]; then
+		# keep an entry for this host; drop one for another host
+		grep -q " $host\$" "$ACS_HOSTS" 2>/dev/null && return 0
+		rm -f "$ACS_HOSTS"
+		log "ACS host name not resolved by the $iface DNS servers: using the router's resolver"
+	else
+		new="$(for a in $addrs; do printf '%s %s\n' "$a" "$host"; done)"
+		[ -f "$ACS_HOSTS" ] && [ "$(cat "$ACS_HOSTS")" = "$new" ] && return 0
+		mkdir -p "${ACS_HOSTS%/*}"
+		printf '%s\n' "$new" > "$ACS_HOSTS.tmp" && mv "$ACS_HOSTS.tmp" "$ACS_HOSTS"
+		log "ACS host name resolved through the $iface DNS servers"
+	fi
+	return 0
+}
+
 render() {
 	mkdir -p "$STATE"
 	chmod 700 "$STATE"
@@ -97,6 +141,7 @@ start_service() {
 
 	if [ "$run" != true ]; then
 		fw_remove
+		acs_dns ""
 		rm -rf "$STATE/uci"
 		[ -n "$reason" ] && [ "$reason" != "mode off" ] && log "not starting: $reason"
 		return 0
@@ -109,6 +154,7 @@ start_service() {
 	fw_put "$FW_LAN" "$lan" && changed=1
 	[ "$changed" = 1 ] && { fw_reload; log "firewall rule for the connection-request port installed"; }
 	fw_status "$port"
+	acs_dns "$(echo "$out" | jsonfilter -e '@.acs_host')" "$(echo "$out" | jsonfilter -e '@.interface')"
 
 	[ -f "$STATE/booted" ] || { boot_arg=--boot; touch "$STATE/booted"; }
 
@@ -130,7 +176,7 @@ service_stopped() {
 	# runs after "stop": close the port, unless this stop is the first
 	# half of a reload (start_service puts the rule back only if it
 	# changed, or removes it when the client no longer runs)
-	[ -n "$CWMP_RELOADING" ] || fw_remove
+	[ -n "$CWMP_RELOADING" ] || { fw_remove; acs_dns ""; }
 	rm -rf "$STATE/uci" /tmp/easycwmp_cookies
 }
 

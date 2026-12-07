@@ -18,10 +18,14 @@
 'use strict';
 
 import * as voice from 'g2425g.voice';
+import { log, pow } from 'math';
 
 /* provision: take only what this router needs from the ISP (VoIP, the
- * WAN connection, IPTV); every other pushed setting is recorded and not
- * applied (unless main.apply_all), firmware is never downloaded */
+ * WAN connection, IPTV), keep the ACS's own access (ManagementServer)
+ * and run its diagnostics (ping, traceroute); every other pushed setting
+ * is recorded and not applied (unless main.apply_all). Reboot,
+ * FactoryReset and firmware Download are answered as if done, and not
+ * done: the ACS sees success, the router keeps running unchanged */
 export const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
 
 /* ---------------------------------------------------------------- policy */
@@ -135,10 +139,11 @@ export function guard(req, ctx) {
 		if (req?.file_type == FIRMWARE && ctx?.capture_firmware)
 			return allow;
 		/* provision: every Download is accepted so the ACS's RPC succeeds;
-		 * firmware (and any other file type) is never fetched and ends in a
-		 * TransferComplete with fault 9001, a vendor configuration file is
-		 * fetched into tmpfs and only its wanted parameters are applied
-		 * (cwmp-dm.uc, case 'download') */
+		 * firmware (and any other file type) is never fetched, the client
+		 * restarts as after a flash and reports a successful
+		 * TransferComplete; a vendor configuration file is fetched into
+		 * tmpfs and only its wanted parameters are applied (cwmp-dm.uc,
+		 * cases 'download' and 'apply download') */
 		if (prov)
 			return allow;
 		if (mode != 'full')
@@ -170,6 +175,9 @@ export function guard(req, ctx) {
 		return mode == 'full' ? allow : deny('9001', `${m} refused in voice-only mode`);
 
 	case 'FactoryReset':
+		/* provision: answered, then emulated like Reboot (plus a
+		 * BOOTSTRAP); nothing of the router's settings is reset */
+		if (prov) return allow;
 		return mode == 'full' ? allow : deny('9001', `${m} refused in ${mode} mode`);
 
 	case 'ScheduleInform': {
@@ -193,6 +201,7 @@ const T_STR = 'xsd:string';
 const T_BOOL = 'xsd:boolean';
 const T_UINT = 'xsd:unsignedInt';
 const T_DATE = 'xsd:dateTime';
+const T_INT = 'xsd:int';
 
 function parse_bool(v) {
 	let l = lc(v ?? '');
@@ -617,6 +626,343 @@ function time_params(R, sys) {
 }
 
 /* accounts ordered by their TR instance number */
+/* ----------------------------------------------------------- diagnostics
+ *
+ * IPPing and TraceRoute, run for real when the ACS sets DiagnosticsState
+ * to "Requested" (TR-098 InternetGatewayDevice.IPPingDiagnostics. /
+ * .TraceRouteDiagnostics., TR-181 Device.IP.Diagnostics.IPPing. /
+ * .TraceRoute.). The data model only stores the request; cwmp-dm.uc
+ * starts /usr/libexec/g2425g-cwmp/diag after the SetParameterValues,
+ * which runs busybox ping/traceroute, stores the results and asks the
+ * client for an Inform with "8 DIAGNOSTICS COMPLETE".
+ *
+ * sys.store.diag(kind) / set_diag(kind, obj): the stored state;
+ * sys.diag_requested: { kind: true } for this session.
+ */
+export const DIAG_KINDS = [ 'ping', 'trace' ];
+
+const DIAG_DEFAULTS = {
+	ping: { state: 'None', iface: '', host: '', reps: 4, timeout: 5000, size: 56, dscp: 0, proto: 'Any' },
+	trace: { state: 'None', iface: '', host: '', tries: 3, timeout: 5000, size: 0, dscp: 0, hops: 30, proto: 'Any' }
+};
+
+export function diag_get(sys, kind) {
+	return { ...DIAG_DEFAULTS[kind], ...(sys.store.diag?.(kind) ?? {}) };
+}
+
+function clamp(v, lo, hi) {
+	v = +v;
+	return (v != v || v < lo) ? lo : (v > hi ? hi : v);
+}
+
+function rnd(x) {
+	return x < 0 ? -int(-x + 0.5) : int(x + 0.5);
+}
+
+function diag_host_ok(v) {
+	return (v == '' || (length(v) <= 256 && match(v, /^[A-Za-z0-9][A-Za-z0-9.:_-]*$/))) ? v : null;
+}
+
+/* a writable input: any change but DiagnosticsState=Requested in the same
+ * SetParameterValues cancels a result (state back to None) */
+function diag_in(sys, kind, field, type, check) {
+	return {
+		type,
+		get: () => '' + diag_get(sys, kind)[field],
+		set: function(v) {
+			let r = check(v);
+
+			if (r == null) return '9007';
+
+			let d = diag_get(sys, kind);
+
+			d[field] = r;
+			if (!sys.diag_requested?.[kind]) {
+				d.state = 'None';
+				delete d.result;
+			}
+			sys.store.set_diag(kind, d);
+			return null;
+		}
+	};
+}
+
+function diag_state_param(sys, kind) {
+	return {
+		type: T_STR,
+		get: () => diag_get(sys, kind).state,
+		set: function(v) {
+			if (v != 'Requested') return '9007';
+
+			let d = diag_get(sys, kind);
+
+			d.state = 'Requested';
+			delete d.result;
+			sys.store.set_diag(kind, d);
+			if (!sys.diag_requested) sys.diag_requested = {};
+			sys.diag_requested[kind] = true;
+			return null;
+		}
+	};
+}
+
+function diag_out(sys, kind, type, fn) {
+	return { type, get: () => '' + (fn(diag_get(sys, kind).result ?? {}) ?? '') };
+}
+
+function diag_params(R, sys, v1) {
+	let o = {};
+	let u = (lo, hi) => (v) => parse_uint(v, lo, hi);
+	let txt = (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? v : null;
+	let proto = (v) => (v in [ 'Any', 'IPv4', 'IPv6' ]) ? v : null;
+	let P = v1 ? `${R}IPPingDiagnostics.` : `${R}IP.Diagnostics.IPPing.`;
+	let T = v1 ? `${R}TraceRouteDiagnostics.` : `${R}IP.Diagnostics.TraceRoute.`;
+
+	o[`${P}DiagnosticsState`] = diag_state_param(sys, 'ping');
+	o[`${P}Interface`] = diag_in(sys, 'ping', 'iface', T_STR, txt);
+	o[`${P}Host`] = diag_in(sys, 'ping', 'host', T_STR, diag_host_ok);
+	o[`${P}NumberOfRepetitions`] = diag_in(sys, 'ping', 'reps', T_UINT, u(1, 4294967295));
+	o[`${P}Timeout`] = diag_in(sys, 'ping', 'timeout', T_UINT, u(1, 4294967295));
+	o[`${P}DataBlockSize`] = diag_in(sys, 'ping', 'size', T_UINT, u(1, 65535));
+	o[`${P}DSCP`] = diag_in(sys, 'ping', 'dscp', T_UINT, u(0, 63));
+	o[`${P}SuccessCount`] = diag_out(sys, 'ping', T_UINT, (r) => r.success ?? 0);
+	o[`${P}FailureCount`] = diag_out(sys, 'ping', T_UINT, (r) => r.failure ?? 0);
+	o[`${P}AverageResponseTime`] = diag_out(sys, 'ping', T_UINT, (r) => r.avg ?? 0);
+	o[`${P}MinimumResponseTime`] = diag_out(sys, 'ping', T_UINT, (r) => r.min ?? 0);
+	o[`${P}MaximumResponseTime`] = diag_out(sys, 'ping', T_UINT, (r) => r.max ?? 0);
+	/* microseconds: TR-181 names, and the stock firmware's X_ASB_COM_ ones */
+	let det = v1 ? 'X_ASB_COM_' : '';
+
+	o[`${P}${det}AverageResponseTimeDetailed`] = diag_out(sys, 'ping', T_UINT, (r) => r.avg_us ?? 0);
+	o[`${P}${det}MinimumResponseTimeDetailed`] = diag_out(sys, 'ping', T_UINT, (r) => r.min_us ?? 0);
+	o[`${P}${det}MaximumResponseTimeDetailed`] = diag_out(sys, 'ping', T_UINT, (r) => r.max_us ?? 0);
+	if (!v1)
+		o[`${P}ProtocolVersion`] = diag_in(sys, 'ping', 'proto', T_STR, proto);
+
+	o[`${T}DiagnosticsState`] = diag_state_param(sys, 'trace');
+	o[`${T}Interface`] = diag_in(sys, 'trace', 'iface', T_STR, txt);
+	o[`${T}Host`] = diag_in(sys, 'trace', 'host', T_STR, diag_host_ok);
+	o[`${T}NumberOfTries`] = diag_in(sys, 'trace', 'tries', T_UINT, u(1, 3));
+	o[`${T}Timeout`] = diag_in(sys, 'trace', 'timeout', T_UINT, u(1, 4294967295));
+	o[`${T}DataBlockSize`] = diag_in(sys, 'trace', 'size', T_UINT, u(1, 65535));
+	o[`${T}DSCP`] = diag_in(sys, 'trace', 'dscp', T_UINT, u(0, 63));
+	o[`${T}MaxHopCount`] = diag_in(sys, 'trace', 'hops', T_UINT, u(1, 64));
+	o[`${T}ResponseTime`] = diag_out(sys, 'trace', T_UINT, (r) => r.response ?? 0);
+	if (!v1)
+		o[`${T}ProtocolVersion`] = diag_in(sys, 'trace', 'proto', T_STR, proto);
+
+	let hops = diag_get(sys, 'trace').result?.hops ?? [];
+	let H = v1 ? [ 'HopHost', 'HopHostAddress', 'HopErrorCode', 'HopRTTimes' ] : [ 'Host', 'HostAddress', 'ErrorCode', 'RTTimes' ];
+
+	o[`${T}RouteHopsNumberOfEntries`] = ro(T_UINT, length(hops));
+	for (let i = 0; i < length(hops); i++) {
+		let h = hops[i], B = `${T}RouteHops.${i + 1}.`;
+
+		o[`${B}${H[0]}`] = ro(T_STR, h.host ?? '');
+		o[`${B}${H[1]}`] = ro(T_STR, h.address ?? '');
+		o[`${B}${H[2]}`] = ro(T_UINT, h.error ?? 0);
+		o[`${B}${H[3]}`] = ro(T_STR, join(',', h.times ?? []));
+	}
+
+	return o;
+}
+
+/* busybox ping: -W waits for each reply (s), -w ends the run (s); no
+ * DSCP option, so DSCP is stored and reported but not applied */
+export function ping_argv(d) {
+	let reps = clamp(d.reps, 1, 100);
+	let w = clamp(int((+d.timeout + 999) / 1000), 1, 30);
+	let a = [ 'ping' ];
+
+	if (d.proto == 'IPv4') push(a, '-4');
+	else if (d.proto == 'IPv6') push(a, '-6');
+	push(a, '-q', '-c', '' + reps, '-W', '' + w, '-w', '' + (reps * w + 5), '-s', '' + clamp(d.size, 1, 65500), '--', d.host);
+	return a;
+}
+
+/* busybox or iputils ping output -> result { state, success, failure,
+ * avg, min, max (ms), avg_us, min_us, max_us } */
+export function parse_ping(t) {
+	if (match(t ?? '', /bad address|unknown host|Name does not resolve|Name or service not known|cannot resolve/i))
+		return { state: 'Error_CannotResolveHostName' };
+
+	let m = match(t ?? '', /([0-9]+) packets transmitted, ([0-9]+) (packets )?received/);
+
+	if (!m) return { state: 'Error_Other' };
+
+	let r = { state: 'Complete', success: +m[2], failure: +m[1] - +m[2], avg: 0, min: 0, max: 0, avg_us: 0, min_us: 0, max_us: 0 };
+	let rt = match(t, /min\/avg\/max[^=]*= *([0-9.]+)\/([0-9.]+)\/([0-9.]+)/);
+
+	if (rt && r.success > 0) {
+		r.min_us = rnd(+rt[1] * 1000); r.avg_us = rnd(+rt[2] * 1000); r.max_us = rnd(+rt[3] * 1000);
+		r.min = rnd(+rt[1]); r.avg = rnd(+rt[2]); r.max = rnd(+rt[3]);
+	}
+
+	return r;
+}
+
+/* busybox traceroute, numeric; DSCP goes into the TOS byte */
+export function trace_argv(d) {
+	let a = [ 'traceroute' ];
+
+	if (d.proto == 'IPv4') push(a, '-4');
+	else if (d.proto == 'IPv6') push(a, '-6');
+	push(a, '-n', '-q', '' + clamp(d.tries, 1, 3), '-w', '' + clamp(int((+d.timeout + 999) / 1000), 1, 10),
+		'-m', '' + clamp(d.hops, 1, 64));
+	if (+d.dscp > 0) push(a, '-t', '' + (clamp(d.dscp, 0, 63) * 4));
+	push(a, d.host);
+	if (+d.size >= 40 && +d.size <= 1500) push(a, '' + d.size);
+	return a;
+}
+
+/* ICMP unreachable codes busybox prints after a time */
+const TRACE_ERR = { '!N': 0, '!H': 1, '!P': 2, '!F': 4, '!S': 5, '!X': 13, '!V': 14, '!C': 15 };
+
+/* traceroute -n output -> result { state, response (ms), hops: [ { host,
+ * address, error, times: [ms] } ] } */
+export function parse_trace(t) {
+	if (match(t ?? '', /bad address|unknown host|Name does not resolve|Name or service not known|cannot resolve/i))
+		return { state: 'Error_CannotResolveHostName' };
+
+	let hdr = match(t ?? '', /traceroute6? to [^ ]+ \(([^)]+)\)/);
+
+	if (!hdr) return { state: 'Error_Other' };
+
+	let hops = [], reached = false;
+
+	for (let l in split(t, '\n')) {
+		let m = match(l, /^ *([0-9]+) +(.*)$/);
+
+		if (!m) continue;
+
+		let tok = split(trim(m[2]), /[ \t]+/);
+		let h = { host: '', address: '', error: 0, times: [], raw: [] };
+
+		for (let i = 0; i < length(tok); i++) {
+			let x = tok[i];
+
+			if (x == '*' || x == 'ms') continue;
+			if (tok[i + 1] == 'ms') { push(h.times, rnd(+x)); push(h.raw, +x); continue; }
+			if (substr(x, 0, 1) == '!') { h.error = TRACE_ERR[x] ?? 0; continue; }
+			if (h.address == '' && (match(x, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) || index(x, ':') >= 0))
+				h.address = h.host = x;
+		}
+
+		push(hops, h);
+		if (h.address != '' && h.address == hdr[1]) reached = true;
+	}
+
+	/* the last hop's average, from the unrounded times (as a double:
+	 * ucode divides integers as integers) */
+	let last = hops[-1]?.raw ?? [];
+	let sum = 0.0;
+
+	for (let x in last) sum += x;
+	for (let h in hops) delete h.raw;
+
+	return {
+		state: reached ? 'Complete' : 'Error_MaxHopCountExceeded',
+		response: length(last) ? rnd(sum / length(last)) : 0,
+		hops
+	};
+}
+
+/* ------------------------------------------------------------ fibre health
+ *
+ * sys.optical(): cortex.gpon status (package g2425g-gpon), or null when
+ * the router has no GPON stack; then nothing is modelled. Reported under
+ * the names the stock firmware has (its datamodel.xml):
+ *   InternetGatewayDevice.X_ALU_OntOpticalParam.*     strings, Nokia's own
+ *     (here dBm, degrees C, V and mA with two decimals)
+ *   InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.*
+ *     integers in the China Telecom/SFF-8472 units: power 0.1 uW,
+ *     temperature 1/256 C, supply 100 uV, bias 2 uA
+ * and TR-181 Device.Optical.Interface.1.* (levels in 0.001 dBm).
+ */
+function dbm_of_uw(uw) {
+	/* 1000.0: ucode divides two integers as integers (1742 / 1000 == 1) */
+	return (uw != null && uw > 0) ? 10 * log(uw / 1000.0) / log(10) : null;
+}
+
+export function optical_values(o) {
+	if (!o) return null;
+
+	let tx_uw = o.onu?.tx_power_uw;
+	let st = o.onu_state;
+
+	return {
+		up: st == 'O5',
+		los: o.los == true || o.phy?.los == true,
+		running: o.sync != 'not-running' || o.onu != null,
+		/* cortex.gpon's rx_power_uw is a whole number (4 for 4.49 uW); the
+		 * dBm value keeps the precision */
+		rx_dbm: o.rx_power_dbm, rx_uw: o.rx_power_dbm != null ? 1000 * pow(10, o.rx_power_dbm / 10.0) : o.rx_power_uw,
+		tx_dbm: dbm_of_uw(tx_uw), tx_uw,
+		temp_c: o.temperature_c, volt_v: o.voltage_v,
+		bias_ua: o.onu?.bias_ua
+	};
+}
+
+function fmt2(x) {
+	return x == null ? '' : sprintf('%.2f', x);
+}
+
+function optical_params(R, sys, v1) {
+	let o = {};
+	let cache = null;
+	let V = () => (cache ??= (optical_values(sys.optical?.()) ?? {}));
+
+	if (!sys.optical?.()) return o;
+
+	if (v1) {
+		let A = `${R}X_ALU_OntOpticalParam.`;
+		let C = `${R}WANDevice.1.X_CT-COM_GponInterfaceConfig.`;
+		let ct = () => { let v = V(); return !v.running ? 'Disabled' : v.up ? 'Up' : v.los ? 'NoSignal' : 'Initializing'; };
+		let ri = (x, k) => x == null ? '0' : '' + rnd(x * k);
+
+		o[`${A}Enable`] = ro(T_BOOL, '1');
+		o[`${A}Status`] = ro_fn(T_STR, () => V().up ? 'Up' : 'Down');
+		o[`${A}TXPower`] = ro_fn(T_STR, () => fmt2(V().tx_dbm));
+		o[`${A}RXPower`] = ro_fn(T_STR, () => fmt2(V().rx_dbm));
+		o[`${A}TransceiverTemperature`] = ro_fn(T_STR, () => fmt2(V().temp_c));
+		o[`${A}SupplyVottage`] = ro_fn(T_STR, () => fmt2(V().volt_v));
+		o[`${A}BiasCurrent`] = ro_fn(T_STR, () => fmt2(V().bias_ua == null ? null : V().bias_ua / 1000.0));
+		o[`${A}RXPowerLower`] = ro(T_STR, '-27.00');
+		o[`${A}RXPowerUpper`] = ro(T_STR, '-8.00');
+		o[`${A}LowerTransmitPowerThreshold`] = ro(T_STR, '0.50');
+		o[`${A}UpperTransmitPowerThreshold`] = ro(T_STR, '5.00');
+
+		o[`${C}Enable`] = ro(T_BOOL, '1');
+		o[`${C}Status`] = ro_fn(T_STR, ct);
+		o[`${C}TXPower`] = ro_fn(T_INT, () => ri(V().tx_uw, 10));
+		o[`${C}RXPower`] = ro_fn(T_INT, () => ri(V().rx_uw, 10));
+		o[`${C}TransceiverTemperature`] = ro_fn(T_INT, () => ri(V().temp_c, 256));
+		o[`${C}SupplyVottage`] = ro_fn(T_INT, () => ri(V().volt_v, 10000));
+		o[`${C}BiasCurrent`] = ro_fn(T_INT, () => ri(V().bias_ua, 0.5));
+		o[`${C}RXPowerLower`] = ro(T_INT, '-25');
+		o[`${C}RXPowerUpper`] = ro(T_INT, '-5');
+	}
+	else {
+		let I = `${R}Optical.Interface.1.`;
+		/* 0.001 dBm, in steps of 0.002 (int16 x 2) */
+		let lvl = (x) => x == null ? '0' : '' + (rnd(x * 500) * 2);
+
+		o[`${R}Optical.InterfaceNumberOfEntries`] = ro(T_UINT, 1);
+		o[`${I}Enable`] = ro(T_BOOL, '1');
+		o[`${I}Status`] = ro_fn(T_STR, () => !V().running ? 'Down' : V().up ? 'Up' : 'LowerLayerDown');
+		o[`${I}Name`] = ro(T_STR, 'gpon0');
+		o[`${I}Upstream`] = ro(T_BOOL, '1');
+		o[`${I}OpticalSignalLevel`] = ro_fn(T_INT, () => lvl(V().rx_dbm));
+		o[`${I}TransmitOpticalLevel`] = ro_fn(T_INT, () => lvl(V().tx_dbm));
+		o[`${I}LowerOpticalThreshold`] = ro(T_INT, '-27000');
+		o[`${I}UpperOpticalThreshold`] = ro(T_INT, '-8000');
+		o[`${I}LowerTransmitPowerThreshold`] = ro(T_INT, '500');
+		o[`${I}UpperTransmitPowerThreshold`] = ro(T_INT, '5000');
+	}
+
+	return o;
+}
+
 function instances(store) {
 	let out = [];
 
@@ -738,6 +1084,10 @@ export function model(sys) {
 		}
 	}
 
+	/* diagnostics the ACS may run (any mode that lets it write them) and
+	 * the fibre's health, read-only */
+	p = { ...p, ...diag_params(R, sys, v1), ...optical_params(R, sys, v1) };
+
 	/* provision: the OpenWrt settings "Apply all ISP-pushed settings"
 	 * opens, then what the ACS pushed and was not applied (read back as
 	 * it was set, passwords empty), so its read-after-write checks pass */
@@ -770,7 +1120,8 @@ export function model(sys) {
 function writable(desc, sys) {
 	if (!desc.set) return false;
 	if (!desc.mgmt) return true;
-	if (sys.mode == 'full' || (sys.mode == 'provision' && sys.apply_all)) return true;
+	/* provision honours the ACS's own access (ManagementServer.*) */
+	if (sys.mode in [ 'full', 'provision' ]) return true;
 	return (desc.soft && sys.voice_only_mgmt) ? true : false;
 }
 
@@ -960,12 +1311,16 @@ export function accounts_touched(m, names, sys) {
  *          VLAN ID and 802.1p priority (WANDevice. on IGD; PPP.Interface,
  *          Ethernet.VLANTermination, IP.Interface.IPv4Address on Device)
  *   iptv   the IPTV/multicast VLAN, IGMP proxy and snooping
- * Every other parameter is recorded (cwmp-dm.uc keeps a log and a summary)
- * and answered as accepted. main.apply_all=1 also applies the other
- * parameters that map onto OpenWrt (ManagementServer, ProvisioningCode,
- * Wi-Fi, NTP); the rest stays recorded even then.
+ *   mgmt   ManagementServer.* (ACS URL and login, periodic inform,
+ *          connection request login): the ISP keeps reaching the router
+ *   diagnostics  IPPing / TraceRoute: run for real, results reported
+ * Every other parameter (Wi-Fi, the web UI and user passwords, firewall,
+ * LAN...) is recorded (cwmp-dm.uc keeps a log and a summary) and answered
+ * as accepted. main.apply_all=1 also applies the other parameters that
+ * map onto OpenWrt (ProvisioningCode, Wi-Fi, NTP); the rest stays
+ * recorded even then.
  */
-export const WANTED = [ 'voice', 'wan', 'iptv' ];
+export const WANTED = [ 'voice', 'wan', 'iptv', 'mgmt', 'diagnostics' ];
 
 /* [ category, pattern ], first match wins. Wi-Fi comes before IPTV
  * (WLAN multicast rates are no IPTV setting), firewall and remote access

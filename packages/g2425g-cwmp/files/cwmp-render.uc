@@ -153,6 +153,17 @@ if (!cidr_ok(lan_src)) lan_src = '';
 
 summary.run = true;
 summary.port = +port;
+/* the ACS host name for the init script to look up through the ACS
+ * interface's own DNS (an ISP's ACS name often exists only there, while
+ * the router itself may resolve through DoH or other servers); null for
+ * an address, or with acs.resolve_via_wan=0 */
+let acs_host = match(url, /^https?:\/\/([^\/?#@]*@)?([A-Za-z0-9.-]+)(:[0-9]+)?([\/?#]|$)/)?.[2];
+
+if (g('acs', 'resolve_via_wan', '1') != '0' && acs_host != null && length(acs_host) <= 253 &&
+    match(acs_host, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/) &&
+    !match(acs_host, /^[0-9.]+$/))
+	summary.acs_host = lc(acs_host);
+summary.interface = iface;
 summary.wan_rule = `${wan_src != '' ? `ip saddr ${wan_src} ` : ''}tcp dport ${port} counter accept comment "!g2425g-cwmp: TR-069 connection request"`;
 summary.lan_rule = (lan_src != '' ? `ip saddr ${lan_src} tcp dport ${port} counter accept comment "!g2425g-cwmp: TR-069 connection request (test source)"\n` : '') +
 	`tcp dport ${port} counter drop comment "!g2425g-cwmp: connection-request port closed to LAN"`;

@@ -44,6 +44,15 @@ const SHADOW_FILE = `${STATE}/shadow.json`;
 const SUMMARY_FILE = `${ETCDIR}/pushed-summary.json`;
 const UNDO_FILE = `${STATE}/isp-undo.json`;
 const PROMPT = 'easycwmp>';
+/* runs a requested IPPing/TraceRoute (cwmp.diag_params) in the background */
+const DIAG_BIN = '/usr/libexec/g2425g-cwmp/diag';
+const EASYCWMP_BACKUP = `${ROOT}/etc/easycwmp/.backup.xml`;
+/* provision: when a firmware Download was last answered as installed */
+const FW_FAKED = `${STATE}/firmware-faked`;
+/* a repeat inside this window gets the definitive refusal (9001): the
+ * version did not change, so a version-driven upgrade policy would
+ * otherwise push again after every emulated boot, without end */
+const FW_FAKE_WINDOW = 6 * 3600;
 
 fs.mkdir(STATE, 0700);
 fs.mkdir(DELTA, 0700);
@@ -122,7 +131,22 @@ function need(conf) {
 
 const ISP_TYPE = { conn: 'isp_conn', cdev: 'isp_cdev', iptv: 'isp_iptv' };
 
+/* diagnostics requests (cwmp.diag_params): staged here, written to
+ * $STATE/diag-<kind>.json by commit_all */
+let diag_stage = {};
+
+function diag_file(kind) {
+	return `${STATE}/diag-${kind}.json`;
+}
+
 const store = {
+	diag: function(kind) {
+		if (diag_stage[kind]) return diag_stage[kind];
+		try { return json(fs.readfile(diag_file(kind)) ?? 'null'); } catch (e) { return null; }
+	},
+	set_diag: function(kind, obj) {
+		diag_stage[kind] = obj;
+	},
 	accounts: function() {
 		let o = {};
 
@@ -515,9 +539,25 @@ function url_host(u) {
 	return match(u ?? '', /^[a-z]+:\/\/([^\/:@?#]+@)?([^\/:?#]+)/)?.[2] ?? '';
 }
 
+/* the fibre's health for the ACS (cwmp.optical_params): cortex.gpon
+ * status, once per run; null without the GPON stack */
+let optical_cache = null, optical_read = false;
+
+function optical() {
+	if (!optical_read) {
+		let conn = ubusmod.connect();
+
+		optical_read = true;
+		optical_cache = conn?.call('cortex.gpon', 'status') ?? null;
+		conn?.disconnect();
+	}
+	return optical_cache;
+}
+
 let ctx = context();
 let sys = {
-	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running,
+	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running, optical,
+	diag_requested: {},
 	mode: ctx.mode, datamodel: ctx.datamodel, voice_only_mgmt: ctx.voice_only_mgmt,
 	apply_all: ctx.apply_all,
 	shadow: () => shadow_load().values
@@ -572,6 +612,8 @@ function revert_all() {
 			uci.load(conf);
 		}
 	dirty = { voice: false, cwmp: false, mgmt: false, isp: false, wifi: false, ntp: false };
+	diag_stage = {};
+	sys.diag_requested = {};
 }
 
 let pending_services = { voice: false, cwmp_render: false, isp: false, wifi: false, ntp: false };
@@ -604,6 +646,13 @@ function commit_all(param_key) {
 	if (dirty.ntp) {
 		uci.commit('system');
 		pending_services.ntp = true;
+	}
+
+	if (length(diag_stage)) {
+		fs.mkdir(STATE, 0700);
+		for (let k, d in diag_stage)
+			write_json(diag_file(k), d);
+		diag_stage = {};
 	}
 
 	if (mgmt) {
@@ -960,6 +1009,28 @@ function apply_config_file(file) {
 
 /* -------------------------------------------------------- dispatcher */
 
+/* start the diagnostics the ACS asked for in this SetParameterValues */
+function launch_diags() {
+	for (let k in keys(sys.diag_requested ?? {}))
+		if (k in cwmp.DIAG_KINDS) {
+			logmsg(`${k == 'ping' ? 'IPPing' : 'TraceRoute'} diagnostics requested by the ACS: running`);
+			service(`start-stop-daemon -S -b -x ${DIAG_BIN} -- ${k}`);
+		}
+	sys.diag_requested = {};
+}
+
+/* provision: what follows a Reboot, FactoryReset or firmware Download on
+ * a real CPE, without it: the client restarts and reports "1 BOOT" (and
+ * the pending TransferComplete / "M Reboot"); bootstrap also drops the
+ * client's state so it reports "0 BOOTSTRAP", as after a reset. The
+ * router keeps running and keeps its settings. */
+function emulate_boot(bootstrap) {
+	/* easycwmpd keeps no state on exit, so its backup (the last ACS URL:
+	 * none means BOOTSTRAP) can go before the restart */
+	service(`(sleep 3; ${bootstrap ? `rm -f ${EASYCWMP_BACKUP}; ` : ''}` +
+		`rm -f ${STATE}/booted; /etc/init.d/g2425g-cwmp reload) >/dev/null 2>&1 &`);
+}
+
 function handle(cmd) {
 	let c = cmd.command;
 	let cls = cmd.class;
@@ -1050,8 +1121,7 @@ function handle(cmd) {
 		if ((cls == 'value' || cls == null) && ctx.mode == 'provision') {
 			let voice_changed = dirty.voice;
 			let sh = shadow_load();
-
-			commit_all(cmd.argument);
+			let reload = commit_all(cmd.argument);
 
 			/* what was not applied (and WAN/IPTV, which is applied later)
 			 * reads back as pushed */
@@ -1069,7 +1139,10 @@ function handle(cmd) {
 			for (let r in prov) n[r.action] = +(n[r.action] ?? 0) + 1;
 			logmsg(`SetParameterValues from the ACS: ${join(', ', map(sort(keys(n)), (k) => `${n[k]} ${k}`))}`);
 
-			out({ status: '1' });
+			/* ManagementServer changed: the client reloads its config at
+			 * the end of the session */
+			out(reload ? { status: '1', config_load: '1' } : { status: '1' });
+			launch_diags();
 			prov = [];
 			set_names = [];
 			set_faults = [];
@@ -1089,6 +1162,7 @@ function handle(cmd) {
 					logmsg(`provisioned ${length(set_names)} parameter(s) from the ACS: ${join(' ', slice(set_names, 0, 5))}${length(set_names) > 5 ? ' ...' : ''}`);
 				}
 				out(reload ? { status: '1', config_load: '1' } : { status: '1' });
+				launch_diags();
 			}
 			set_names = [];
 			set_faults = [];
@@ -1141,6 +1215,18 @@ function handle(cmd) {
 		else if (cls == 'download') {
 			let f = fs.lsdir(DLDIR)?.[0];
 			let c2 = context();
+
+			/* provision: a firmware image (or other file) was never fetched
+			 * (case 'download'); answer as if it were installed and
+			 * restart the client as after a flash. easycwmpd exits after
+			 * this reply; the restart sends "1 BOOT" with the successful
+			 * TransferComplete */
+			if (c2.mode == 'provision' && cmd.argument != cwmp.CONFIG_DOWNLOAD) {
+				logmsg(`Download of "${cmd.argument}" from the ACS: reported as installed, nothing installed (TR-069 client restart)`);
+				out({ status: '1' });
+				emulate_boot(false);
+				return;
+			}
 
 			if (!f) { out({ fault_code: '9010' }); return; }
 
@@ -1260,17 +1346,30 @@ function handle(cmd) {
 		}
 
 		/* provision: a firmware image (or any file that is not a vendor
-		 * configuration file) is never fetched. The Download itself was
-		 * answered with Status 1; this fault becomes the TransferComplete:
-		 * FaultCode 9001 "Request denied", a definitive refusal that ends
-		 * the ACS's operation without a reboot or a version change (notes:
-		 * voice-tr069.md, "Provision mode") */
+		 * configuration file) is never fetched, and reported as fetched:
+		 * 'apply download' then answers as if it were installed and
+		 * restarts the client, so the ACS gets a successful
+		 * TransferComplete after a "boot" (notes: voice-tr069.md,
+		 * "Provision mode") */
 		if (c2.mode == 'provision' && cmd.file_type != cwmp.CONFIG_DOWNLOAD) {
-			record_pushed('Download', [ { cat: cmd.file_type == cwmp.FIRMWARE ? 'firmware' : 'other', action: 'ignored',
+			let last = +(trim(fs.readfile(FW_FAKED) ?? '0')) || 0;
+
+			if (now() - last < FW_FAKE_WINDOW) {
+				record_pushed('Download', [ { cat: cmd.file_type == cwmp.FIRMWARE ? 'firmware' : 'other', action: 'refused',
+					file_type: cmd.file_type, size: cmd.file_size, host: url_host(cmd.url),
+					note: 'repeated within 6 hours of the last one answered as installed: TransferComplete fault 9001 (Request denied), so an upgrade policy cannot loop' } ]);
+				logmsg(`Download of "${cmd.file_type}" from the ACS again within 6 hours: refused (9001)`);
+				out({ fault_code: '9001' });
+				return;
+			}
+
+			fs.mkdir(STATE, 0700);
+			fs.writefile(FW_FAKED, `${now()}\n`);
+			record_pushed('Download', [ { cat: cmd.file_type == cwmp.FIRMWARE ? 'firmware' : 'other', action: 'faked',
 				file_type: cmd.file_type, size: cmd.file_size, host: url_host(cmd.url),
-				note: 'never downloaded; TransferComplete fault 9001 (Request denied)' } ]);
-			logmsg(`Download of "${cmd.file_type}" from the ACS ignored (not fetched)`);
-			out({ fault_code: '9001' });
+				note: 'never downloaded or installed; reported to the ACS as installed' } ]);
+			logmsg(`Download of "${cmd.file_type}" from the ACS: not fetched, reported as done`);
+			out({ status: '1' });
 			return;
 		}
 
@@ -1341,10 +1440,14 @@ function handle(cmd) {
 		/* provision: a Reboot is emulated -- the client restarts and sends
 		 * "1 BOOT" + "M Reboot" as after a real one; the router keeps
 		 * running (the ACS's changes were applied at the end of the session) */
-		if (c == 'reboot' && context().mode == 'provision') {
-			record_pushed('Reboot', [ { cat: 'device', action: 'ignored', note: 'router not rebooted; the TR-069 client restarts and reports a boot' } ]);
-			logmsg('Reboot from the ACS: emulated (TR-069 client restart), the router keeps running');
-			service(`(sleep 3; rm -f ${STATE}/booted; /etc/init.d/g2425g-cwmp reload) >/dev/null 2>&1 &`);
+		if (context().mode == 'provision') {
+			let reset = (c == 'factory_reset');
+
+			record_pushed(reset ? 'FactoryReset' : 'Reboot', [ { cat: 'device', action: 'faked',
+				note: reset ? 'nothing reset; the TR-069 client restarts and reports a bootstrap and a boot'
+					: 'router not rebooted; the TR-069 client restarts and reports a boot' } ]);
+			logmsg(`${reset ? 'FactoryReset' : 'Reboot'} from the ACS: emulated (TR-069 client restart), the router keeps running`);
+			emulate_boot(reset);
 			return;
 		}
 		/* the guard refuses these unless mode is full; check again */

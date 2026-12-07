@@ -26,6 +26,12 @@ logger() { :; }
 mkdir() { case " $* " in *" /etc/easycwmp "*) return 0 ;; esac; command mkdir "$@"; }
 chmod() { case " $* " in *" /etc/easycwmp "*) return 0 ;; esac; command chmod "$@"; }
 jsonfilter() {
+	# the interface's DNS servers (acs_dns)
+	if [ "$2" = '@["dns-server"][*]' ]; then
+		python3 -c 'import json, sys
+for x in json.load(sys.stdin).get("dns-server", []): print(x)'
+		return
+	fi
 	python3 -c 'import json, sys
 d = json.load(sys.stdin)
 v = d.get(sys.argv[1][2:])
@@ -40,12 +46,27 @@ STATE=$tmp/state
 FW_WAN=$tmp/nft/input_wan/30-g2425g-cwmp.nft
 FW_LAN=$tmp/nft/input_lan/30-g2425g-cwmp.nft
 fw_reload() { echo x >> "$tmp/reloads"; }
+ACS_HOSTS=$tmp/hosts/g2425g-cwmp-acs
+# the ISP's DNS: the first server knows nothing, the second answers ($ANSWER)
+ubus() { echo '{"up":true,"dns-server":["192.0.2.53","192.0.2.54"]}'; }
+nslookup() {
+	echo "Server:		$2"; echo "Address:	$2:53"; echo
+	if [ "$2" = 192.0.2.54 ] && [ -n "$ANSWER" ]; then
+		echo "Non-authoritative answer:"; echo "Name:	$1"
+		for a in $ANSWER; do echo "Address: $a"; done
+	else
+		echo "** server can't find $1: NXDOMAIN"
+	fi
+}
+killall() { echo x >> "$tmp/hups"; }
+hups() { cat "$tmp/hups" 2>/dev/null | wc -l | tr -d ' '; }
 reloads() { cat "$tmp/reloads" 2>/dev/null | wc -l | tr -d ' '; }
 # what the renderer prints; $RUN, $PORT
 render() {
 	mkdir -p "$STATE"
 	if [ "$RUN" = 1 ]; then
-		printf '{"mode":"voice-only","run":true,"reason":null,"port":%s,"wan_rule":"tcp dport %s accept","lan_rule":"tcp dport %s drop"}\n' "$PORT" "$PORT" "$PORT"
+		printf '{"mode":"voice-only","run":true,"reason":null,"port":%s,"wan_rule":"tcp dport %s accept","lan_rule":"tcp dport %s drop"%s,"interface":"wan"}\n' \
+			"$PORT" "$PORT" "$PORT" "${ACS_HOST:+,\"acs_host\":\"$ACS_HOST\"}"
 	else
 		echo '{"mode":"off","run":false,"reason":"mode off","port":null,"wan_rule":null,"lan_rule":null}'
 	fi
@@ -77,6 +98,29 @@ start
 stop
 ok '[ "$(reloads)" = 5 ] && [ ! -e "$FW_WAN" ] && [ ! -e "$STATE/status.json" ]' "stop removes the rule and status.json ($(reloads))"
 ok '[ -z "$CWMP_RELOADING" ]' "reload flag cleared"
+
+# the ACS name through the WAN's DNS (never a dnsmasq SIGHUP)
+RUN=1 PORT=7547 ACS_HOST=acs.isp.example.invalid ANSWER="198.51.100.10 2001:db8::10"
+start
+ok '[ "$(cat "$ACS_HOSTS")" = "$(printf "198.51.100.10 acs.isp.example.invalid\n2001:db8::10 acs.isp.example.invalid")" ]' "ACS name published from the second DNS server ($(cat "$ACS_HOSTS" 2>&1 | tr '\n' ' '))"
+ANSWER="198.51.100.11" reload
+ok 'grep -q "^198.51.100.11 acs" "$ACS_HOSTS" && [ "$(wc -l < "$ACS_HOSTS")" = 1 ] && [ ! -e "$ACS_HOSTS.tmp" ]' "new address: entry rewritten"
+ANSWER="" reload
+ok 'grep -q "^198.51.100.11 acs.isp.example.invalid$" "$ACS_HOSTS"' "no answer: the last answer stays"
+ACS_HOST=other.isp.example.invalid ANSWER="" reload
+ok '[ ! -e "$ACS_HOSTS" ]' "no answer for a new ACS host: the old host's entry goes"
+ANSWER="192.0.2.99;reboot evil" reload
+ok '[ ! -e "$ACS_HOSTS" ]' "a malformed answer is never written"
+ANSWER="198.51.100.10" reload
+stop
+ok '[ ! -e "$ACS_HOSTS" ]' "stop removes the entry"
+ANSWER="198.51.100.10" start
+RUN=0 reload
+ok '[ ! -e "$ACS_HOSTS" ]' "mode off removes the entry"
+RUN=1 ACS_HOST= ANSWER="198.51.100.10" start
+ok '[ ! -e "$ACS_HOSTS" ]' "an ACS address (no host name): no entry"
+stop
+ok '[ "$(hups)" = 0 ]' "dnsmasq never sent SIGHUP ($(hups))"
 
 echo "g2425g-cwmp init: $passed passed, $failed failed"
 [ "$failed" = 0 ]

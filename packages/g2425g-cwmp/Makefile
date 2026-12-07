@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-cwmp
 PKG_VERSION:=1.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -19,7 +19,7 @@ define Package/g2425g-cwmp
   SECTION:=net
   CATEGORY:=Network
   TITLE:=G-2425G TR-069 client: SIP, WAN and IPTV provisioning (off by default)
-  DEPENDS:=+easycwmp +g2425g-voice +ucode +ucode-mod-fs +ucode-mod-uci \
+  DEPENDS:=+easycwmp +g2425g-voice +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-math \
 	+ucode-mod-ubus +jsonfilter +curl
   PKGARCH:=all
 endef
@@ -30,9 +30,11 @@ define Package/g2425g-cwmp/description
  with four modes: off (default: nothing runs or listens), voice-only
  (the ACS may only touch the voice service; Download, Reboot,
  FactoryReset and other writes are refused), provision (the SIP
- accounts, the WAN connection and IPTV are taken from the ACS, every
- other pushed setting is recorded and answered as accepted, firmware
- is never downloaded) and full (firmware Download and configuration
+ accounts, the WAN connection, IPTV and the ACS's own access are taken,
+ ping/traceroute diagnostics run, fibre health is reported, every other
+ pushed setting is recorded and answered as accepted; Reboot,
+ FactoryReset and firmware Download are answered as done and not done)
+ and full (firmware Download and configuration
  Download/Upload still refused unless explicitly allowed).
 endef
 
@@ -60,6 +62,7 @@ define Package/g2425g-cwmp/install
 	$(INSTALL_DATA) ./files/g2425g-cwmp.udhcpc $(1)/etc/udhcpc.user.d/50-g2425g-cwmp
 	$(INSTALL_BIN) ./files/cwmp-dm.uc $(1)/usr/sbin/easycwmp
 	$(INSTALL_BIN) ./files/cwmp-render.uc $(1)/usr/libexec/g2425g-cwmp/render
+	$(INSTALL_BIN) ./files/cwmp-diag.uc $(1)/usr/libexec/g2425g-cwmp/diag
 	$(INSTALL_DATA) ./files/cwmp.uc $(1)/usr/share/ucode/g2425g/cwmp.uc
 endef
 

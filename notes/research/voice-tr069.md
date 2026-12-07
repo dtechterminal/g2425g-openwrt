@@ -236,12 +236,19 @@ allowed; when allowed it goes through `sysupgrade -T` and then `sysupgrade`
 ### 5.1 Provision mode (`main.mode provision`)
 
 What the web UI's TR-069 switch (Settings › Management) turns on. The
-router takes only what it needs from the ISP and records the rest.
+router takes only what it needs from the ISP and records the rest. The
+rule (owner, 2026-12-07): settings the router needs (VoIP, WAN/VLAN
+credentials, IPTV) and non-intrusive operations (the ACS's own access,
+diagnostics, monitoring reads such as fibre health) are honoured;
+intrusive ones (Reboot, FactoryReset, firmware Download, the web UI and
+user passwords) are answered as successful and not carried out.
 
 | Category | Parameters taken (IGD, `datamodel igd`) | Device root |
 |---|---|---|
 | VoIP | `…Services.VoiceService.` (§6) | `Device.Services.VoiceService.` |
 | WAN | `WANDevice.{i}.WANConnectionDevice.{j}.WANPPPConnection.{k}.` `Enable`, `ConnectionType`, `Username`, `Password`, `MaxMRUSize`, `NATEnabled`; `…WANIPConnection.{k}.` `Enable`, `ConnectionType`, `AddressingType`, `ExternalIPAddress`, `SubnetMask`, `DefaultGateway`, `DNSServers`, `MaxMTUSize`; on either, vendor `X_*_VlanMuxID` / `X_*_VLANID` (VLAN), `X_*_VlanMux8021p` / `X_*_8021p` (802.1p), `X_*_ServiceList` (role); `WANConnectionDevice.{j}.*LinkConfig.` `X_*_VLANIDMark` / `X_*_802-1pMark` (VLAN/priority of all its connections) | `PPP.Interface.{i}.Enable/Username/Password`, `IP.Interface.{i}.IPv4Address.{j}.AddressingType/IPAddress/SubnetMask`, `Ethernet.VLANTermination.{i}.VLANID` (taken as the VLAN of interface i; LowerLayers is not followed) |
+| Management | `ManagementServer.*` (URL, Username/Password, PeriodicInform*, ConnectionRequest*): applied, so the ACS keeps reaching the router; the client reloads its config at the end of the session | same |
+| Diagnostics | `IPPingDiagnostics.*`, `TraceRouteDiagnostics.*`: run for real (§5.2) | `IP.Diagnostics.IPPing.*`, `IP.Diagnostics.TraceRoute.*` |
 | IPTV | `X_*_MulticastVlan`, `X_*_IGMPEnabled` on a WAN connection; `X_*_IGMPCfg.IgmpMcVlan` / `IgmpMulticastSwitch`; `Services.X_*_IPTV.ProxyEnable` / `SnoopingEnable`; `LANDevice.{i}.X_*_IgmpSnoopingConfig.Enable`; `Layer2Bridging.` (recorded only: a bridged IPTV VLAN needs a LAN port) | `Device.X_*_IGMPCfg.` |
 
 Classification (`g2425g.cwmp` `classify()`, first match wins): voice, Wi-Fi,
@@ -265,7 +272,7 @@ AddObject outside the voice tables returns the next free instance number
 dropped from the stored ISP settings, the rest recorded).
 
 `main.apply_all 1` ("Apply all ISP-pushed settings", default off) also
-applies ManagementServer.*, DeviceInfo.ProvisioningCode, Wi-Fi
+applies DeviceInfo.ProvisioningCode, Wi-Fi
 (`WLANConfiguration.{i}.SSID/Enable/KeyPassphrase/PreSharedKey.1.*`, i = the
 i-th wifi-iface) and `Time.NTPServer1..5`. Everything else stays recorded.
 
@@ -282,22 +289,19 @@ the WAN was up and its settings changed, `easycwmp --wan-watch` restores the
 previous settings when the WAN is not up again within 3 minutes.
 
 **Firmware Download** (`1 Firmware Upgrade Image`, and any other file type
-except a configuration file), whatever `apply_all` says: the guard allows
-the RPC, so the ACS gets `DownloadResponse Status 1`; when easycwmpd runs
-the transfer, the data model fetches nothing and answers fault 9001, so the
-next session carries Inform events `7 TRANSFER COMPLETE` + `M Download` and
-`TransferComplete` with `FaultCode 9001 "Request denied"`. Why this answer:
-- A SOAP fault on the Download RPC itself is often retried by the ACS in the
-  same or the next session; an accepted RPC closes that exchange.
-- The result arrives the way every ACS correlates an operation (CommandKey
-  in TransferComplete), and 9001 is a definitive refusal, not a transient
-  transfer error (9010/9015/9017 invite retries).
-- Reporting success (FaultCode 0) would make easycwmpd exit (its success
-  path expects a reboot), leave SoftwareVersion unchanged, and reset an
-  upgrade campaign's retry counter: a version-driven policy would re-push
-  forever, each time "successfully". A failure counts against its retry
-  limit.
-- No reboot, so no `1 BOOT` that re-triggers boot-time policies.
+except a configuration file), whatever `apply_all` says: answered as
+installed, never fetched. The guard allows the RPC (`DownloadResponse
+Status 1`); when easycwmpd runs the transfer the data model fetches nothing
+and reports success, then `apply download` reports the image applied and
+restarts the client as after a flash (easycwmpd exits on that path, the
+restart runs it with `--boot`). The next session carries `1 BOOT`,
+`7 TRANSFER COMPLETE`, `M Download` and `TransferComplete` with FaultCode 0.
+SoftwareVersion does not change, so a version-driven upgrade policy may
+push again after that boot: a repeat within 6 hours of the last faked one
+(`/var/run/g2425g-cwmp/firmware-faked`) gets the earlier answer instead,
+fault 9001 "Request denied", a definitive refusal that counts against the
+campaign's retry limit, so it cannot loop. (Before 2026-12-07 every push
+got 9001.)
 The record keeps the file type, size and server host only (never the URL
 path or credentials). Note: easycwmpd keeps a pending Download (URL and
 credentials) in `/etc/easycwmp/.backup.xml` until its DelaySeconds expire;
@@ -312,7 +316,63 @@ applied. The success reply makes easycwmpd exit (it expects a reboot); procd
 restarts it and the TransferComplete (FaultCode 0) goes out then.
 
 **Reboot** is emulated: the client restarts with `1 BOOT` + `M Reboot`, the
-router keeps running. **FactoryReset** and **Upload** are refused (9001).
+router keeps running. **FactoryReset** is emulated the same way, and the
+client's state (`/etc/easycwmp/.backup.xml`) is dropped first so it reports
+`0 BOOTSTRAP` + `1 BOOT` as after a real reset; no setting changes.
+**Upload** is refused (9001): nothing of this router goes to the ACS.
+
+### 5.2 ACS name lookup through the WAN's DNS
+
+An ISP's ACS host name often exists only on the ISP's own DNS servers,
+while this router may resolve through DoH, adblock lists or other servers
+(`dhcp.@dnsmasq[0].noresolv=1`). With `acs.resolve_via_wan 1` (default) the
+init script looks the ACS name up through the DNS servers of
+`main.interface` on every start and WAN-up reload, and writes the answer
+to `/tmp/hosts/g2425g-cwmp-acs` (dnsmasq `hostsdir`, RAM). dnsmasq reads a
+new or rewritten file there at once (inotify); no SIGHUP, which would
+reload every list (adblock-fast: 200k+ entries, seconds without DNS on the
+LAN). dnsmasq keeps a deleted file's entries until it restarts, so on stop
+the file goes but the address may linger for that one name. If those
+servers do not answer, the last answer stays; with none the router's own
+resolver is used. An ACS given as an address is not looked up.
+
+Tata Play Fiber (tested 2026-12-07, stock settings): TR-069 shares the
+PPPoE connection (VLAN 4051, ServiceList `INTERNET,TR069`); the ACS is a
+plain-HTTP host name that only the first of the two PPPoE DNS servers
+resolves. With the stock URL and username the Inform reaches the ACS and
+gets HTTP 401: it needs the ACS password, which the stock configuration
+stores encrypted (`ManagementServer.Password`, 25 bytes, not plain base64;
+the connection-request password the same way). Nothing was pushed.
+
+### 5.3 Diagnostics and fibre health
+
+IPPing and TraceRoute (TR-098 `InternetGatewayDevice.IPPingDiagnostics.` /
+`TraceRouteDiagnostics.`, the stock firmware's names, plus its
+`X_ASB_COM_*ResponseTimeDetailed`; TR-181 `Device.IP.Diagnostics.IPPing.` /
+`TraceRoute.`) run in provision and full mode. Setting `DiagnosticsState`
+to `Requested` stores the request in `/var/run/g2425g-cwmp/diag-<kind>.json`;
+after the SetParameterValues `/usr/libexec/g2425g-cwmp/diag <ping|trace>`
+runs busybox `ping -q -c N -W s -w s -s size` or `traceroute -n -q tries -w s
+-m hops [-t tos]` in the background (repetitions capped at 100, hops at 64,
+the host only `[A-Za-z0-9.:_-]`), stores the results and asks easycwmpd for
+an Inform with `8 DIAGNOSTICS COMPLETE`. Changing an input in a later
+SetParameterValues cancels a result (state `None`), as TR-098 requires; a
+run whose request changed meanwhile drops its result. busybox ping has no
+DSCP option, so ping DSCP is stored only; traceroute puts it in the TOS byte.
+
+Fibre health, read-only, from `cortex.gpon status` (nothing is modelled
+without the GPON stack), under the stock firmware's own names (its
+`/usr/etc/datamodel.xml`):
+- `InternetGatewayDevice.X_ALU_OntOpticalParam.` (Nokia; strings):
+  `Status`, `RXPower`, `TXPower` (dBm), `TransceiverTemperature` (°C),
+  `SupplyVottage` (V, stock spelling), `BiasCurrent` (mA), thresholds.
+  The stock format of these strings is not verified; two decimals here.
+- `InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.`
+  (integers, China Telecom / SFF-8472 units: power 0.1 µW, temperature
+  1/256 °C, supply 100 µV, bias 2 µA; `Status` Up / Initializing /
+  NoSignal / Disabled).
+- TR-181 `Device.Optical.Interface.1.` (`OpticalSignalLevel`,
+  `TransmitOpticalLevel` in 0.001 dBm).
 
 Record: `/var/run/g2425g-cwmp/pushed.log` (tmpfs, last 500 entries, values
 only for non-secret names, at most 64 characters) and

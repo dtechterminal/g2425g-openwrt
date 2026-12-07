@@ -148,7 +148,8 @@ ok(length(filter(r, (x) => x.fault_code)) == 0, 'SPV: no fault');
 ok(u['g2425g-voice'].sip0.registrar == 'sip.isp.example.invalid', 'voice: registrar applied');
 ok(u['g2425g-cwmp'].igd_1_1_ppp_1?.username == 'user@isp.example.invalid' && u['g2425g-cwmp'].igd_1_1_ppp_1?.vlan == '100', 'wan: PPPoE connection stored');
 ok(u.wireless.default_radio0.ssid == 'OldNet' && u.wireless.default_radio0.key == 'old-wifi-fake', 'wifi: not applied with apply_all off');
-ok(u['g2425g-cwmp'].acs.periodic_interval == '3600', 'mgmt: PeriodicInformInterval not applied');
+ok(u['g2425g-cwmp'].acs.periodic_interval == '600', 'mgmt: PeriodicInformInterval honoured (the ACS keeps its access)');
+ok(r[0]?.config_load == '1', 'mgmt changed: the client reloads its config');
 ok(u.system.ntp.server?.[0] == '0.openwrt.pool.ntp.org' && length(u.system.ntp.server) == 1, 'ntp: not applied');
 ok(u['g2425g-cwmp'].acs.parameter_key == 'key-1', 'ParameterKey stored');
 ok(u.network.wan.proto == 'dhcp', 'network untouched until the end of the session');
@@ -179,17 +180,71 @@ ok(index(cmds, '/etc/init.d/network reload') >= 0 && index(cmds, 'igmpproxy rest
 ok(index(cmds, 'g2425g-voice reload') >= 0, 'services: voice reload');
 ok(fs.access(`${ROOT}/var/run/g2425g-cwmp/isp-undo.json`), 'WAN undo kept for the watch');
 
-/* firmware Download: never fetched, TransferComplete 9001 */
+/* firmware Download: never fetched, reported as fetched, then as
+ * installed after an emulated boot (TransferComplete without a fault) */
+fs.writefile(`${ROOT}/commands.log`, '');
 r = dm([ FW ]);
-ok(length(r) == 1 && r[0].fault_code == '9001', `firmware Download -> fault 9001 (${sprintf('%J', r)})`);
+ok(length(r) == 1 && r[0].status == '1', `firmware Download -> success (${sprintf('%J', r)})`);
 ok(!fs.access(`${ROOT}/tmp/g2425g-cwmp-dl`), 'firmware Download: nothing fetched');
 let fwe = filter(log(), (e) => e.rpc == 'Download')[0];
-ok(fwe?.action == 'ignored' && fwe?.host == '192.0.2.1' && fwe?.file_type == '1 Firmware Upgrade Image', 'firmware Download recorded (host only)');
+ok(fwe?.action == 'faked' && fwe?.host == '192.0.2.1' && fwe?.file_type == '1 Firmware Upgrade Image', 'firmware Download recorded as faked (host only)');
+r = dm([ { command: 'apply', class: 'download', argument: '1 Firmware Upgrade Image' } ]);
+cmds = text(`${ROOT}/commands.log`);
+ok(length(r) == 1 && r[0].status == '1', `apply firmware -> success (${sprintf('%J', r)})`);
+ok(index(cmds, 'g2425g-cwmp reload') >= 0 && index(cmds, 'sysupgrade') < 0 && index(cmds, 'reboot') < 0 && index(cmds, '.backup.xml') < 0,
+	'apply firmware: client restart only, no sysupgrade, no reboot, client state kept (the TransferComplete)');
+/* the same push again right after the emulated boot: refused, no loop */
+r = dm([ FW ]);
+ok(length(r) == 1 && r[0].fault_code == '9001' && filter(log(), (e) => e.rpc == 'Download')[-1]?.action == 'refused', `firmware Download repeated within 6 h -> 9001 (${sprintf('%J', r)})`);
+/* six hours later: answered as installed again */
+fs.writefile(`${ROOT}/var/run/g2425g-cwmp/firmware-faked`, `${time() - 6 * 3600 - 1}\n`);
+r = dm([ FW ]);
+ok(length(r) == 1 && r[0].status == '1', 'firmware Download after 6 h -> success again');
 
 /* Reboot: emulated */
+fs.writefile(`${ROOT}/commands.log`, '');
 r = dm([ { command: 'reboot' } ]);
 cmds = text(`${ROOT}/commands.log`);
-ok(index(cmds, 'g2425g-cwmp reload') >= 0 && index(cmds, 'sync; reboot') < 0, 'Reboot emulated by a client restart, no reboot');
+ok(index(cmds, 'g2425g-cwmp reload') >= 0 && index(cmds, 'sync; reboot') < 0 && index(cmds, '.backup.xml') < 0, 'Reboot emulated by a client restart, no reboot');
+
+/* FactoryReset: emulated, BOOTSTRAP + BOOT, nothing reset */
+fs.writefile(`${ROOT}/commands.log`, '');
+let before = text(`${ROOT}/uci.json`);
+r = dm([ { command: 'factory_reset' } ]);
+cmds = text(`${ROOT}/commands.log`);
+ok(index(cmds, 'g2425g-cwmp reload') >= 0 && index(cmds, '/etc/easycwmp/.backup.xml') >= 0 && index(cmds, 'firstboot') < 0 && index(cmds, 'reboot;') < 0,
+	`FactoryReset emulated: client state dropped (BOOTSTRAP), no firstboot (${cmds})`);
+ok(text(`${ROOT}/uci.json`) == before, 'FactoryReset: no setting changed');
+ok(filter(log(), (e) => e.rpc == 'FactoryReset')[0]?.action == 'faked', 'FactoryReset recorded as faked');
+
+/* diagnostics: requested in an SPV, run in the background, results read */
+const DIAG = replace(DM, /cwmp-dm\.uc$/, 'cwmp-diag.uc');
+const PING = `${IGD}IPPingDiagnostics.`;
+const TR = `${IGD}TraceRouteDiagnostics.`;
+fs.writefile(`${ROOT}/commands.log`, '');
+r = dm([ set(`${PING}DiagnosticsState`, 'Requested'), set(`${PING}Host`, '192.0.2.1'), set(`${PING}NumberOfRepetitions`, '3'),
+	set(`${TR}Host`, '198.51.100.7'), set(`${TR}DiagnosticsState`, 'Requested'), { command: 'apply', class: 'value', argument: 'key-d' } ]);
+cmds = text(`${ROOT}/commands.log`);
+ok(r[0]?.status == '1' && index(cmds, '/usr/libexec/g2425g-cwmp/diag -- ping') >= 0 && index(cmds, '/usr/libexec/g2425g-cwmp/diag -- trace') >= 0, `diagnostics started (${cmds})`);
+ok(json(text(`${ROOT}/var/run/g2425g-cwmp/diag-ping.json`))?.state == 'Requested', 'ping request stored');
+fs.writefile(`${ROOT}/diag-ping.out`, 'PING 192.0.2.1 (192.0.2.1): 56 data bytes\n\n--- 192.0.2.1 ping statistics ---\n3 packets transmitted, 3 packets received, 0% packet loss\nround-trip min/avg/max = 1.000/2.000/3.000 ms\n');
+fs.writefile(`${ROOT}/diag-trace.out`, 'traceroute to 198.51.100.7 (198.51.100.7), 30 hops max, 46 byte packets\n 1  192.0.2.254  0.5 ms\n 2  198.51.100.7  4.0 ms\n');
+for (let k in [ 'ping', 'trace' ])
+	system(`G2425G_CWMP_TEST_ROOT='${ROOT}' LD_LIBRARY_PATH='${LD}' '${UCODE}' ${LIBARGS} '${DIAG}' ${k} 2>>'${ROOT}/err.txt'`);
+cmds = text(`${ROOT}/commands.log`);
+ok(length(split(cmds, '8 DIAGNOSTICS COMPLETE')) == 3, 'diag: an Inform with 8 DIAGNOSTICS COMPLETE per run');
+let derr = trim(text(ROOT + '/err.txt'));
+ok(derr == '', `diag ran without errors (${derr})`);
+r = dm([ { command: 'get', class: 'value', parameter: PING }, { command: 'get', class: 'value', parameter: TR } ]);
+let gv = {};
+for (let x in r) gv[x.parameter] = x.value;
+ok(gv[`${PING}DiagnosticsState`] == 'Complete' && gv[`${PING}SuccessCount`] == '3' && gv[`${PING}AverageResponseTime`] == '2', `ping results read back (${sprintf('%J', gv)})`);
+ok(gv[`${TR}DiagnosticsState`] == 'Complete' && gv[`${TR}RouteHopsNumberOfEntries`] == '2' && gv[`${TR}RouteHops.2.HopHostAddress`] == '198.51.100.7', 'traceroute results read back');
+/* a request the ACS changed meanwhile is not overwritten by a stale run */
+r = dm([ set(`${PING}DiagnosticsState`, 'Requested'), set(`${PING}Host`, '192.0.2.1'), { command: 'apply', class: 'value' } ]);
+r = dm([ set(`${PING}Host`, '192.0.2.2'), { command: 'apply', class: 'value' } ]);
+system(`G2425G_CWMP_TEST_ROOT='${ROOT}' LD_LIBRARY_PATH='${LD}' '${UCODE}' ${LIBARGS} '${DIAG}' ping`);
+ok(json(text(`${ROOT}/var/run/g2425g-cwmp/diag-ping.json`))?.state == 'None', 'diag: a cancelled request stays cancelled');
 
 /* AddObject on a WAN table: an instance, recorded */
 r = dm([ { command: 'add', parameter: `${IGD}WANDevice.1.WANConnectionDevice.1.WANPPPConnection.` }, { command: 'apply', class: 'object', argument: 'key-2' } ]);
@@ -201,7 +256,7 @@ for (let f in [ `${ROOT}/syslog.log`, `${ROOT}/etc/g2425g-cwmp/pushed-summary.js
 		ok(index(text(f), s) < 0, `no secret in ${substr(f, length(ROOT))}`);
 ok(index(text(`${ROOT}/etc/g2425g-cwmp/pushed-summary.json`), 'ISP-Pushed-Net') < 0, 'summary holds no values');
 let sm = json(text(`${ROOT}/etc/g2425g-cwmp/pushed-summary.json`));
-ok(sm.counts?.wifi?.recorded >= 2 && sm.counts?.voice?.applied >= 1 && length(sm.firmware) == 1, 'summary counts and firmware list');
+ok(sm.counts?.wifi?.recorded >= 2 && sm.counts?.voice?.applied >= 1 && length(sm.firmware) == 3, 'summary counts and firmware list (faked, refused repeat, faked)');
 
 /* the WAN watch: WAN down -> previous settings back */
 wan_up(false);
@@ -234,7 +289,7 @@ ok(u.system.ntp.server?.[0] == 'ntp.isp.example.invalid', 'apply_all: NTP applie
 ok(entry(`${IGD}LANConfigSecurity.ConfigPassword`)?.action == 'ignored', 'apply_all: no OpenWrt mapping -> ignored');
 ok(entry(`${C1}PortMapping.1.ExternalPort`)?.action == 'ignored', 'apply_all: port mapping not mapped -> ignored');
 r = dm([ FW ]);
-ok(length(r) == 1 && r[0].fault_code == '9001' && !fs.access(`${ROOT}/tmp/g2425g-cwmp-dl`), 'apply_all: firmware Download still ignored');
+ok(length(r) == 1 && (r[0].status == '1' || r[0].fault_code == '9001') && !fs.access(`${ROOT}/tmp/g2425g-cwmp-dl`), 'apply_all: firmware Download still never fetched');
 ok(index(text(`${ROOT}/commands.log`), 'wifi reload') >= 0, 'apply_all: wifi reload');
 
 system(`rm -rf '${ROOT}'`);

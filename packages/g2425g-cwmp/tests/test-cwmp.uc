@@ -314,8 +314,8 @@ ok(G({ method: 'Download', file_type: '4 Tone File' }) == 'allow', 'provision: o
 ok(G({ method: 'Upload', file_type: '2 Vendor Log File' }) == '9001', 'provision: Upload refused');
 ok(G({ method: 'Upload', file_type: cwmp.CONFIG_UPLOAD }, { ...pctx, apply_all: true, allow_config_transfer: true }) == '9001', 'provision: config Upload refused whatever the options');
 ok(G({ method: 'Reboot' }) == 'allow', 'provision: Reboot answered (emulated)');
-ok(G({ method: 'FactoryReset' }) == '9001', 'provision: FactoryReset refused');
-ok(G({ method: 'FactoryReset' }, { ...pctx, apply_all: true }) == '9001', 'provision+apply_all: FactoryReset refused');
+ok(G({ method: 'FactoryReset' }) == 'allow', 'provision: FactoryReset answered (emulated)');
+ok(G({ method: 'FactoryReset' }, { ...pctx, apply_all: true }) == 'allow', 'provision+apply_all: FactoryReset answered (emulated)');
 ok(G({ method: 'ScheduleInform', delay: '5' }) == '9001' && G({ method: 'ScheduleInform', delay: '600' }) == 'allow', 'provision: ScheduleInform minimum');
 ok(G({ method: 'X_Vendor_Exec' }) == '9001', 'provision: vendor RPC refused');
 ok('provision' in cwmp.MODES && cwmp.periodic_min('provision') == cwmp.VOICE_ONLY_MIN_SCHEDULE, 'provision mode listed, voice-only inform minimum');
@@ -415,7 +415,7 @@ for (let all in [ false, true ]) {
 
 	if (!all) {
 		ok(act(4) == 'recorded' && st.db.wifi.wl0.ssid == 'OldNet', `${tag}: Wi-Fi recorded, not applied`);
-		ok(act(5) == 'recorded' && st.db.cwmp.acs.periodic_interval == null, `${tag}: management recorded, not applied`);
+		ok(act(5) == 'applied' && st.db.cwmp.acs.periodic_interval == '900', `${tag}: management honoured`);
 		ok(act(6) == 'recorded' && st.db.ntp[0] == 'pool.example.invalid', `${tag}: NTP recorded, not applied`);
 		ok(act(7) == 'recorded' && act(8) == 'recorded', `${tag}: password and routing recorded`);
 	}
@@ -493,6 +493,136 @@ ok(length(cwmp.parse_config('<ParameterValueStruct><Name>InternetGatewayDevice.T
 	cwmp.parse_config('<Name>InternetGatewayDevice.Time.NTPServer1</Name><Value>a&amp;b</Value>')[0][1] == 'a&b', 'parse_config: TR-069 XML');
 ok(cwmp.parse_config('InternetGatewayDevice.Time.NTPServer1 = "ntp.example.invalid"\n# comment\n')[0][1] == 'ntp.example.invalid', 'parse_config: Path = Value');
 ok(length(cwmp.parse_config('\x00\x01binary')) == 0 && length(cwmp.parse_config('<config><a/></config>')) == 0, 'parse_config: unknown formats give nothing');
+
+/* ------------------------------------------------------ diagnostics */
+
+function mkdstore(init) {
+	let st = mkstore(init);
+	let d = {};
+
+	st.diag = (k) => d[k];
+	st.set_diag = function(k, o) { d[k] = json(sprintf('%J', o)); };
+	st.dstate = d;
+	return st;
+}
+
+for (let dm in [ 'igd', 'device' ]) {
+	for (let mode in [ 'provision', 'full' ]) {
+		let st = mkdstore(INIT);
+		let sys = { ...mksys(st, dm, mode), apply_all: false, shadow: () => ({}) };
+		let R0 = cwmp.root_of(dm);
+		let P = dm == 'igd' ? `${R0}IPPingDiagnostics.` : `${R0}IP.Diagnostics.IPPing.`;
+		let T = dm == 'igd' ? `${R0}TraceRouteDiagnostics.` : `${R0}IP.Diagnostics.TraceRoute.`;
+		let tag = `${dm}/${mode}`;
+		let set = (n, v) => mode == 'provision' ? cwmp.provision_set(cwmp.model(sys), n, v, sys).action : (cwmp.set_value(cwmp.model(sys), n, v, sys) ?? 'applied');
+		let get = (n) => cwmp.get_values(cwmp.model(sys), n).values?.[0]?.[1];
+
+		ok(cwmp.classify(`${P}Host`, dm) == 'diagnostics' && cwmp.classify(`${T}MaxHopCount`, dm) == 'diagnostics', `${tag}: diagnostics classified`);
+		ok(get(`${P}DiagnosticsState`) == 'None', `${tag}: ping state None at first`);
+		/* the ACS's usual order: state first, then the inputs, one SPV */
+		ok(set(`${P}DiagnosticsState`, 'Requested') == 'applied', `${tag}: Requested accepted`);
+		ok(set(`${P}Host`, '192.0.2.1') == 'applied' && set(`${P}NumberOfRepetitions`, '3') == 'applied', `${tag}: inputs accepted`);
+		ok(get(`${P}DiagnosticsState`) == 'Requested' && sys.diag_requested?.ping, `${tag}: inputs in the same SPV keep Requested`);
+		ok(set(`${P}Host`, 'a;reboot') == (mode == 'provision' ? 'invalid' : '9007'), `${tag}: a host with shell characters refused`);
+		ok(set(`${P}DiagnosticsState`, 'Complete') == (mode == 'provision' ? 'invalid' : '9007'), `${tag}: only Requested may be set`);
+		ok(get(`${P}Host`) == '192.0.2.1' && get(`${P}NumberOfRepetitions`) == '3', `${tag}: inputs read back`);
+
+		/* a finished run */
+		st.dstate.ping = { ...st.dstate.ping, state: 'Complete', result: { success: 3, failure: 0, avg: 12, min: 10, max: 15, avg_us: 12345 } };
+		ok(get(`${P}SuccessCount`) == '3' && get(`${P}AverageResponseTime`) == '12' && get(`${P}${dm == 'igd' ? 'X_ASB_COM_' : ''}AverageResponseTimeDetailed`) == '12345', `${tag}: ping results`);
+		/* a new session changes an input: the result is gone */
+		sys.diag_requested = {};
+		ok(set(`${P}Timeout`, '2000') == 'applied' && get(`${P}DiagnosticsState`) == 'None' && get(`${P}SuccessCount`) == '0', `${tag}: changing an input cancels the result`);
+
+		st.dstate.trace = { state: 'Complete', host: '192.0.2.9', result: { response: 7, hops: [ { host: '192.0.2.254', address: '192.0.2.254', error: 0, times: [ 1, 2 ] }, { host: '', address: '', error: 0, times: [] } ] } };
+		let H = dm == 'igd' ? 'HopHostAddress' : 'HostAddress';
+		ok(get(`${T}RouteHopsNumberOfEntries`) == '2' && get(`${T}RouteHops.1.${H}`) == '192.0.2.254' && get(`${T}RouteHops.1.${dm == 'igd' ? 'HopRTTimes' : 'RTTimes'}`) == '1,2' && get(`${T}ResponseTime`) == '7', `${tag}: traceroute hops`);
+		ok(set(`${T}MaxHopCount`, '65') == (mode == 'provision' ? 'invalid' : '9007'), `${tag}: MaxHopCount above 64 refused`);
+	}
+}
+
+/* argv: numbers clamped, host last, no shell */
+{
+	let a = cwmp.ping_argv({ reps: 1000, timeout: 1500, size: 70000, proto: 'IPv6', host: '2001:db8::1' });
+
+	ok(join(' ', a) == 'ping -6 -q -c 100 -W 2 -w 205 -s 65500 -- 2001:db8::1', `ping_argv clamps (${join(' ', a)})`);
+	a = cwmp.trace_argv({ tries: 9, timeout: 60000, hops: 200, dscp: 46, size: 60, proto: 'Any', host: '192.0.2.1' });
+	ok(join(' ', a) == 'traceroute -n -q 3 -w 10 -m 64 -t 184 192.0.2.1 60', `trace_argv clamps (${join(' ', a)})`);
+}
+
+/* parsers: busybox output */
+{
+	let r = cwmp.parse_ping('PING 192.0.2.1 (192.0.2.1): 56 data bytes
+
+--- 192.0.2.1 ping statistics ---
+4 packets transmitted, 3 packets received, 25% packet loss
+round-trip min/avg/max = 9.512/12.250/15.901 ms
+');
+	ok(r.state == 'Complete' && r.success == 3 && r.failure == 1 && r.avg == 12 && r.min == 10 && r.max == 16 && r.avg_us == 12250, `parse_ping (${sprintf('%J', r)})`);
+	r = cwmp.parse_ping('PING 192.0.2.1 (192.0.2.1): 56 data bytes
+
+--- 192.0.2.1 ping statistics ---
+3 packets transmitted, 0 packets received, 100% packet loss
+');
+	ok(r.state == 'Complete' && r.success == 0 && r.failure == 3 && r.avg == 0, 'parse_ping: all lost');
+	ok(cwmp.parse_ping("ping: bad address 'nowhere.invalid'
+").state == 'Error_CannotResolveHostName', 'parse_ping: unresolvable');
+	ok(cwmp.parse_ping('').state == 'Error_Other', 'parse_ping: no output');
+
+	r = cwmp.parse_trace('traceroute to 198.51.100.7 (198.51.100.7), 30 hops max, 46 byte packets
+ 1  192.0.2.254  0.512 ms  0.400 ms  0.390 ms
+ 2  *  *  *
+ 3  198.51.100.1  10.1 ms !H  *  11.0 ms
+ 4  198.51.100.7  12.4 ms  13.6 ms  12.0 ms
+');
+	ok(r.state == 'Complete' && length(r.hops) == 4 && r.hops[0].address == '192.0.2.254' && join(',', r.hops[0].times) == '1,0,0' &&
+		r.hops[1].address == '' && length(r.hops[1].times) == 0 && r.hops[2].error == 1 && join(',', r.hops[2].times) == '10,11' && r.response == 13, `parse_trace (${sprintf('%J', r)})`);
+	r = cwmp.parse_trace('traceroute to 198.51.100.7 (198.51.100.7), 2 hops max, 46 byte packets
+ 1  192.0.2.254  0.5 ms
+ 2  *  *  *
+');
+	ok(r.state == 'Error_MaxHopCountExceeded' && length(r.hops) == 2, 'parse_trace: not reached');
+	r = cwmp.parse_trace('traceroute6 to 2001:db8::7 (2001:db8::7), 30 hops max, 80 byte packets
+ 1  2001:db8::1  1.0 ms
+ 2  2001:db8::7  2.0 ms
+');
+	ok(r.state == 'Complete' && r.hops[1].address == '2001:db8::7', 'parse_trace: IPv6');
+	ok(cwmp.parse_trace("traceroute: bad address 'x.invalid'
+").state == 'Error_CannotResolveHostName', 'parse_trace: unresolvable');
+}
+
+/* fibre health */
+{
+	const GPON = { onu_state: 'O5', sync: 'locked', los: false, rx_power_dbm: -18.52, rx_power_uw: 14.06, temperature_c: 45.5, voltage_v: 3.3,
+		onu: { state: 'O5', tx_power_uw: 1995.26, bias_ua: 12000 } };
+
+	for (let dm in [ 'igd', 'device' ]) {
+		let sys = { ...mksys(mkstore(INIT), dm, 'provision'), optical: () => GPON };
+		let get = (n) => cwmp.get_values(cwmp.model(sys), n).values?.[0]?.[1];
+
+		if (dm == 'igd') {
+			ok(get(`${IGD}X_ALU_OntOpticalParam.RXPower`) == '-18.52' && get(`${IGD}X_ALU_OntOpticalParam.TXPower`) == '3.00' &&
+				get(`${IGD}X_ALU_OntOpticalParam.TransceiverTemperature`) == '45.50' && get(`${IGD}X_ALU_OntOpticalParam.BiasCurrent`) == '12.00' &&
+				get(`${IGD}X_ALU_OntOpticalParam.Status`) == 'Up', 'igd: X_ALU_OntOpticalParam');
+			let C = `${IGD}WANDevice.1.X_CT-COM_GponInterfaceConfig.`;
+			let isys = { ...sys, optical: () => ({ ...GPON, onu: { state: 'O5', tx_power_uw: 1742, bias_ua: 12240 } }) };
+			let ig = (n) => cwmp.get_values(cwmp.model(isys), n).values?.[0]?.[1];
+			ok(ig(`${IGD}X_ALU_OntOpticalParam.TXPower`) == '2.41' && ig(`${IGD}X_ALU_OntOpticalParam.BiasCurrent`) == '12.24', `igd: integer TX power and bias (${ig(`${IGD}X_ALU_OntOpticalParam.TXPower`)}, ${ig(`${IGD}X_ALU_OntOpticalParam.BiasCurrent`)})`);
+			ok(get(`${C}RXPower`) == '141' && get(`${C}TXPower`) == '19953' && get(`${C}TransceiverTemperature`) == '11648' &&
+				get(`${C}SupplyVottage`) == '33000' && get(`${C}BiasCurrent`) == '6000' && get(`${C}Status`) == 'Up', 'igd: X_CT-COM_GponInterfaceConfig');
+			ok(cwmp.get_values(cwmp.model({ ...sys, optical: () => null }), `${IGD}X_ALU_OntOpticalParam.`).fault == '9005', 'igd: no GPON stack, no optical object');
+			ok(get(`${IGD}X_ALU_OntOpticalParam.Status`) == 'Up' && cwmp.get_values(cwmp.model({ ...sys, optical: () => ({ ...GPON, onu_state: 'O1', los: true, onu: null }) }), `${C}Status`).values[0][1] == 'NoSignal', 'igd: NoSignal on LOS');
+		}
+		else {
+			let I = 'Device.Optical.Interface.1.';
+			/* integers as the driver reports them: no integer division */
+			let isys = { ...sys, optical: () => ({ ...GPON, onu: { state: 'O5', tx_power_uw: 1742, bias_ua: 12240 } }) };
+			let ig = (n) => cwmp.get_values(cwmp.model(isys), n).values?.[0]?.[1];
+			ok(ig(`${I}TransmitOpticalLevel`) == '2410', `device: integer TX power (${ig(`${I}TransmitOpticalLevel`)})`);
+			ok(get(`${I}OpticalSignalLevel`) == '-18520' && get(`${I}TransmitOpticalLevel`) == '3000' && get(`${I}Status`) == 'Up', 'device: Optical.Interface.1');
+		}
+	}
+}
 
 /* print the matrix for the notes */
 printf('%-28s %-10s %-10s %-10s\n', 'RPC', 'voice-only', 'full', 'full+fw');
