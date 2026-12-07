@@ -125,6 +125,23 @@ prepare_tree() {
 	fi
 }
 
+# configs/feed-patches/<feed>/*.patch: our changes to feed packages (git
+# patches against the pinned feed). Undone before a feed update and applied
+# again after it; applying twice is a no-op.
+feed_patches() {
+	local mode=$1 p feed
+	for p in "$TOP"/configs/feed-patches/*/*.patch; do
+		[ -f "$p" ] || continue
+		feed=$(basename "$(dirname "$p")")
+		[ -d "$OPENWRT_DIR/feeds/$feed/.git" ] || continue
+		if git -C "$OPENWRT_DIR/feeds/$feed" apply -R --check "$p" 2>/dev/null; then
+			[ "$mode" = undo ] && git -C "$OPENWRT_DIR/feeds/$feed" apply -R "$p"
+		elif [ "$mode" = apply ]; then
+			git -C "$OPENWRT_DIR/feeds/$feed" apply "$p" || die "feed patch $p does not apply"
+		fi
+	done
+}
+
 prepare_feeds() {
 	cp "$TOP/configs/feeds.conf" "$OPENWRT_DIR/feeds.conf"
 	local stale=0 name url rev
@@ -134,6 +151,7 @@ prepare_feeds() {
 	done < <(grep -E '^src-git(-full)? ' "$TOP/configs/feeds.conf")
 	if [ "$stale" = 1 ]; then
 		log "feeds: update (pinned)"
+		feed_patches undo
 		(cd "$OPENWRT_DIR" && ./scripts/feeds update -a)
 	else
 		log "feeds: already at the pinned revisions"
@@ -144,6 +162,7 @@ prepare_feeds() {
 	# it; nor a package this flavour skips. OpenWrt has no links of its own
 	# at this level.
 	find "$OPENWRT_DIR/package" -mindepth 1 -maxdepth 1 -type l -delete
+	feed_patches apply
 	(cd "$OPENWRT_DIR" && ./scripts/feeds install -a >/dev/null)
 	install -C -m 0644 "$TOP"/packages/asterisk-codec-amr/patches-asterisk/*.patch \
 		"$OPENWRT_DIR/feeds/telephony/net/asterisk/patches/"

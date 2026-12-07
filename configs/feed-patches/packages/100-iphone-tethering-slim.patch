@@ -1,0 +1,76 @@
+diff --git a/libs/libimobiledevice/Makefile b/libs/libimobiledevice/Makefile
+index c537d44..c5a6574 100644
+--- a/libs/libimobiledevice/Makefile
++++ b/libs/libimobiledevice/Makefile
+@@ -42,7 +42,7 @@ define Package/libimobiledevice
+   $(call Package/libimobiledevice/Default)
+   SECTION:=libs
+   CATEGORY:=Libraries
+-  DEPENDS:=+libplist +libimobiledevice-glue +libusbmuxd +libopenssl
++  DEPENDS:=+libplist +libimobiledevice-glue +libusbmuxd +libmbedtls
+   LICENSE:=LGPL-2.1-or-later
+   LICENSE_FILES:=COPYING.LESSER
+ endef
+@@ -68,6 +68,8 @@ endef
+ CONFIGURE_ARGS += \
+ 	--disable-static \
+ 	--without-cython \
++	--with-mbedtls \
++	--without-openssl \
+ 	PACKAGE_VERSION=$(PKG_VERSION)
+ 
+ define Build/InstallDev
+diff --git a/libs/libplist/Makefile b/libs/libplist/Makefile
+index c739860..5556c00 100644
+--- a/libs/libplist/Makefile
++++ b/libs/libplist/Makefile
+@@ -38,7 +38,7 @@ define Package/libplist
+   $(call Package/libplist/Default)
+   SECTION:=libs
+   CATEGORY:=Libraries
+-  DEPENDS:=+libxml2
++  DEPENDS:=
+   TITLE+= library
+   PKG_LICENSE:=LGPL-2.1-or-later
+   PKG_LICENSE_FILES:=COPYING.LESSER
+diff --git a/libs/libusbmuxd/Makefile b/libs/libusbmuxd/Makefile
+index 8586df9..ecb0703 100644
+--- a/libs/libusbmuxd/Makefile
++++ b/libs/libusbmuxd/Makefile
+@@ -42,7 +42,7 @@ define Package/libusbmuxd
+   SECTION:=libs
+   CATEGORY:=Libraries
+   TITLE+= library
+-  DEPENDS:=+libplist +libimobiledevice-glue +libpthread +libxml2 +zlib
++  DEPENDS:=+libplist +libimobiledevice-glue +libpthread
+   PKG_LICENSE:=LGPL-2.1-or-later
+   PKG_LICENSE_FILES:=COPYING
+ endef
+diff --git a/utils/usbmuxd/Makefile b/utils/usbmuxd/Makefile
+index 02780c7..15bae28 100644
+--- a/utils/usbmuxd/Makefile
++++ b/utils/usbmuxd/Makefile
+@@ -32,7 +32,7 @@ define Package/usbmuxd
+   SUBMENU:=libimobiledevice
+   TITLE:=USB multiplexing daemon
+   URL:=https://www.libimobiledevice.org/
+-  DEPENDS:=+libusb-1.0 +libusbmuxd +libopenssl +libimobiledevice +usbutils
++  DEPENDS:=+libusb-1.0 +libusbmuxd +libimobiledevice
+ endef
+ 
+ define Package/usbmuxd/description
+diff --git a/utils/usbmuxd/files/usbmuxd.hotplug b/utils/usbmuxd/files/usbmuxd.hotplug
+index 84986cc..fb1714b 100644
+--- a/utils/usbmuxd/files/usbmuxd.hotplug
++++ b/utils/usbmuxd/files/usbmuxd.hotplug
+@@ -14,7 +14,9 @@ case "$ACTION" in
+ 				{
+ 					touch /tmp/iPhone.lock
+ 					logger -p daemon.error -t iPhone ${carrier_path} = ${carrier}
+-					logger -p daemon.error -t iPhone `/usr/bin/usbreset iPhone`
++					logger -p daemon.error -t iPhone "re-plugging the iPhone (deauthorize/authorize)"
++					usbdev=$(readlink -f ${dev}/..)
++					echo 0 > ${usbdev}/authorized; sleep 1; echo 1 > ${usbdev}/authorized
+ 					/etc/init.d/usbmuxd restart
+ 					sleep 5 && rm -f /tmp/iPhone.lock &
+ 				}
