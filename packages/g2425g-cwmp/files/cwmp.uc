@@ -494,6 +494,56 @@ function mgmt_params(R, sys) {
 	return o;
 }
 
+/*
+ * The Internet WAN connection as a stock ONT reports it (TR-098), read
+ * from network.wan and its status (sys.wan()): an ISP's ACS reads it to
+ * see which login the router is on (a bootstrap one) before it sends the
+ * customer's. Read-only here; in provision mode the ACS's writes to it
+ * go through provision_set (isp_parse: the same names). IGD root only.
+ *   sys.wan() -> { proto, username, up, ipaddr, dns: [], uptime, vlan,
+ *                  mac, services } or null
+ */
+function wan_params(R, sys) {
+	let w = sys.wan?.();
+
+	if (R != 'InternetGatewayDevice.' || !w)
+		return {};
+
+	let ppp = (w.proto == 'pppoe');
+	let D = `${R}WANDevice.1.`;
+	let CD = `${D}WANConnectionDevice.1.`;
+	let C = `${CD}${ppp ? 'WANPPPConnection' : 'WANIPConnection'}.1.`;
+	let o = {};
+
+	o[`${R}WANDeviceNumberOfEntries`] = ro(T_UINT, 1);
+	o[`${D}WANConnectionNumberOfEntries`] = ro(T_UINT, 1);
+	o[`${CD}WANPPPConnectionNumberOfEntries`] = ro(T_UINT, ppp ? 1 : 0);
+	o[`${CD}WANIPConnectionNumberOfEntries`] = ro(T_UINT, ppp ? 0 : 1);
+	if (w.vlan != null) {
+		o[`${CD}X_CT-COM_WANGponLinkConfig.Mode`] = ro(T_UINT, 2);
+		o[`${CD}X_CT-COM_WANGponLinkConfig.VLANIDMark`] = ro(T_UINT, w.vlan);
+	}
+	o[`${C}Enable`] = ro(T_BOOL, '1');
+	o[`${C}ConnectionStatus`] = ro(T_STR, w.up ? 'Connected' : 'Connecting');
+	o[`${C}ConnectionType`] = ro(T_STR, 'IP_Routed');
+	o[`${C}Name`] = ro(T_STR, 'wan');
+	o[`${C}Uptime`] = ro(T_UINT, w.uptime ?? 0);
+	o[`${C}NATEnabled`] = ro(T_BOOL, '1');
+	o[`${C}ExternalIPAddress`] = ro(T_STR, w.ipaddr ?? '');
+	o[`${C}DNSServers`] = ro(T_STR, join(',', w.dns ?? []));
+	o[`${C}MACAddress`] = ro(T_STR, w.mac ?? '');
+	o[`${C}X_CT-COM_ServiceList`] = ro(T_STR, w.services ?? 'INTERNET,TR069');
+	if (ppp) {
+		o[`${C}Username`] = ro(T_STR, w.username ?? '');
+		o[`${C}Password`] = { ...ro(T_STR, ''), secret: true };
+		o[`${C}TransportType`] = ro(T_STR, 'PPPoE');
+	}
+	else
+		o[`${C}AddressingType`] = ro(T_STR, w.proto == 'static' ? 'Static' : 'DHCP');
+
+	return o;
+}
+
 function devinfo_params(R, sys, v1) {
 	let d = sys.deviceinfo();
 	let P = `${R}DeviceInfo.`;
@@ -997,7 +1047,7 @@ export function model(sys) {
 	else
 		p[`${R}RootDataModelVersion`] = ro(T_STR, '2.12');
 
-	p = { ...p, ...devinfo_params(R, sys, v1), ...mgmt_params(R, sys) };
+	p = { ...p, ...devinfo_params(R, sys, v1), ...mgmt_params(R, sys), ...wan_params(R, sys) };
 
 	p[`${R}Services.VoiceServiceNumberOfEntries`] = ro(T_UINT, 1);
 	p[`${caps}MaxLineCount`] = ro(T_UINT, voice.MAX_ACCOUNTS);
@@ -1289,6 +1339,10 @@ export function inform_params(m) {
 
 	unshift(list, R == 'Device.' ? 'Device.RootDataModelVersion' : 'InternetGatewayDevice.DeviceSummary');
 	if (R != 'Device.') push(list, `${R}DeviceInfo.SpecVersion`);
+	/* TR-098: the default connection's external address is a forced
+	 * Inform parameter */
+	for (let k in [ 'WANPPPConnection', 'WANIPConnection' ])
+		push(list, `${R}WANDevice.1.WANConnectionDevice.1.${k}.1.ExternalIPAddress`);
 
 	return map(filter(list, (n) => m.params[n]), (n) => [ n, m.params[n].get(), m.params[n].type ]);
 }

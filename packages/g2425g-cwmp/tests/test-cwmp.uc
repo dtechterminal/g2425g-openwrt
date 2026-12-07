@@ -733,6 +733,34 @@ round-trip min/avg/max = 9.512/12.250/15.901 ms
 	ok(pl.network.voip?.device == 'pon0.200', 'plan_isp: its own interface is not "in use"');
 }
 
+/* ---------------------------------------- the WAN connection (TR-098) */
+{
+	let base = { store: { cwmp: () => null, voice_main: () => ({}), accounts: () => ({}) } };
+	let W = `${IGD}WANDevice.1.WANConnectionDevice.1.`;
+	let wsys = (w) => ({
+		datamodel: 'igd', mode: 'provision',
+		store: { cwmp: () => null, set_cwmp: () => null, voice_main: () => ({}), accounts: () => ({}), account: () => null },
+		deviceinfo: () => ({}), uptime: () => 1, acs_url: () => '', cr_url: () => '', registration: () => null,
+		asterisk_running: () => true, optical: () => null, wan: () => w
+	});
+	let m = cwmp.model(wsys({ proto: 'pppoe', username: 'boot-user', up: true, ipaddr: '192.0.2.7', dns: [ '192.0.2.53' ], uptime: 42, vlan: 100, mac: '02:00:00:00:00:01' }));
+	let g = (n) => m.params[n]?.get();
+
+	ok(g(`${W}WANPPPConnection.1.Username`) == 'boot-user' && g(`${W}WANPPPConnection.1.ConnectionStatus`) == 'Connected' &&
+		g(`${W}WANPPPConnection.1.ExternalIPAddress`) == '192.0.2.7' && g(`${W}X_CT-COM_WANGponLinkConfig.VLANIDMark`) == '100',
+		'wan: PPPoE connection modelled (user, status, address, VLAN)');
+	ok(m.params[`${W}WANPPPConnection.1.Password`]?.secret && g(`${W}WANPPPConnection.1.Password`) == '', 'wan: password never read back');
+	ok(!m.params[`${W}WANPPPConnection.1.Username`].set, 'wan: read-only in the model (writes go through provision_set)');
+	let inf = cwmp.inform_params(m);
+	ok(length(filter(inf, (x) => x[0] == `${W}WANPPPConnection.1.ExternalIPAddress` && x[1] == '192.0.2.7')) == 1,
+		'wan: ExternalIPAddress in the Inform');
+	m = cwmp.model(wsys({ proto: 'dhcp', up: false, ipaddr: '', vlan: null }));
+	ok(m.params[`${W}WANIPConnection.1.AddressingType`]?.get() == 'DHCP' && m.params[`${W}WANIPConnection.1.ConnectionStatus`]?.get() == 'Connecting' &&
+		!m.params[`${W}WANPPPConnection.1.Username`] && !m.params[`${W}X_CT-COM_WANGponLinkConfig.VLANIDMark`], 'wan: DHCP connection, down, untagged');
+	m = cwmp.model({ ...wsys(null) });
+	ok(!m.params[`${IGD}WANDeviceNumberOfEntries`], 'wan: no network.wan, no WANDevice');
+}
+
 /* print the matrix for the notes */
 printf('%-28s %-10s %-10s %-10s\n', 'RPC', 'voice-only', 'full', 'full+fw');
 for (let r in matrix)

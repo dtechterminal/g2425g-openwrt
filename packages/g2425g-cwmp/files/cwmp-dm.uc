@@ -370,6 +370,40 @@ function acs_url() {
 	return a.url ?? '';
 }
 
+/* network.wan for the WAN connection of the data model (cwmp.wan_params);
+ * read once per run of this script (one CWMP session) */
+let wan_cache = null;
+
+function wan_info() {
+	if (wan_cache) return wan_cache.v;
+
+	need('network');
+
+	let w = sect('network', 'wan');
+	let v = null;
+
+	if (w) {
+		let conn = ubusmod.connect();
+		let st = conn?.call('network.interface.wan', 'status');
+		let dev = conn?.call('network.device', 'status', { name: w.device ?? '' });
+		let vm = match(w.device ?? '', /\.([0-9]+)$/);
+
+		conn?.disconnect();
+		v = {
+			proto: w.proto ?? '',
+			username: (w.proto == 'pppoe') ? (w.username ?? '') : '',
+			up: st?.up == true,
+			ipaddr: st?.['ipv4-address']?.[0]?.address ?? '',
+			dns: st?.['dns-server'] ?? [],
+			uptime: st?.uptime ?? 0,
+			vlan: vm ? +vm[1] : null,
+			mac: dev?.macaddr ?? ''
+		};
+	}
+	wan_cache = { v };
+	return v;
+}
+
 function cr_url() {
 	let iface = uci.get(CCONF, 'main', 'interface') ?? 'wan';
 	let port = uci.get(CCONF, 'connreq', 'port') ?? '7547';
@@ -556,7 +590,7 @@ function optical() {
 
 let ctx = context();
 let sys = {
-	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running, optical,
+	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running, optical, wan: wan_info,
 	diag_requested: {},
 	mode: ctx.mode, datamodel: ctx.datamodel, voice_only_mgmt: ctx.voice_only_mgmt,
 	apply_all: ctx.apply_all,
