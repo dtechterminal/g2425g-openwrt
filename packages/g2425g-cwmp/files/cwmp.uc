@@ -1384,6 +1384,15 @@ export function accounts_touched(m, names, sys) {
  */
 export const WANTED = [ 'voice', 'wan', 'iptv', 'diagnostics' ];
 
+/* provision: the ACS's own way back in is applied too, the credentials of
+ * its connection requests. An ISP's backend sends a new customer's login
+ * through a connection request to the serial number's ONT (Tata Play:
+ * the ACS sets these at the first session, then asks with them). The rest
+ * of ManagementServer stays recorded. */
+export function provision_mgmt(name) {
+	return match(name, /^(InternetGatewayDevice|Device)\.ManagementServer\.ConnectionRequest(Username|Password)$/) != null;
+}
+
 /* [ category, pattern ], first match wins. Wi-Fi comes before IPTV
  * (WLAN multicast rates are no IPTV setting), firewall and remote access
  * before WAN (port mappings and WAN access live under the WAN tree). */
@@ -1594,7 +1603,7 @@ export function provision_set(m, name, value, sys) {
 	let cat = classify(name, sys.datamodel ?? 'igd');
 	let r = { name, cat, secret: is_secret(name) };
 
-	if (!(cat in WANTED) && !sys.apply_all)
+	if (!(cat in WANTED) && !sys.apply_all && !provision_mgmt(name))
 		return { ...r, action: 'recorded' };
 
 	if (cat in [ 'wan', 'iptv' ]) {

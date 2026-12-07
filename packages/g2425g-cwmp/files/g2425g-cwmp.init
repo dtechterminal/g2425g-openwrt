@@ -36,9 +36,10 @@ FW_LAN=/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft
 # the ACS name as the ACS interface's DNS servers resolve it (dnsmasq
 # hostsdir, RAM only); see acs_dns
 ACS_HOSTS=/tmp/hosts/g2425g-cwmp-acs
-# the ISP's pre-configuration file: placed by the owner or the installer
-# (persistent), or received from the OLT by omcid (RAM)
-PRECONFIG="/etc/g2425g-cwmp/preconfig/* /var/run/g2425g-omci/config-images/*"
+# the ISP's pre-configuration file: received from the OLT by omcid (RAM,
+# first: the newest), else the copy kept from it or one the owner placed
+# (persistent)
+PRECONFIG="/var/run/g2425g-omci/config-images/* /etc/g2425g-cwmp/preconfig/*"
 
 EXTRA_COMMANDS="render show"
 EXTRA_HELP="	render	Regenerate the client configuration only

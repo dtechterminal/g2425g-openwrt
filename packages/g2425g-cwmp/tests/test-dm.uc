@@ -317,6 +317,24 @@ ok(u.wireless.default_radio0.ssid == 'OldNet', 'voice-only: out-of-scope Wi-Fi a
 ok(u['g2425g-cwmp'].acs.url == 'http://192.0.2.1:7547/acs', 'voice-only: ACS URL not applied (no redirect)');
 ok(u['g2425g-cwmp'].connreq.password == 'cr-fake', 'voice-only: connection-request password not applied (no re-credential)');
 
+/* provision: the ACS's connection-request login is applied, the rest of
+ * ManagementServer recorded */
+reset(false);
+r = dm([
+	set(`${IGD}ManagementServer.ConnectionRequestUsername`, 'acs-cr-user'),
+	set(`${IGD}ManagementServer.ConnectionRequestPassword`, 'acs-cr-fake'),
+	set(`${IGD}ManagementServer.URL`, 'http://elsewhere.example.invalid/acs'),
+	set(`${IGD}ManagementServer.Password`, 'acs-pw-fake'),
+	{ command: 'apply', class: 'value', argument: 'cr-key' }
+]);
+u = uci();
+ok(r[0]?.status == '1', 'provision CR login: SPV status 1');
+ok(u['g2425g-cwmp'].connreq.username == 'acs-cr-user' && u['g2425g-cwmp'].connreq.password == 'acs-cr-fake', 'provision: connection-request login applied');
+ok(u['g2425g-cwmp'].acs.url == 'http://192.0.2.1:7547/acs' && u['g2425g-cwmp'].acs.password == null, 'provision: ACS URL and password still only recorded');
+ok(index(text(`${ROOT}/commands.log`) ?? '', 'g2425g-cwmp render') >= 0, 'provision: client config re-rendered for the new login');
+for (let f in [ `${ROOT}/syslog.log`, `${ROOT}/var/run/g2425g-cwmp/pushed.log` ])
+	ok(index(text(f) ?? '', 'acs-cr-fake') < 0, `CR password not in ${substr(f, length(ROOT))}`);
+
 /* ------------------------------- the ISP's pre-configuration file */
 {
 	const PCF = sourcepath(0, true) + '/fixtures/preconfig-sample.xml';
@@ -354,6 +372,8 @@ ok(u['g2425g-cwmp'].connreq.password == 'cr-fake', 'voice-only: connection-reque
 		for (let sec in [ 'boot-pass', 'acs-pass', 'cr-pass' ])
 			ok(index(text(f) ?? '', sec) < 0, `preconfig: no secret in ${substr(f, length(ROOT))}`);
 
+	ok(index(text(`${ROOT}/etc/g2425g-cwmp/preconfig/from-olt`) ?? '', '<PreConfigurationRemote.') >= 0, 'preconfig: a copy kept for the next boots');
+
 	/* again (every client start): nothing changes, nothing reloads */
 	let before = sprintf('%J', uci()), n = count(cmds(), 'network reload');
 	dm([], `--preconfig --no-reload '${PCF}'`);
@@ -373,6 +393,11 @@ ok(u['g2425g-cwmp'].connreq.password == 'cr-fake', 'voice-only: connection-reque
 	ok(count(cmds(), 'g2425g-cwmp reload') == n, 'preconfig: --no-reload leaves the client to the caller');
 	dm([], `--preconfig '${PCF}'`);
 	ok(uci()['g2425g-cwmp'].main.mode == 'off', 'preconfig: done: not switched on again');
+
+	/* the next boot: no RAM copy, the kept one is used */
+	before = sprintf('%J', uci());
+	ok(dm([], `--preconfig '${ROOT}/etc/g2425g-cwmp/preconfig/from-olt'`) != null && sprintf('%J', uci()) == before,
+		'preconfig: the kept copy reads as the same file (nothing changes)');
 
 	/* a router the owner set up: own login, an iptv interface on the voice VLAN, own ACS */
 	pc_setup({ proto: 'pppoe', device: 'pon0.100', username: 'owner@isp.example.invalid', password: 'owner-fake' },

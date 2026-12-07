@@ -43,6 +43,10 @@ const PUSHED_LOG = `${STATE}/pushed.log`;
 const SHADOW_FILE = `${STATE}/shadow.json`;
 const SUMMARY_FILE = `${ETCDIR}/pushed-summary.json`;
 const UNDO_FILE = `${STATE}/isp-undo.json`;
+/* the pre-configuration file kept from the OLT's (RAM) copy, so the next
+ * boot still has it (the OLT pushes it only once) */
+const PRECONFIG_DIR = `${ETCDIR}/preconfig`;
+const PRECONFIG_KEPT = `${PRECONFIG_DIR}/from-olt`;
 const PROMPT = 'easycwmp>';
 /* runs a requested IPPing/TraceRoute (cwmp.diag_params) in the background */
 const DIAG_BIN = '/usr/libexec/g2425g-cwmp/diag';
@@ -1062,10 +1066,11 @@ function preconfig(files, reload) {
 	if ((uci.get(CCONF, 'main', 'preconfig') ?? '1') == '0')
 		return 0;
 
-	let pairs = null, file = null;
+	let pairs = null, file = null, text = null;
 
 	for (let f in files) {
-		pairs = cwmp.parse_preconfig(cwmp.preconfig_text(fs.readfile(f, 1048576)));
+		text = cwmp.preconfig_text(fs.readfile(f, 1048576));
+		pairs = cwmp.parse_preconfig(text);
 		if (pairs) { file = f; break; }
 	}
 	if (!pairs) return 2;
@@ -1080,6 +1085,18 @@ function preconfig(files, reload) {
 	if (port != 'pon0') {
 		logmsg('ISP pre-configuration: network.wan is not on the fibre port (pon0): not used');
 		return 0;
+	}
+
+	/* a file from the OLT (RAM): keep a copy (written only when it
+	 * differs, i.e. once per version) */
+	if (substr(file, 0, length(PRECONFIG_DIR) + 1) != `${PRECONFIG_DIR}/` && fs.readfile(PRECONFIG_KEPT) != text) {
+		fs.mkdir(ETCDIR, 0700);
+		fs.mkdir(PRECONFIG_DIR, 0700);
+		if (fs.writefile(`${PRECONFIG_KEPT}.tmp`, text) != null) {
+			fs.chmod(`${PRECONFIG_KEPT}.tmp`, 0600);
+			fs.rename(`${PRECONFIG_KEPT}.tmp`, PRECONFIG_KEPT);
+			logmsg('ISP pre-configuration: a copy kept for the next boots');
+		}
 	}
 
 	let up = wan_is_up();
