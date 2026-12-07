@@ -389,6 +389,15 @@ delegates a prefix, which is common on PPPoE, to the router's own address in tha
 and to all addresses when there is none. Call audio (RTP) goes over IPv6 too. The WAN needs working
 IPv6 (Settings → Internet).
 
+**A separate voice connection.** Some providers carry voice on its own VLAN, apart from the
+internet (on stock this is a second WAN connection, often called VoIP). Add that VLAN as an
+interface (for an IPv6 voice network, a static IPv6 address and gateway, or DHCPv6, on the
+VLAN device), then choose it in Settings → Phone → Phone service controls → **SIP
+Interface** (`uci set g2425g-voice.main.wan_interface=<interface>`). Accounts then bind to
+that interface's address, so their packets leave through the voice VLAN. When the provider's
+SIP domain only resolves on the voice network, the router leaves it out of the incoming-call
+match and matches the outbound proxy's address instead (a warning says so).
+
 ## Recovery
 
 - **OpenWrt doesn't boot:** after 9 failed boots in a row the bootloader switches to stock

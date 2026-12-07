@@ -44,7 +44,8 @@
 	},
 	"_resolve": {
 		"v6only.example.invalid": { "v4": false, "v6": true },
-		"dual.example.invalid": { "v4": true, "v6": true }
+		"dual.example.invalid": { "v4": true, "v6": true },
+		"tls.example.invalid": { "v4": true, "v6": false }
 	},
 	"_opts": {
 		"lan": {

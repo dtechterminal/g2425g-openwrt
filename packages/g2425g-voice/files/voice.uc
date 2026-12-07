@@ -599,12 +599,30 @@ export function render(cfg, opts) {
 			p += media(acc_ip);
 		p += `dtmf_mode=${a.dtmf_mode}\ndirect_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\n\n`;
 
-		p += `[${n}]\ntype=identify\nendpoint=${n}\n`;
-		let seen = {};
+		/* identify: requests from these hosts belong to this account
+		 * (incoming calls). Asterisk drops the WHOLE identify when one
+		 * name does not resolve (an IMS domain only the voice network's
+		 * DNS knows), so names the generator cannot resolve are left out;
+		 * the outbound proxy's address still matches */
+		let seen = {}, ids = [], unresolved = [];
 		for (let h in [ a.registrar, a.proxy, a.outbound_proxy ]) {
-			if (h == '' || seen[h]) continue;
-			seen[h] = true;
-			p += `match=${esc(bare_host(h))}\n`;
+			let b = bare_host(h ?? '');
+
+			if (b == '' || seen[b]) continue;
+			seen[b] = true;
+			if (opts?.resolve && !is_ipv6_literal(b) && !is_ipv4_literal(b) && !opts.resolve(b)) {
+				push(unresolved, b);
+				continue;
+			}
+			push(ids, b);
+		}
+		if (length(unresolved))
+			push(warnings, `account ${n}: ${join(', ', unresolved)} does not resolve: ` +
+				(length(ids) ? `incoming calls are matched by ${join(', ', ids)} only` : 'incoming calls cannot be matched'));
+		if (length(ids)) {
+			p += `[${n}]\ntype=identify\nendpoint=${n}\n`;
+			for (let b in ids)
+				p += `match=${esc(b)}\n`;
 		}
 	}
 

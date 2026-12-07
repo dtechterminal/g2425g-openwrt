@@ -176,6 +176,10 @@ Settings › Phone, in this order:
    turn on the phone service. IPv6-only registrars (Airtel, for one) work: IP Version is
    automatic.
 
+   If your provider runs voice on its own connection (a separate VoIP VLAN next to the
+   internet one), add that VLAN as an interface and pick it under Phone service controls ›
+   **SIP Interface**: accounts then register from that interface's address.
+
 Details and the shell equivalents: [Phone port guide](notes/install-guide.md#phone-port-fxs).
 
 ## Credits

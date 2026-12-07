@@ -198,6 +198,15 @@ function status() {
 		out.voice.sip_port = m.sip_port;
 		out.voice.rtp_start = m.rtp_start;
 		out.voice.rtp_end = m.rtp_end;
+		out.voice.wan_interface = m.wan_interface;
+		out.voice.lan_interface = m.lan_interface;
+		/* the interfaces SIP can register through (Settings > Phone: a
+		 * provider's separate voice connection, e.g. a VLAN) */
+		out.voice.interfaces = [];
+		for (let i in (ubus.call('network.interface', 'dump', {})?.interface ?? []))
+			if (!(i.interface in [ 'loopback', m.lan_interface ]))
+				push(out.voice.interfaces, { name: i.interface, proto: i.proto, up: !!i.up,
+					ipv4: length(i['ipv4-address'] ?? []) > 0, ipv6: length(i['ipv6-address'] ?? []) > 0 });
 	}
 
 	/* the procd service (/etc/init.d/g2425g-voice) */

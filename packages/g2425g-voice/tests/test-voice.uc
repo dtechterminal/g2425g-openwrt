@@ -60,6 +60,19 @@ let inv = voice.render(json(fs.readfile(`${dir}/fixtures/invalid.json`)), stock)
 ok(!match(join('\n', inv.warnings), /fake|leading|bad host/), 'warnings leak a value');
 ok(length(inv.accounts) == 1 && inv.accounts[0] == 'sip3', 'only the valid enabled account is rendered');
 
+/* identify: an IMS domain that does not resolve must not take the outbound
+ * proxy's match with it (Asterisk drops a whole identify on one bad name) */
+let ims_cfg = { main: { enabled: '1', wan_interface: 'voip6' }, lines: { line0: { enabled: '1' } },
+	accounts: { sip0: { enabled: '1', registrar: 'ims.example.invalid', outbound_proxy: '2001:db8:5::3', ip_version: '6',
+		user: '+910000000001', auth_user: '+910000000001@ims.example.invalid', password: 'fake-pw', line: 'line0' } } };
+let imr = voice.render(ims_cfg, { ...stock, wan6: { ip: '2001:db8:7::10' }, resolve: () => null });
+let imp = imr.files['pjsip.conf'];
+ok(index(imp, 'type=identify\nendpoint=sip0\nmatch=2001:db8:5::3\n') >= 0 && index(imp, 'match=ims.example.invalid') < 0,
+	`identify keeps the proxy address only: ${substr(imp, index(imp, 'type=identify'), 80)}`);
+ok(length(filter(imr.warnings, (w) => match(w, /ims\.example\.invalid does not resolve: incoming calls are matched by 2001:db8:5::3 only/))) == 1, 'unresolved IMS domain: a warning');
+let imr2 = voice.render(ims_cfg, { ...stock, wan6: { ip: '2001:db8:7::10' }, resolve: () => ({ v4: false, v6: true }) });
+ok(index(imr2.files['pjsip.conf'], 'match=ims.example.invalid\nmatch=2001:db8:5::3\n') >= 0, 'resolvable names stay in identify');
+
 /* passwords: ';' escaped, nothing else changed */
 let b = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), stock).files['pjsip.conf'];
 ok(index(b, 'password=fake\\;pass\\word\n') >= 0, 'password escaping');
