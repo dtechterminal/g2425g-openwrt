@@ -45,6 +45,11 @@ G2425G_CWMP_TEST_ROOT="$tmp/root" G2425G_OMCI_STATE="$tmp/state" G2425G_OMCI_TES
 	LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$tmp/mods" "$here/../files/omci-apply.uc" 2>"$tmp/err"
 ok 'not any(a["changed"].values())' "idempotent: second run changes nothing"
 
+# a "voip" interface (the ISP's pre-configuration) already on pon0.4052: no iptv on top
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0.4051","proto":"pppoe","username":"u"},"voip":{".type":"interface",".index":1,"device":"pon0.4052","proto":"dhcp"}},'"$FW"'}'
+ok '"iptv" not in d["network"] and d["network"]["voip"]["device"] == "pon0.4052"' "no second interface on the voice VLAN"
+ok 'any("already used" in n for n in a["notes"])' "the reason is noted"
+
 # no PPPoE user name yet: WAN left alone
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe"}},'"$FW"'}'
 ok 'd["network"]["wan"]["device"] == "pon0"' "no PPPoE user name: network.wan unchanged"
@@ -63,6 +68,18 @@ ok 'd["network"]["wan"]["device"] == "pon0" and any("TR-069" in n for n in a["no
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
 ok 'any("PON restart" in n for n in a["notes"])' "PON restart request handled"
 [ -e "$tmp/state/pon-restart" ] && { failed=$((failed + 1)); echo "FAIL: PON restart request not cleared" >&2; } || passed=$((passed + 1))
+
+# a configuration image the OLT committed: its version remembered in uci
+printf '%s' '{"policy":"emulate","images":[{"instance":0,"version":"FW0","committed":1,"active":1,"valid":1},{"instance":2,"version":"PRETEST001","committed":1,"active":1,"valid":1},{"instance":3,"version":"OLDTEST001","committed":0,"active":0,"valid":1},{"instance":4,"version":"VOICE00001","committed":0,"active":1,"valid":1}]}' > "$tmp/state/software.json"
+run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},"g2425g-omci":{"i2":{".type":"image",".index":1,"instance":"2","version":"","valid":"0"},"i3":{".type":"image",".index":2,"instance":"3","version":"OLDTEST001","valid":"1","active":"1","committed":"1"}},'"$FW"'}'
+ok 'd["g2425g-omci"]["i2"]["version"] == "PRETEST001" and d["g2425g-omci"]["i2"]["committed"] == "1" and d["g2425g-omci"]["i2"]["active"] == "1"' "committed configuration image remembered"
+ok 'd["g2425g-omci"]["i3"]["active"] == "0" and d["g2425g-omci"]["i3"]["committed"] == "0" and d["g2425g-omci"]["i3"]["version"] == "OLDTEST001"' "its pair partner inactive, version kept"
+ok '"image4" not in d["g2425g-omci"] and not any(s.get("instance") == "4" for s in d["g2425g-omci"].values())' "an image not yet committed is not remembered"
+ok 'any("remembered" in n for n in a["notes"])' "noted"
+G2425G_CWMP_TEST_ROOT="$tmp/root" G2425G_OMCI_STATE="$tmp/state" G2425G_OMCI_TEST=1 \
+	LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$tmp/mods" "$here/../files/omci-apply.uc" 2>"$tmp/err"
+ok 'not any("remembered" in n for n in a["notes"])' "remembered once"
+rm -f "$tmp/state/software.json"
 
 # a configuration image omcid kept: handed over once, again when it changes
 mkdir -p "$tmp/state/config-images"

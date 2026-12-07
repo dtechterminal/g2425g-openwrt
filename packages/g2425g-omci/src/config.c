@@ -117,9 +117,9 @@ void config_defaults(struct config *cfg)
 		{ "3FE49362IJJK17", 1, 1, 1 },
 		{ "3FE49362IJJK06", 0, 0, 1 },
 		{ "", 0, 0, 0 },
-		{ "PRETSKY005", 1, 1, 1 },
 		{ "", 0, 0, 0 },
-		{ "XMLTSBB101", 1, 1, 1 },
+		{ "", 0, 0, 0 },
+		{ "", 0, 0, 0 },
 	};
 
 	memset(cfg, 0, sizeof(*cfg));

@@ -84,6 +84,62 @@ if (fs.access(`${STATE}/pon-restart`)) {
 	}
 }
 
+/* a configuration image the OLT committed is remembered: its version
+ * goes into /etc/config/g2425g-omci (bank 2..5, its pair partner
+ * inactive), so the next boot reports it and the OLT does not push it
+ * again. Written only when it differs: once per new version. */
+{
+	let sw = json(fs.readfile(`${STATE}/software.json`) ?? 'null');
+	let oc = cursor();
+	let dirty = false;
+
+	if (type(sw?.images) == 'array' && oc.load('g2425g-omci')) {
+		let sec_of = function(i) {
+			let found = null;
+
+			oc.foreach('g2425g-omci', 'image', (s) => {
+				if (found == null && s.instance == '' + i) found = s['.name'];
+			});
+			return found;
+		};
+		let put = function(sec, opt, v) {
+			if (oc.get('g2425g-omci', sec, opt) == v) return;
+			oc.set('g2425g-omci', sec, opt, v);
+			dirty = true;
+		};
+
+		for (let im in sw.images) {
+			let i = im?.instance;
+
+			if (type(i) != 'int' || i < 2 || i > 5 || !im.committed || !im.valid ||
+			    !match(im.version ?? '', /^[\x21-\x7e]{1,14}$/))
+				continue;
+
+			let sec = sec_of(i);
+
+			if (sec == null) {
+				sec = `image${i}`;
+				oc.set('g2425g-omci', sec, 'image');
+				oc.set('g2425g-omci', sec, 'instance', '' + i);
+				dirty = true;
+			}
+
+			let was = oc.get('g2425g-omci', sec, 'version') ?? '';
+
+			put(sec, 'version', im.version);
+			for (let o in [ 'valid', 'active', 'committed' ]) put(sec, o, '1');
+
+			let ps = sec_of(i ^ 1);
+
+			if (ps != null)
+				for (let o in [ 'active', 'committed' ]) put(ps, o, '0');
+			if (was != im.version)
+				note(`configuration image ${i} (${im.version}) committed by the OLT: remembered for the next boot`);
+		}
+		if (dirty) oc.commit('g2425g-omci');
+	}
+}
+
 let dp = json(fs.readfile(`${STATE}/datapath.json`) ?? 'null');
 
 if (!dp?.provisioned) {
@@ -149,7 +205,15 @@ if (w2 && w2.vid) {
 	};
 }
 
-let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: 'pon0', wan: w });
+/* devices other interfaces already use (e.g. "voip" from the ISP's
+ * pre-configuration on the VLAN the OLT also offers as a second WAN) */
+let used = {};
+
+c.foreach('network', 'interface', (s) => {
+	if (type(s.device) == 'string' && !(s['.name'] in [ 'wan', 'iptv' ])) used[s.device] = s['.name'];
+});
+
+let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: 'pon0', wan: w, used });
 
 /* multicast arrives where the OLT's rules put it, which need not be the
  * IPTV connection's VLAN (on the reference OLT it is the Internet VLAN) */
