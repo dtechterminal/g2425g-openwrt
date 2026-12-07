@@ -660,7 +660,10 @@ export function render(cfg, opts) {
 			p += `outbound_proxy=${esc(obp)}\n`;
 		p += `expiration=${a.expiry}\nretry_interval=60\nforbidden_retry_interval=600\nfatal_retry_interval=600\nmax_retries=10000\nline=yes\nendpoint=${n}\n\n`;
 
-		p += `[${n}]\ntype=endpoint\ntransport=${tr}\ncontext=from-${n}\ndisallow=all\nallow=${join(',', a.codec)}\n`;
+		/* local_merge: offer the account's codecs in the account's order,
+		 * whatever the calling side uses (the default follows the caller:
+		 * a browser call would put PCMU first to an A-law network) */
+		p += `[${n}]\ntype=endpoint\ntransport=${tr}\ncontext=from-${n}\ndisallow=all\nallow=${join(',', a.codec)}\noutgoing_call_offer_pref=local_merge\n`;
 		p += `aors=${n}\nfrom_user=${esc(a.user)}\nfrom_domain=${esc(uri_host(domain))}\n`;
 		if (a.password != '' || a.auth_user != '')
 			p += `outbound_auth=${n}-auth\n`;
