@@ -1,0 +1,39 @@
+{
+	"main": {
+		"enabled": "1",
+		"region": "in"
+	},
+	"lines": {
+		"line0": {
+			"enabled": "1"
+		}
+	},
+	"accounts": {
+		"sip0": {
+			"enabled": "1",
+			"registrar": "sip.example.invalid",
+			"user": "1000",
+			"password": "fake-pw",
+			"line": "line0"
+		}
+	},
+	"webphone": {
+		"enabled": "1",
+		"password": "fake-web-pw"
+	},
+	"_opts": {
+		"lan": {
+			"ip": "192.168.1.254",
+			"cidr": "192.168.1.0/24"
+		},
+		"wan": {
+			"ip": "198.51.100.7",
+			"cidr": "198.51.100.0/24"
+		},
+		"webrtc": {
+			"cert": "/var/etc/g2425g-voice/asterisk/webrtc.crt",
+			"key": "/var/etc/g2425g-voice/asterisk/webrtc.key",
+			"srtp": true
+		}
+	}
+}

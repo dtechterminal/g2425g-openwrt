@@ -8,7 +8,7 @@
 		},
 		"write": {
 			"ubus": {
-				"cortex.voice": [ "set_mode", "set_acs", "set_account", "del_account", "set_voice", "set_line", "set_service", "set_softphone", "inform", "copy_firmware_from_stock", "install_addon" ],
+				"cortex.voice": [ "set_mode", "set_acs", "set_account", "del_account", "set_voice", "set_line", "set_service", "set_softphone", "set_webphone", "webphone_login", "inform", "copy_firmware_from_stock", "install_addon" ],
 				"uci": [ "apply", "confirm", "rollback" ]
 			},
 			"uci": [ "g2425g-voice", "g2425g-cwmp" ]

@@ -18,8 +18,11 @@
 // main.wan_interface, of its DHCPv6 child <wan>_6, or of <wan>6; when the
 // provider only delegates a prefix (PPPoE often does), to the address that
 // prefix gives main.lan_interface; else ::.
-// Enabling lan_softphone without a password generates one (UCI, 0600);
-// it is never printed or logged.
+// Enabling lan_softphone or webphone without a password generates one
+// (UCI, 0600); it is never printed or logged.
+// The web phone (section webphone) gets Asterisk's HTTPS server for its
+// secure websocket, with the web interface's certificate (uhttpd.main.cert
+// and .key, DER or PEM) copied as PEM to ETCDIR/webrtc.crt and webrtc.key.
 //
 // Generated files are 0600, owned by the asterisk user when it exists.
 // Prints one JSON object (state, accounts, changed files, warnings); it
@@ -41,14 +44,15 @@ import * as voice from 'g2425g.voice';
 
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const STOCK = '/etc/asterisk';
-const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'indications.conf', 'asterisk.conf' ];
+const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'indications.conf', 'asterisk.conf' ];
+const SRTP_MODULE = '/usr/lib/asterisk/modules/res_srtp.so';
 const CONF = 'g2425g-voice';
 const DELTA = '/var/run/g2425g-voice/uci-delta';
 const IMS_ENV = '/var/run/g2425g-ims/sip.env';
 
 function load() {
 	let c = cursor();
-	let cfg = { main: {}, lines: {}, accounts: {}, softphone: null };
+	let cfg = { main: {}, lines: {}, accounts: {}, softphone: null, webphone: null };
 
 	c.load('g2425g-voice');
 	c.foreach('g2425g-voice', null, function(s) {
@@ -66,6 +70,8 @@ function load() {
 			cfg.accounts[s['.name']] = o;
 		else if (s['.type'] == 'softphone' && s['.name'] == 'lan_softphone')
 			cfg.softphone = o;
+		else if (s['.type'] == 'webphone' && s['.name'] == 'webphone')
+			cfg.webphone = o;
 	});
 
 	return cfg;
@@ -220,6 +226,34 @@ function rm_tree(dir) {
 	fs.rmdir(dir);
 }
 
+/* PEM text of a DER or PEM certificate / private key, or null */
+function pem(data, what) {
+	if (data == null || length(data) < 16) return null;
+	if (index(data, '-----BEGIN ') >= 0) return data;
+	if (ord(data, 0) != 0x30) return null;
+
+	let label = 'CERTIFICATE';
+
+	if (what == 'key') {
+		/* SEQUENCE { INTEGER version, ... }: SEC1 EC (version 1, then an
+		 * OCTET STRING), PKCS#8 (version 0, then a SEQUENCE) or PKCS#1
+		 * RSA (version 0, then an INTEGER) */
+		let l = ord(data, 1);
+		let o = (l < 0x80) ? 2 : 2 + (l & 0x7f);
+
+		if (ord(data, o) != 0x02 || ord(data, o + 1) != 0x01) return null;
+		let ver = ord(data, o + 2), next = ord(data, o + 3);
+
+		label = (ver == 1 && next == 0x04) ? 'EC PRIVATE KEY' : (next == 0x30 ? 'PRIVATE KEY' : 'RSA PRIVATE KEY');
+	}
+
+	let b = b64enc(data), lines = [];
+
+	for (let i = 0; i < length(b); i += 64)
+		push(lines, substr(b, i, 64));
+	return `-----BEGIN ${label}-----\n${join('\n', lines)}\n-----END ${label}-----\n`;
+}
+
 function write_secret(path, text, ids) {
 	let tmp = `${path}.tmp`;
 
@@ -254,8 +288,13 @@ if (main.value.enabled != '1' || main.value.config_source == 'raw') {
 	exit(0);
 }
 
-/* first enable of the LAN softphone: generate its password */
-if (!check && cfg.softphone && voice.bool(cfg.softphone.enabled) && (cfg.softphone.password ?? '') == '') {
+/* first enable of the LAN softphone or the web phone: generate its password */
+for (let ph in [ [ 'softphone', 'lan_softphone', 'LAN softphone' ], [ 'webphone', 'webphone', 'web phone' ] ]) {
+	let sec = cfg[ph[0]];
+
+	if (check || !sec || !voice.bool(sec.enabled) || (sec.password ?? '') != '')
+		continue;
+
 	fs.mkdir('/var/run/g2425g-voice', 0700);
 	fs.mkdir(DELTA, 0700);
 
@@ -263,11 +302,30 @@ if (!check && cfg.softphone && voice.bool(cfg.softphone.enabled) && (cfg.softpho
 	let pw = random_password();
 
 	c.load(CONF);
-	c.set(CONF, 'lan_softphone', 'password', pw);
+	c.set(CONF, ph[1], 'password', pw);
 	c.commit(CONF);
 	fs.chmod(`/etc/config/${CONF}`, 0600);
-	cfg.softphone.password = pw;
-	system([ 'logger', '-t', 'g2425g-voice', 'generated the LAN softphone password (uci get g2425g-voice.lan_softphone.password)' ]);
+	sec.password = pw;
+	system([ 'logger', '-t', 'g2425g-voice', `generated the ${ph[2]} password (uci get g2425g-voice.${ph[1]}.password)` ]);
+}
+
+/* the web phone's TLS certificate: the web interface's, as PEM */
+let webrtc = null, webrtc_files = null;
+
+if (cfg.webphone && voice.bool(cfg.webphone.enabled)) {
+	let u = cursor();
+
+	u.load('uhttpd');
+
+	let crt = pem(fs.readfile(u.get('uhttpd', 'main', 'cert') ?? '/etc/uhttpd.crt'), 'cert');
+	let key = pem(fs.readfile(u.get('uhttpd', 'main', 'key') ?? '/etc/uhttpd.key'), 'key');
+
+	webrtc = { srtp: fs.access(SRTP_MODULE) ? true : false };
+	if (crt && key) {
+		webrtc.cert = `${ETCDIR}/webrtc.crt`;
+		webrtc.key = `${ETCDIR}/webrtc.key`;
+		webrtc_files = { 'webrtc.crt': crt, 'webrtc.key': key };
+	}
 }
 
 let conn = ubusmod.connect();
@@ -284,12 +342,17 @@ let r = voice.render(cfg, {
 	stock_indications: fs.readfile(`${STOCK}/indications.conf`),
 	stock_asterisk: fs.readfile(`${STOCK}/asterisk.conf`),
 	etcdir: ETCDIR,
-	ims
+	ims,
+	webrtc
 });
+
+if (r.webphone)
+	r.files = { ...r.files, ...webrtc_files };
 
 out.state = 'generated';
 out.accounts = r.accounts;
 out.softphone = r.softphone;
+out.webphone = r.webphone;
 out.lan_ip = lan?.ip;
 out.wan_ip = wan?.ip;
 out.wan_ip6 = wan6?.ip;

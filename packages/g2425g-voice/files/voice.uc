@@ -6,7 +6,8 @@
 // helper registrations() at the end), so the same code runs in the
 // generator, the rpcd plugin, the TR-069 data model and the host tests:
 //
-//   validate_main(m), validate_line(l), validate_account(a), validate_softphone(s)
+//   validate_main(m), validate_line(l), validate_account(a), validate_softphone(s),
+//   validate_webphone(w)
 //        -> { value: normalised object, errors: { field: message } }
 //   render(cfg, opts) -> { files: { name: text }, warnings: [ ... ] }
 //   parse_registrations(text) -> { id: { state, server_uri, expires } }
@@ -14,7 +15,9 @@
 //
 // cfg is the UCI package as plain objects:
 //   { main: {...}, lines: { line0: {...} }, accounts: { sip0: {...} },
-//     softphone: {...} (section lan_softphone) }
+//     softphone: {...} (section lan_softphone), webphone: {...} (section webphone) }
+// opts.webrtc: { cert, key, srtp } for the web phone: PEM files Asterisk's
+//   HTTPS server (the secure websocket) uses, and whether res_srtp is there
 // opts.lan / opts.wan: { ip, cidr } of the LAN / WAN interface, or null
 // opts.ims: the IMS profile from ims_handoff(), or null/absent (IMS off:
 //   the output is then exactly what it is without the option)
@@ -313,6 +316,34 @@ export function validate_line(l) {
 	return apply_spec(LINE_SPEC, l);
 }
 
+/* the web phone: browsers on the LAN, WebRTC over a secure websocket
+ * (section webphone) */
+const WEBPHONE_SPEC = {
+	enabled: [ 'enabled', '0' ],
+	password: [ 'password', '' ],
+	/* what the handset (and the other browsers) dial to ring the web phone */
+	extension: [ 'number_opt', '101' ],
+	/* what the web phone dials to ring the handset */
+	line_extension: [ 'number_opt', '200' ],
+	/* the secure websocket (Asterisk's HTTPS server, LAN address) */
+	port: [ 'sip_port', '8089' ],
+	line: [ 'line', 'line0' ]
+};
+
+export function validate_webphone(w) {
+	let r = apply_spec(WEBPHONE_SPEC, w);
+
+	if (r.value.extension != '' && r.value.extension == r.value.line_extension)
+		r.errors.line_extension = 'must differ from extension';
+	for (let k in [ 'extension', 'line_extension' ])
+		if (r.value[k] in TEST_EXTENSIONS)
+			r.errors[k] = `${r.value[k]} is the ${r.value[k] == '600' ? 'echo test' : 'test tone'}`;
+	if (r.value.port in [ '80', '443', '8088' ])
+		r.errors.port = 'is used by the web interface or Asterisk';
+
+	return r;
+}
+
 export function validate_softphone(sp) {
 	let r = apply_spec(SOFTPHONE_SPEC, sp);
 
@@ -485,6 +516,27 @@ export function render(cfg, opts) {
 		}
 	}
 
+	let wpv = null;
+
+	if (cfg?.webphone != null) {
+		let r = validate_webphone(cfg.webphone);
+
+		if (r.value.enabled == '1') {
+			if (length(r.errors))
+				push(warnings, `webphone: invalid (${join(', ', sort(keys(r.errors)))}), skipped`);
+			else if (r.value.password == '')
+				push(warnings, 'webphone: no password yet, skipped');
+			else if (!opts?.webrtc?.cert || !opts?.webrtc?.key)
+				push(warnings, 'webphone: no TLS certificate (the web interface\'s), skipped');
+			else if (!opts?.webrtc?.srtp)
+				push(warnings, 'webphone: Asterisk has no SRTP (res_srtp): install the voice add-on of this release, skipped');
+			else if (sp && sp.extension != '' && sp.extension == r.value.extension)
+				push(warnings, 'webphone: extension is the LAN softphone\'s, skipped');
+			else
+				wpv = r.value;
+		}
+	}
+
 	for (let a in accounts)
 		a.family = account_family(a, opts);
 
@@ -497,6 +549,13 @@ export function render(cfg, opts) {
 		push(warnings, `no IPv4 address on interface ${M.lan_interface}: SIP binds to 127.0.0.1 only`);
 		lan_ip = '127.0.0.1';
 	}
+	let wp = wpv;
+
+	if (wp && !any && lan_ip == '127.0.0.1') {
+		push(warnings, 'webphone: no LAN address, skipped');
+		wp = null;
+	}
+
 	let v4_accounts = filter(accounts, (a) => a.family == '4');
 	let v6_accounts = filter(accounts, (a) => a.family == '6');
 	let wan_ip6 = any ? null : opts?.wan6?.ip;
@@ -550,6 +609,20 @@ export function render(cfg, opts) {
 		p += `dtmf_mode=rfc4733\ncallerid="Softphone" <${sp.extension != '' ? sp.extension : sp.username}>\n\n`;
 		p += `[${n}-auth]\ntype=auth\nauth_type=userpass\nusername=${esc(sp.username)}\npassword=${esc(sp.password)}\n\n`;
 		p += `[${n}]\ntype=aor\nmax_contacts=2\nremove_existing=yes\n`;
+	}
+
+	if (wp) {
+		let n = 'webphone';
+
+		/* the websocket itself is Asterisk's HTTPS server (http.conf) */
+		p += '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0\n';
+		p += `\n; web phone (g2425g-voice.webphone): browsers on the LAN, WebRTC\n`;
+		p += `[${n}]\ntype=endpoint\ntransport=transport-wss\ncontext=webphone\ndisallow=all\nallow=ulaw,alaw\n`;
+		p += `auth=${n}-auth\naors=${n}\nwebrtc=yes\ndtls_auto_generate_cert=yes\n${media(any ? null : lan_ip)}direct_media=no\n`;
+		p += `dtmf_mode=rfc4733\ncallerid="Web phone" <${wp.extension != '' ? wp.extension : 'webphone'}>\n\n`;
+		p += `[${n}-auth]\ntype=auth\nauth_type=userpass\nusername=webphone\npassword=${esc(wp.password)}\n\n`;
+		/* several browser tabs; contacts of closed tabs time out */
+		p += `[${n}]\ntype=aor\nmax_contacts=5\nremove_existing=yes\nqualify_frequency=30\n`;
 	}
 
 	for (let a in accounts) {
@@ -650,16 +723,28 @@ export function render(cfg, opts) {
 		return (lines[l]?.enabled == '1') ? line_dev(l) : null;
 	};
 
+	/* incoming: the line and, when one is open, the web phone (every
+	 * registered browser tab rings; the first to answer takes it) */
+	let wp_line = wp ? (wp.line != '' ? wp.line : 'line0') : null;
+	let ring_block = function(ring, line) {
+		if (!wp || line != wp_line) {
+			if (ring)
+				return `exten => _[0-9a-zA-Z*#+].,1,Dial(${ring},60)\n same => n,Hangup()\n` +
+					`exten => s,1,Dial(${ring},60)\n same => n,Hangup()\n`;
+			return 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
+		}
+		return 'exten => _[0-9a-zA-Z*#+].,1,Goto(s,1)\n' +
+			'exten => s,1,Set(WP=${PJSIP_DIAL_CONTACTS(webphone)})\n' +
+			' same => n,GotoIf($["${WP}" = ""]?nowp)\n' +
+			` same => n,Dial(${ring ? ring + '&' : ''}\${WP},60)\n same => n,Hangup()\n` +
+			` same => n(nowp),${ring ? `Dial(${ring},60)` : 'Hangup(21)'}\n same => n,Hangup()\n`;
+	};
+
 	for (let a in accounts) {
 		let ring = ring_line(a.line);
 
 		x += `\n; calls from account ${a.name}\n[from-${a.name}]\n`;
-		if (ring) {
-			x += `exten => _[0-9a-zA-Z*#+].,1,Dial(${ring},60)\n same => n,Hangup()\n`;
-			x += `exten => s,1,Dial(${ring},60)\n same => n,Hangup()\n`;
-		}
-		else
-			x += 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
+		x += ring_block(ring, a.line != '' ? a.line : 'line0');
 	}
 
 	if (sp) {
@@ -669,6 +754,19 @@ export function render(cfg, opts) {
 		if (ring && sp.line_extension != '')
 			x += `exten => ${sp.line_extension},1,Dial(${ring},30)\n same => n,Hangup()\n`;
 		x += test_ext();
+	}
+
+	if (wp) {
+		let ring = ring_line(wp_line);
+
+		x += '\n; calls from the web phone\n[webphone]\n';
+		if (ring && wp.line_extension != '')
+			x += `exten => ${wp.line_extension},1,Dial(${ring},30)\n same => n,Hangup()\n`;
+		/* everything the handset can dial: tests, the provider */
+		if (lines[wp_line])
+			x += `include => ${wp_line}-out\n`;
+		else
+			x += test_ext();
 	}
 
 	for (let name in sort(keys(lines))) {
@@ -685,6 +783,11 @@ export function render(cfg, opts) {
 
 		if (sp && sp.extension != '' && (sp.line == name))
 			x += `exten => ${sp.extension},1,Dial(PJSIP/softphone,30)\n same => n,Hangup()\n`;
+
+		if (wp && wp.extension != '' && wp_line == name)
+			x += `exten => ${wp.extension},1,Set(WP=\${PJSIP_DIAL_CONTACTS(webphone)})\n` +
+				' same => n,GotoIf($["${WP}" = ""]?none)\n same => n,Dial(${WP},30)\n same => n,Hangup()\n' +
+				' same => n(none),Hangup(20)\n';
 
 		if (ims && name == ims.line && (l.outgoing_account == '' || l.outgoing_account == ims.account)) {
 			/* ims-out (the g2425g-ims fragment) matches _X. and adds
@@ -720,12 +823,7 @@ export function render(cfg, opts) {
 		let ring = ring_line(ims.line);
 
 		x += '\n; calls from the IMS profile\n[ims-in]\n';
-		if (ring) {
-			x += `exten => _[0-9a-zA-Z*#+].,1,Dial(${ring},60)\n same => n,Hangup()\n`;
-			x += `exten => s,1,Dial(${ring},60)\n same => n,Hangup()\n`;
-		}
-		else
-			x += 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
+		x += ring_block(ring, ims.line);
 		x += `\n${ims.fragment.dialplan}`;
 	}
 
@@ -756,7 +854,18 @@ export function render(cfg, opts) {
 
 	for (let m in [ 'res_hep.so', 'res_hep_pjsip.so', 'res_hep_rtcp.so', 'res_pjsip_phoneprov_provider.so',
 	                'res_http_websocket.so', 'res_pjsip_transport_websocket.so', 'res_ari.so', 'res_stasis.so' ])
-		mo += `noload=${m}\n`;
+		if (!wp || !(m in [ 'res_http_websocket.so', 'res_pjsip_transport_websocket.so' ]))
+			mo += `noload=${m}\n`;
+
+	/* ---- http.conf: off, or the web phone's secure websocket ---- */
+	let h = header('http.conf') + '\n[general]\n';
+
+	if (wp)
+		h += 'enabled=yes\nbindaddr=127.0.0.1\nbindport=8088\nenablestatic=no\nenable_status=no\n' +
+			`tlsenable=yes\ntlsbindaddr=${any ? '0.0.0.0' : lan_ip}:${wp.port}\n` +
+			`tlscertfile=${opts.webrtc.cert}\ntlsprivatekey=${opts.webrtc.key}\n`;
+	else
+		h += 'enabled=no\n';
 	if (!length(accounts) && !ims)
 		mo += 'noload=res_pjsip_outbound_registration.so\n';
 	mo += custom_include('modules.conf');
@@ -769,7 +878,8 @@ export function render(cfg, opts) {
 		'extensions.conf': x,
 		'en75xx.conf': e,
 		'rtp.conf': r,
-		'modules.conf': mo
+		'modules.conf': mo,
+		'http.conf': h
 	};
 
 	/* ---- indications.conf: the stock file with our default country ---- */
@@ -800,7 +910,7 @@ export function render(cfg, opts) {
 		files['asterisk.conf'] = s;
 	}
 
-	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null, ims: ims != null };
+	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null, webphone: wp != null, ims: ims != null };
 }
 
 /* TR-104 POTS.Region (ISO 3166-1 alpha-2, upper case) <-> Asterisk zone */

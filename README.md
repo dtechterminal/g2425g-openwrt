@@ -179,6 +179,16 @@ Settings › Phone, in this order:
    If your provider runs voice on its own connection (a separate VoIP VLAN next to the
    internet one), add that VLAN as an interface and pick it under Phone service controls ›
    **SIP Interface**: accounts then register from that interface's address.
+4. **Web phone (optional).** Turn on Settings › Phone › **Web Phone** to use a browser on
+   your network as an extension of the phone service. A dial pad then appears at **Web Phone**
+   in the menu and makes and answers calls with the browser's microphone and speaker; incoming
+   calls ring the phone port and every open Web Phone tab at once. It needs the voice add-on of
+   this release (for secure media), and the first time you must accept the router's certificate
+   on its secure port.
+
+> **Codec licensing.** The voice add-on includes AMR for IMS voice. Patent-pooled audio codecs
+> (such as AMR) may require a licence in some countries; you are responsible for any codec
+> licensing that applies to your use.
 
 Details and the shell equivalents: [Phone port guide](notes/install-guide.md#phone-port-fxs).
 

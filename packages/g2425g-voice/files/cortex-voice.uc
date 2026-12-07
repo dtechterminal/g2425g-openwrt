@@ -16,6 +16,11 @@
 //   set_service{ enabled, commit? }      g2425g-voice.main.enabled
 //   set_softphone { enabled?, username?, extension?, line_extension?,
 //                   regenerate_password?, commit? }
+//   set_webphone  { enabled?, extension?, line_extension?, port?,
+//                   regenerate_password?, commit? }   the browser phone
+//   webphone_login {}  -> { ok, username, password, host, port, extension,
+//                   line_extension }: the web phone's own credentials, for
+//                   the dialer page (write ACL; LAN-only, random password)
 //   inform     {}              ask the running CWMP client for an Inform
 //   copy_firmware_from_stock {}  copy DXS_FW.bin + DXS_BBD_IBB12.bin from
 //              this router's stock firmware (slot A, read-only) into
@@ -226,6 +231,21 @@ function status() {
 		lan_ip: rj?.lan_ip ?? null,
 		wan_ip: rj?.wan_ip ?? null,
 		warnings: rj?.warnings ?? []
+	};
+
+	/* web phone (browsers, WebRTC): everything but the password */
+	let wpc = c.get_all(VCONF, 'webphone');
+	let wpv = voice.validate_webphone(wpc ?? {}).value;
+
+	out.webphone = {
+		configured: wpc != null,
+		enabled: wpv.enabled == '1',
+		active: rj?.webphone ?? false,
+		password_set: (wpc?.password ?? '') != '',
+		extension: wpv.extension,
+		line_extension: wpv.line_extension,
+		port: +wpv.port,
+		srtp: access('/usr/lib/asterisk/modules/res_srtp.so') ? true : false
 	};
 
 	/* LAN softphone: everything but the password */
@@ -698,6 +718,61 @@ function set_softphone(req) {
 	return run_calls(req, [ ...section_calls(VCONF, 'lan_softphone', 'softphone', c.get(VCONF, 'lan_softphone') != null, values), ...commit_calls(req, VCONF) ]);
 }
 
+function set_webphone(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+	let values = {};
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+
+	for (let k in [ 'enabled', 'extension', 'line_extension', 'port' ])
+		if (a[k] != null) values[k] = to_str(a[k]);
+
+	let cur = c.get_all(VCONF, 'webphone') ?? {};
+	let v = voice.validate_webphone({ ...cur, ...values });
+	let errors = {};
+
+	for (let k, e in v.errors)
+		if (values[k] != null || k == 'line_extension') errors[k] = e;
+	if (length(errors))
+		return err('invalid web phone settings', errors);
+
+	for (let k, val in values)
+		values[k] = v.value[k];
+
+	/* the service generates a new one on the next start/reload */
+	if (a.regenerate_password && (cur.password ?? '') != '')
+		values.password = '';
+
+	if (!length(values))
+		return err('nothing to change');
+
+	return run_calls(req, [ ...section_calls(VCONF, 'webphone', 'webphone', c.get(VCONF, 'webphone') != null, values), ...commit_calls(req, VCONF) ]);
+}
+
+/* the dialer page's login: only once the service runs the web phone */
+function webphone_login() {
+	let c = cursor();
+
+	if (!c.load(VCONF))
+		return err('package g2425g-voice is not installed');
+
+	let w = voice.validate_webphone(c.get_all(VCONF, 'webphone') ?? {}).value;
+	let rj = read_json(`${VSTATE}/render.json`);
+
+	if (w.enabled != '1')
+		return err('the web phone is off (Settings > Phone > Web phone)');
+	if (!rj?.webphone || w.password == '')
+		return err('the phone service has not started the web phone yet: ' + join('; ', filter(rj?.warnings ?? [], (x) => match(x, /^webphone/))));
+
+	/* the secure websocket listens on the LAN address (any address when
+	 * the service binds to all): the page connects there, not to whatever
+	 * name the browser used for the web interface */
+	return { ok: true, username: 'webphone', password: w.password, host: rj.lan_ip ?? null, port: +w.port, extension: w.extension,
+		line_extension: w.line_extension };
+}
+
 function set_voice(req) {
 	let c = cursor();
 	let a = req.args ?? {};
@@ -873,6 +948,15 @@ const methods = {
 	set_softphone: {
 		args: { enabled: false, username: 'user', extension: '100', line_extension: '200', regenerate_password: false, commit: false },
 		call: set_softphone
+	},
+
+	set_webphone: {
+		args: { enabled: false, extension: '101', line_extension: '200', port: '8089', regenerate_password: false, commit: false },
+		call: set_webphone
+	},
+
+	webphone_login: {
+		call: webphone_login
 	},
 
 	set_line: {

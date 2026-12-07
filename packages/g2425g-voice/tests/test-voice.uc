@@ -73,6 +73,25 @@ ok(length(filter(imr.warnings, (w) => match(w, /ims\.example\.invalid does not r
 let imr2 = voice.render(ims_cfg, { ...stock, wan6: { ip: '2001:db8:7::10' }, resolve: () => ({ v4: false, v6: true }) });
 ok(index(imr2.files['pjsip.conf'], 'match=ims.example.invalid\nmatch=2001:db8:5::3\n') >= 0, 'resolvable names stay in identify');
 
+/* the web phone: skipped (with a warning) unless everything it needs is there */
+let wpf = json(fs.readfile(`${dir}/fixtures/webphone.json`));
+let wpo = fopts(wpf);
+let wp_warn = (cfg, o) => join('\n', voice.render(cfg, o).warnings);
+ok(match(wp_warn(wpf, { ...wpo, webrtc: { ...wpo.webrtc, srtp: false } }), /webphone: Asterisk has no SRTP/), 'web phone: no SRTP, skipped');
+ok(match(wp_warn(wpf, { ...wpo, webrtc: null }), /webphone: no TLS certificate/), 'web phone: no certificate, skipped');
+ok(match(wp_warn({ ...wpf, webphone: { enabled: '1' } }, wpo), /webphone: no password yet/), 'web phone: no password, skipped');
+ok(match(wp_warn({ ...wpf, webphone: { ...wpf.webphone, extension: '600' } }, wpo), /webphone: invalid \(extension\)/), 'web phone: test extension refused');
+ok(match(wp_warn({ ...wpf, webphone: { ...wpf.webphone, port: '443' } }, wpo), /webphone: invalid \(port\)/), 'web phone: web UI port refused');
+ok(match(wp_warn(wpf, { ...wpo, lan: null }), /webphone: no LAN address/), 'web phone: no LAN address, skipped');
+let wp_off = voice.render({ ...wpf, webphone: { ...wpf.webphone, enabled: '0' } }, wpo);
+let wp_none = voice.render({ ...wpf, webphone: null }, wpo);
+ok(wp_off.files['pjsip.conf'] == wp_none.files['pjsip.conf'] && wp_off.files['extensions.conf'] == wp_none.files['extensions.conf'] &&
+	wp_off.files['http.conf'] == wp_none.files['http.conf'] && index(wp_off.files['http.conf'], 'enabled=no') >= 0 &&
+	index(wp_off.files['modules.conf'], 'noload=res_http_websocket.so') >= 0, 'web phone off: output as without it');
+let wp_on = voice.render(wpf, wpo);
+ok(wp_on.webphone && index(wp_on.files['modules.conf'], 'websocket') < 0, 'web phone on: websocket modules load');
+ok(index(wp_on.files['extensions.conf'], 'fake-web-pw') < 0, 'web phone password not in the dialplan');
+
 /* passwords: ';' escaped, nothing else changed */
 let b = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), stock).files['pjsip.conf'];
 ok(index(b, 'password=fake\\;pass\\word\n') >= 0, 'password escaping');
