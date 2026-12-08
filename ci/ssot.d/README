@@ -1,2 +1,10 @@
 # one file per topic: <slug>.tsv (rules, columns in ../ssot.sh) and
-# <slug>.plant (one planted copy per line that the rules must catch)
+# <slug>.plant (one planted copy per line that the rules must catch,
+# scanned by every rule whatever its scope)
+#
+# <slug>.sh: equality checks for facts that must stay literal in several
+# files (patches, device tree, preinit shell, Makefiles) and so cannot be
+# deduplicated. ci/ssot.sh runs each with sh from the top of the tree; the
+# check exits 0 when the copies agree, and otherwise exits non-zero after
+# printing which files differ and how. No network, no writes outside
+# $TMPDIR (mktemp), POSIX sh.
