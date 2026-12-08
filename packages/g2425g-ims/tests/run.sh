@@ -102,3 +102,25 @@ ims_interval' sh "$mods/vars.sh")
 [ "$fb" = "$(run_uc -e "import { DEFAULT_INTERVAL } from 'cortex.ims'; print(DEFAULT_INTERVAL)")" ] ||
 	{ echo "NOT OK  init interval without ucode: $fb" >&2; exit 1; }
 echo "init interval comes from cortex.ims reprovision_interval (default without ucode)"
+
+# The rpcd plugin, the detector and the provisioner run on the host against
+# stub uci/ubus (no box, no network): cortex.ims settings, names and status.
+st() {
+	LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" -L "$here/stubs" "$@"
+}
+status() {
+	IMS_MODE=$1 st -e "let m = loadfile(ARGV[0], { raw_mode: true })(); printf('%J', m['cortex.ims'].status.call());" \
+		-- "$here/../files/rpcd-cortex-ims.uc"
+}
+s_unset=$(status '')
+s_manual=$(status manual)
+case $s_unset in *'"mode": "off", "profile": "standard", "is_jio": false,'*'"provisioning": "idle", "registration": "unregistered", "codec": "G.711"'*) ;;
+*) echo "NOT OK  cortex.ims status, mode unset: $s_unset" >&2; exit 1 ;; esac
+case $s_manual in *'"mode": "manual",'*'"isp": "standard/other",'*'"provisioning": "waiting", "registration": "unknown"'*) ;;
+*) echo "NOT OK  cortex.ims status, manual: $s_manual" >&2; exit 1 ;; esac
+d=$(IMS_MODE=auto st "$here/../files/ims-detect.uc")
+[ "$d" = '{ "mode": "auto", "profile": "standard", "asn_masked": "(not detected)", "is_jio": false, "detection": "none" }' ] ||
+	{ echo "NOT OK  detect, auto without an ASN source: $d" >&2; exit 1; }
+p=$(IMS_MODE= st "$here/../files/ims-provision.uc" 2>&1) && [ "$p" = 'g2425g-ims: mode=off, not provisioning' ] ||
+	{ echo "NOT OK  provision with mode unset: $p" >&2; exit 1; }
+echo "rpcd cortex.ims status, detect and provision (mode off) run with stub uci/ubus"
