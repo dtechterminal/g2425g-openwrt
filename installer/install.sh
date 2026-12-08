@@ -27,6 +27,13 @@
 #      the old boot flag blocks, and prints them so you can keep a copy;
 #   6. reboots into OpenWrt.
 #
+# Stock running from slot B (after an ISP firmware update /proc/mtd shows
+# mtd2 "image0" and mtd3 "linux"): OpenWrt goes into slot B, so the box must
+# first run the stock firmware in slot A. After checking that slot A holds a
+# valid stock image, the installer offers to make slot A the default again
+# (bootflag commit-slot0, the old flag blocks saved and printed) and restart;
+# run it again after the restart.
+#
 # Slot A (stock), the bootloader and the calibration partitions (ri, bosa,
 # romfile) are never written. Until you choose "Keep OpenWrt" in the web UI,
 # any restart, or 15 minutes without that, brings the stock firmware back.
@@ -158,7 +165,8 @@ grep -q 'EN7528' "$CPUINFO" 2>/dev/null ||
 	die "this is not an EcoNet EN7528 board ($CPUINFO has no EN7528)."
 
 # exact stock G-2425G-A layout; only the nested rootfs size depends on the
-# stock firmware version
+# stock firmware version. Stock names the slot it runs from "linux" (with
+# its "rootfs" right after it) and the other one "image1" or "image0".
 EXPECT='mtd0: 00040000 00020000 "bootloader"
 mtd1: 00040000 00020000 "romfile"
 mtd2: 02200000 00020000 "linux"
@@ -174,19 +182,34 @@ mtd11: 00040000 00020000 "flagback"
 mtd12: 00040000 00020000 "ri"
 mtd13: 00040000 00020000 "riback"
 mtd14: 06e00000 00020000 "data"'
+# the same flash while stock runs from slot B
+EXPECT_B=$(printf '%s\n' "$EXPECT" | sed \
+	-e 's/^mtd2: 02200000 00020000 "linux"$/mtd2: 02200000 00020000 "image0"/' \
+	-e 's/^mtd3: ROOTFS 00020000 "rootfs"$/mtd3: 02200000 00020000 "linux"/' \
+	-e 's/^mtd4: 02200000 00020000 "image1"$/mtd4: ROOTFS 00020000 "rootfs"/')
 [ -r "$PROC_MTD" ] || die "cannot read $PROC_MTD."
-rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
-have=$(grep '^mtd' "$PROC_MTD" | sed 's/^\(mtd3: \)[0-9a-f]\{8\}\( 00020000 "rootfs"\)$/\1ROOTFS\2/')
-if [ "$have" != "$EXPECT" ] || [ -z "$rootfs" ]; then
+have=$(grep '^mtd' "$PROC_MTD" | sed 's/^\(mtd[34]: \)[0-9a-f]\{8\}\( 00020000 "rootfs"\)$/\1ROOTFS\2/')
+if [ "$have" = "$EXPECT" ]; then
+	RUNNING=A
+	rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+elif [ "$have" = "$EXPECT_B" ]; then
+	RUNNING=B
+	rootfs=$(sed -n 's/^mtd4: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+else
 	say "This box's $PROC_MTD:"
 	cat "$PROC_MTD"
 	die "the flash layout is not the stock G-2425G-A layout this installer knows. Refusing to touch it."
 fi
+[ -n "$rootfs" ] || die "cannot read the stock rootfs size from $PROC_MTD."
 rootfs_dec=$(printf '%d' "0x$rootfs")
 if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((0x2200000)) ]; then
 	die "unexpected stock rootfs size 0x$rootfs."
 fi
-say "flash layout: stock G-2425G-A (15 partitions, slot A = mtd2 \"linux\", slot B = mtd4 \"image1\")"
+if [ "$RUNNING" = A ]; then
+	say "flash layout: stock G-2425G-A (15 partitions, slot A = mtd2 \"linux\", slot B = mtd4 \"image1\")"
+else
+	say "flash layout: stock G-2425G-A running from slot B (slot A = mtd2 \"image0\", slot B = mtd3 \"linux\")"
+fi
 
 # Something mounted over a flash node, such as /dev/null bound over
 # /dev/mtd4 to keep the ISP from rewriting slot B while stock runs, would
@@ -222,6 +245,7 @@ if [ -z "$BUNDLE" ] && [ -f "$WORK/$FACTORY" ]; then
 	need_kb=$(( need_kb - SIZE_factory / 1024 ))
 fi
 [ -n "$BUNDLE" ] && need_kb=$(( need_kb - SIZE_factory / 1024 ))
+[ "$RUNNING" = B ] && need_kb=2048	# the tools only: no image is written
 if [ -n "$FREE_KB" ]; then
 	free_kb=$FREE_KB
 else
@@ -280,7 +304,9 @@ fetch() {	# fetch NAME -> $WORK/NAME, verified
 	say "$name: SHA-256 OK"
 }
 
-for f in slotcompose slotwrite bootflag "$FACTORY"; do
+files='slotcompose slotwrite bootflag'
+[ "$RUNNING" = A ] && files="$files $FACTORY"
+for f in $files; do
 	fetch "$f"
 done
 chmod 755 "$WORK/slotcompose" "$WORK/slotwrite" "$WORK/bootflag"
@@ -291,6 +317,37 @@ SC=$WORK/slotcompose SW=$WORK/slotwrite BF=$WORK/bootflag
 ubi=$("$SC" --print-layout 2>/dev/null | sed -n 's/^UBI_AT=\(0x[0-9a-f]\{1,8\}\) .*/\1/p')
 [ -n "$ubi" ] && UBI_AT=$ubi
 
+flag_report() {	# flag_report SAVEDIR: print the saved flag blocks
+	step "Your original boot flag blocks"
+	say "They were saved to $1 (RAM: gone after the reboot)."
+	say "Keep this text somewhere safe. It is the exact flag block from before the"
+	say "install, gzip-compressed and base64-encoded (uuencode -m format):"
+	emit() {	# emit FILE.bin -> uuencoded gzip
+		local f=$1 n
+		n=$(basename "$f").gz
+		gzip -c "$f" > "$f.gz" || return 1
+		say ""
+		say "sha256 of $(basename "$f"): $(sha256_of "$f")"
+		if which uuencode >/dev/null 2>&1; then
+			uuencode -m "$f.gz" "$n"
+		else
+			say "begin-base64 644 $n"
+			base64 "$f.gz"
+			say "===="
+		fi
+	}
+	emit "$1/flag.blk0.bin"
+	if [ "$(sha256_of "$1/flag.blk0.bin")" = "$(sha256_of "$1/flagback.blk0.bin")" ]; then
+		say "(flagback.blk0.bin is identical)"
+	else
+		emit "$1/flagback.blk0.bin"
+	fi
+	say ""
+	say "To get the block back: paste the lines from begin-base64 to ==== into"
+	say "'uudecode' (stock firmware, macOS) or into: sed '1d;\$d' | base64 -d > flag.blk0.bin.gz"
+	say "(Linux), then gunzip it. 'bootflag restore flag.blk0.bin --write' puts it back."
+}
+
 # ---- boot flags: stock, from slot A, nothing armed -----------------------
 step "Checking the boot flags"
 flags=$("$BF" show $BFLAGS 2>&1) || { say "$flags"; die "cannot read the boot flags."; }
@@ -299,7 +356,55 @@ w0=$(wv 0) w1=$(wv 1) w2=$(wv 2) w5=$(wv 5)
 say "flag record: commit=$w0 next_active=$w1 image0_is_valid=$w2 active=$w5"
 say "$flags" | grep -q 'records (0x00-0x7b): MATCH' ||
 	die "the flag and flagback records differ. Fix that first (README: Recovery)."
-[ "$w5" = 0 ] || die "the bootloader says slot B is running (active=$w5). This installer only runs on stock from slot A."
+if [ "$RUNNING" = B ]; then
+	[ "$w5" = 1 ] || die "/proc/mtd says stock runs from slot B, but the boot flags say slot A is running (active=$w5). Refusing."
+	[ "$w2" = 1 ] || die "slot A is not marked valid (image0_is_valid=$w2), so the box cannot switch back to it. Refusing."
+	step "Checking slot A (the stock firmware the box would switch to)"
+	"$SC" --check-stock "$DEV/mtd2" $TFLAGS ||
+		die "slot A does not hold a valid stock image (see above), so the box cannot switch to it."
+	"$BF" commit-slot0 $BFLAGS >/dev/null 2>&1 || {
+		"$BF" commit-slot0 $BFLAGS
+		die "bootflag refuses to make slot A the default (see above)."
+	}
+	say ""
+	say "The stock firmware runs from slot B (an ISP firmware update put it there)."
+	say "OpenWrt installs into slot B, so the box must first run the stock firmware"
+	say "in slot A, which may be an older version. The installer can:"
+	say "  change   the boot flags: slot A becomes the default (bootflag commit-slot0)"
+	say "  then     restart into the stock firmware in slot A"
+	say "  never    write either slot, the bootloader or ri/bosa/romfile"
+	say "After the restart, run the same install command again."
+	say ""
+	say "Unplug the fibre cable first and leave it out until OpenWrt runs: on a live"
+	say "fibre the ISP can write its firmware into slot B again and switch to it."
+	if [ "$YES" = 0 ] && [ ! -t 0 ] && [ "$TEST" = 0 ]; then
+		die "no terminal to ask on. Run it from an interactive shell or pass -y."
+	fi
+	ask "Make slot A the default and restart?" || die "stopped at your request."
+	trap '' INT HUP TERM
+	SAVE=$WORK/flag-save-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)
+	mkdir -p "$SAVE" || die "cannot create $SAVE."
+	if ! "$BF" commit-slot0 --write --save-dir "$SAVE" $BFLAGS; then
+		printf '\nERROR: writing the boot flags failed (see above).\n' >&2
+		printf 'The original flag blocks are in %s. Restore them with:\n' "$SAVE" >&2
+		printf '  %s restore %s/flag.blk0.bin --write\n' "$BF" "$SAVE" >&2
+		exit 1
+	fi
+	trap - INT HUP TERM
+	flag_report "$SAVE"
+	step "Slot A is the default"
+	say "After the restart (about 2 minutes) the stock firmware in slot A runs."
+	say "Log in to its root shell again and run the same install command."
+	if ask "Restart now?"; then
+		sync
+		say "Restarting..."
+		$REBOOT
+	else
+		say "Restart the box yourself (reboot), then run the installer again."
+	fi
+	exit 0
+fi
+[ "$w5" = 0 ] || die "the bootloader says slot B is running (active=$w5), but /proc/mtd names slot A \"linux\". Refusing."
 [ "$w0" = 0 ] || die "slot B is already the default (commit=$w0). Is OpenWrt installed? Use sysupgrade instead."
 [ "$w1" = 0 ] || die "a trial boot of slot B is already armed (next_active=$w1). Reboot to try it, or restore the saved flag block (README)."
 [ "$w2" = 1 ] || die "slot A is not marked valid (image0_is_valid=$w2). Refusing."
@@ -351,34 +456,7 @@ if ! "$BF" oneshot-slot1 --write --save-dir "$SAVE" $BFLAGS; then
 fi
 trap - INT HUP TERM
 
-step "Your original boot flag blocks"
-say "They were saved to $SAVE (RAM: gone after the reboot)."
-say "Keep this text somewhere safe. It is the exact flag block from before the"
-say "install, gzip-compressed and base64-encoded (uuencode -m format):"
-emit() {	# emit FILE.bin -> uuencoded gzip
-	local f=$1 n
-	n=$(basename "$f").gz
-	gzip -c "$f" > "$f.gz" || return 1
-	say ""
-	say "sha256 of $(basename "$f"): $(sha256_of "$f")"
-	if which uuencode >/dev/null 2>&1; then
-		uuencode -m "$f.gz" "$n"
-	else
-		say "begin-base64 644 $n"
-		base64 "$f.gz"
-		say "===="
-	fi
-}
-emit "$SAVE/flag.blk0.bin"
-if [ "$(sha256_of "$SAVE/flag.blk0.bin")" = "$(sha256_of "$SAVE/flagback.blk0.bin")" ]; then
-	say "(flagback.blk0.bin is identical)"
-else
-	emit "$SAVE/flagback.blk0.bin"
-fi
-say ""
-say "To get the block back: paste the lines from begin-base64 to ==== into"
-say "'uudecode' (stock firmware, macOS) or into: sed '1d;\$d' | base64 -d > flag.blk0.bin.gz"
-say "(Linux), then gunzip it. 'bootflag restore flag.blk0.bin --write' puts it back."
+flag_report "$SAVE"
 
 # ---- 6. reboot -----------------------------------------------------------
 step "Done"

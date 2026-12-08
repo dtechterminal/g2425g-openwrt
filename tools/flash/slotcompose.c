@@ -13,9 +13,11 @@
  *   out.bin     = HDR2 header + LZMA kernel + stock bootram trailer (header
  *                 total_len/trailer_len/CRC updated), 0xFF up to 7 MiB, UBI.
  *
- * <stock-slot> is a regular file (a dump of mtd2 "linux") or the mtd char
- * device of the partition named exactly "linux" in /proc/mtd. It is only
- * ever opened read-only. Output is written to <out>.tmp and renamed.
+ * <stock-slot> is a regular file (a dump of slot A) or the mtd char device
+ * of slot A per /proc/mtd: the partition named exactly "linux" while stock
+ * runs from slot A, or "image0" while stock runs from slot B (stock names
+ * the running slot "linux" and the other one "image0" or "image1"). It is
+ * only ever opened read-only. Output is written to <out>.tmp and renamed.
  *
  * --check-stock only validates slot A (HDR2, CRC, LZMA bootram trailer).
  * --print-layout prints the slot geometry from common.h as shell assignments
@@ -80,7 +82,9 @@ static void sink_sha(void *ctx, const uint8_t *b, size_t n)
 	sha256_update(ctx, b, n);
 }
 
-/* Open <path> read-only; a char device must be mtd "linux" per /proc/mtd. */
+/* Open <path> read-only; a char device must be slot A per /proc/mtd:
+ * "linux" (stock running from slot A, so there is an "image1"), or "image0"
+ * (stock running from slot B, which is then "linux"; no "image1"). */
 static int open_stock(const char *path, const char *proc_mtd, struct stock *s)
 {
 	struct stat st;
@@ -112,9 +116,16 @@ static int open_stock(const char *path, const char *proc_mtd, struct stock *s)
 		if (procmtd_load(proc_mtd ? proc_mtd : "/proc/mtd", &pm) < 0)
 			return -1;
 		e = procmtd_by_name(&pm, "linux", &cnt);
-		if (!e || e->idx != idx) {
-			fprintf(stderr, "refuse: %s is not the partition named "
-				"\"linux\" (stock slot A)\n", path);
+		if (e && e->idx == idx && !procmtd_by_name(&pm, "image0", NULL))
+			; /* slot A, running */
+		else if ((e = procmtd_by_name(&pm, "image0", &cnt)) && e->idx == idx &&
+			 !procmtd_by_name(&pm, "image1", NULL) &&
+			 procmtd_by_name(&pm, "linux", NULL))
+			; /* slot A while stock runs from slot B ("linux") */
+		else {
+			fprintf(stderr, "refuse: %s is not stock slot A (the partition "
+				"named \"linux\" next to \"image1\", or \"image0\" "
+				"next to \"linux\")\n", path);
 			return -1;
 		}
 		s->size = e->size;

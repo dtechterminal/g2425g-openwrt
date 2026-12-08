@@ -126,8 +126,9 @@ int parse_u64(const char *s, uint64_t *out);
  * (it lives at 0x81f00000). 0x5f0000 leaves room for its LZMA tables. */
 #define HDR2_MAX_KERNEL 0x5f0000u
 
-/* G-2425G slot geometry: mtd2 "linux" (stock, slot A) and mtd4 "image1"
- * (slot B) are SLOT_SIZE each, erase block ERASE_BLK. In an OpenWrt slot the
+/* G-2425G slot geometry: slot A (mtd2: "linux" while stock runs from it,
+ * else "image0") and slot B ("image1", or "linux" while stock runs from it)
+ * are SLOT_SIZE each, erase block ERASE_BLK. In an OpenWrt slot the
  * HDR2 kernel region ends at UBI_OFF and OpenWrt's UBI runs from there to the
  * end of the slot. installer/install.sh reads these from
  * "slotcompose --print-layout" (with a literal fallback). */
