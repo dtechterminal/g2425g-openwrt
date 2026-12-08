@@ -26,8 +26,11 @@ import { cursor } from 'uci';
 import * as ims from 'cortex.ims';
 // g2425g-voice's g2425g.voice module (a package dependency): the running
 // Asterisk's registrations (registrations(): null when it is not running
-// or cannot be asked => 'unknown') and the provider names. A namespace
-// import still loads when an export is absent.
+// or cannot be asked => 'unknown') and the provider names. cortex.ims
+// above imports named exports of g2425g.voice, so this plugin needs the
+// g2425g-voice of the same firmware release: an older one makes the
+// cortex.ims import fail. Upgrade the two packages together; the checks
+// below only cover a missing value, not an older module.
 import * as voice from 'g2425g.voice';
 
 function sh_json(cmd) {
