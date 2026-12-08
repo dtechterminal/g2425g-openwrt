@@ -223,6 +223,63 @@ box "download fails" 1 -- -y; untouched; says "download of"
 fresh
 SCRIPT=$TOP/installer/install.sh box "the unstamped template refuses" 1 -- -y; untouched; says "unreleased template"
 
+echo "=== install.sh: stock running from slot B (switch to slot A first)"
+# /proc/mtd as stock shows it from slot B: mtd2 "image0", mtd3 "linux", the
+# rootfs after it; the bootloader's flags: slot B committed and running
+slotb_stock() {
+	python3 -I - "$T/dev/proc_mtd" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+root = re.search(r'^mtd3: ([0-9a-f]{8}) 00020000 "rootfs"$', s, re.M).group(1)
+s = s.replace('mtd2: 02200000 00020000 "linux"', 'mtd2: 02200000 00020000 "image0"')
+s = s.replace('mtd3: %s 00020000 "rootfs"' % root, 'mtd3: 02200000 00020000 "linux"')
+s = s.replace('mtd4: 02200000 00020000 "image1"', 'mtd4: %s 00020000 "rootfs"' % root)
+open(p, 'w').write(s)
+PY
+	for w in 0 1 3 5; do setw $T/dev/mtd10 $w 1; setw $T/dev/mtd11 $w 1; done
+	SLOTS=$(cat $T/dev/mtd2 $T/dev/mtd3 $T/dev/mtd4 | sha256sum | cut -d' ' -f1)
+	FLAGB=$(sha $T/dev/mtd10)
+	head -c 131072 $T/dev/mtd10 > $T/flagb.blk0
+}
+slots_same() { [ "$(cat $T/dev/mtd2 $T/dev/mtd3 $T/dev/mtd4 | sha256sum | cut -d' ' -f1)" = "$SLOTS" ]; }
+flags_same() { [ "$(sha $T/dev/mtd10)" = "$FLAGB" ] && [ "$(sha $T/dev/mtd11)" = "$FLAGB" ]; }
+fresh; slotb_stock
+box "switch to slot A with -y" 0 -- -y
+check "  flag: commit=0 next_active=0 img0=1 img1=1 fail=0 active=1" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)$(word $T/dev/mtd10 2)$(word $T/dev/mtd10 3)$(word $T/dev/mtd10 4)$(word $T/dev/mtd10 5)" = 001101 ]'
+check "  flagback == flag" "cmp -s $T/dev/mtd10 $T/dev/mtd11"
+check "  slots untouched" slots_same
+check "  rebooted" '[ -e $T/reboot.log ]'
+check "  only the tools downloaded" "[ \$(wc -l < $T/curl.log) = 3 ] && ! grep -q $FACT $T/curl.log"
+SAVE=$(ls -d $T/work/flag-save-* 2>/dev/null | head -n 1)
+check "  saved flag block == the block before" "[ -n '$SAVE' ] && cmp -s $SAVE/flag.blk0.bin $T/flagb.blk0"
+says "runs from slot B"
+says "run the same install command"
+says "Unplug the fibre cable"
+says "Your original boot flag blocks"
+fresh; slotb_stock
+printf 'n\n' > $T/ans; IN=$T/ans box "switch: answer no" 1 --
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+says "stopped at your request"
+fresh; slotb_stock
+printf 'y\nn\n' > $T/ans; IN=$T/ans box "switch yes, restart no" 0 --
+check "  slot A the default, not rebooted" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)" = 00 ] && [ ! -e $T/reboot.log ]'
+says "Restart the box yourself"
+fresh; slotb_stock; setw $T/dev/mtd10 2 0; setw $T/dev/mtd11 2 0; FLAGB=$(sha $T/dev/mtd10)
+box "switch refused: slot A not valid" 1 -- -y
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+says "slot A is not marked valid"
+fresh; slotb_stock; setw $T/dev/mtd10 5 0; setw $T/dev/mtd11 5 0; FLAGB=$(sha $T/dev/mtd10)
+box "switch refused: flags say slot A runs" 1 -- -y
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+says "the boot flags say slot A is running"
+fresh; slotb_stock; printf '\377' | dd of=$T/dev/mtd2 bs=1 seek=8192 conv=notrunc status=none; SLOTS=$(cat $T/dev/mtd2 $T/dev/mtd3 $T/dev/mtd4 | sha256sum | cut -d' ' -f1)
+box "switch refused: bad slot A (CRC)" 1 -- -y
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+says "slot A does not hold a valid stock image"
+fresh; slotb_stock; sed -i 's/^mtd3: 02200000 00020000 "linux"/mtd3: 02000000 00020000 "linux"/' $T/dev/proc_mtd
+box "slot-B layout with a wrong size" 1 -- -y; says "not the stock G-2425G-A layout"
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+
 echo "=== install.sh: local bundle and resume"
 fresh; mkdir -p $T/bundle && cp $D/slotcompose $D/slotwrite $D/bootflag $D/$FACT $T/bundle/
 box "--bundle DIR (no download)" 0 -- -y --bundle $T/bundle

@@ -46,6 +46,13 @@ on. The tools refuse to run on any other layout.
 2. `install.sh` checks the box: the exact stock G-2425G-A flash layout (`/proc/mtd`),
    the SoC and model, that stock runs from slot A with nothing armed, and that `/tmp`
    and RAM have room. It refuses on anything unexpected, before writing anything.
+   If stock runs from slot B (after an ISP update; `/proc/mtd` names slot A
+   `image0` and slot B `linux`), it only downloads the tools, checks that slot A
+   holds a valid stock image and is marked valid, and offers to make slot A the
+   default (`bootflag commit-slot0`, the old flag blocks saved and printed) and
+   restart. Nothing else is written. Run the same command again after the
+   restart; slot A's stock may be an older version. Unplug the fibre first:
+   on a live fibre the provider can write its firmware into slot B again.
 3. It downloads `slotcompose`, `slotwrite`, `bootflag` and the factory image, each
    checked against a SHA-256 pinned inside `install.sh`.
 4. `slotcompose` checks slot A and builds the slot-B image in `/tmp`. The Nokia
