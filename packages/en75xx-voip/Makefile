@@ -2,7 +2,8 @@
 # EN75xx voice stack for the Nokia G-2425G FXS port (EcoNet EN7528 PCM1 +
 # CSI wrapper + MaxLinear PEF32001 "DUSLIC-xS", IBB12 DC/DC).
 #
-# Source: Sirherobrine23/airoha_voip, pinned by commit. Its OpenWrt package
+# Source: Sirherobrine23/airoha_voip, pinned by commit in airoha-voip.mk
+# (shared with asterisk-chan-en75xx). Its OpenWrt package
 # (openwrt/package/kernel/en75xx-voip) is the model for this one, with these
 # changes for this board:
 #  - patches/001: adds the econet,en7528-csi-spi transport (fxs.md §4);
@@ -21,11 +22,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=en75xx-voip
 PKG_RELEASE:=7
 
-PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL:=https://github.com/Sirherobrine23/airoha_voip.git
-PKG_SOURCE_DATE:=2026-11-27
-PKG_SOURCE_VERSION:=01cb43c19f3fd3b4b49d9e8fe03cb282b77eac15
-PKG_MIRROR_HASH:=09c9365963137de39353956c3f5543a74cc1da28815c029b4ace564260ab4834
+include $(CURDIR)/airoha-voip.mk
 
 PKG_LICENSE:=GPL-2.0-only GPL-2.0-or-later BSD-2-Clause
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
