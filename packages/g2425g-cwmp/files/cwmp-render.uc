@@ -95,9 +95,7 @@ conn?.disconnect();
 let https = match(url, /^https:/);
 let verify = g('acs', 'verify_tls', '1') != '0';
 let ca = g('acs', 'ca_bundle', '');
-let interval = g('acs', 'periodic_interval', '3600');
-
-if (!match(interval, /^[0-9]+$/) || +interval < cwmp.PERIODIC_MIN) interval = '3600';
+let interval = cwmp.inform_interval(g('acs', 'periodic_interval', '3600'), g('main', 'mode', 'off'), g('main', 'auto_mode', ''));
 
 /* write the easycwmp package: a fresh 0600 file, then fill it */
 fs.mkdir(STATE, 0700);

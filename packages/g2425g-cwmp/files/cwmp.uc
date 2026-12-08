@@ -44,6 +44,24 @@ export const VOICE_ONLY_MIN_SCHEDULE = voice.CWMP_VOICE_ONLY_MIN;
 export const PERIODIC_MIN = voice.CWMP_PERIODIC_MIN;
 export const PERIODIC_MAX = voice.CWMP_PERIODIC_MAX;
 
+/* the periodic inform while the router waits for the customer's PPPoE
+ * login (main.auto_mode 'provision', switched on by the ISP's
+ * pre-configuration): the ISP's backend hands the login to the next
+ * session once its installer or support asks for it, and the
+ * pre-configuration's own interval is hours (Tata Play: 4 h) */
+export const WAIT_INTERVAL = 300;
+
+/* the interval easycwmpd gets: the configured one, at most WAIT_INTERVAL
+ * while waiting for the login; anything invalid is 3600 */
+export function inform_interval(interval, mode, auto_mode) {
+	let i = match('' + (interval ?? ''), /^[0-9]+$/) && +interval >= PERIODIC_MIN ? +interval : 3600;
+
+	if (mode == 'provision' && auto_mode == 'provision' && i > WAIT_INTERVAL)
+		i = WAIT_INTERVAL;
+
+	return '' + i;
+}
+
 /* lowest PeriodicInformInterval the ACS may set in this mode */
 export function periodic_min(mode) {
 	return voice.cwmp_periodic_min(mode);

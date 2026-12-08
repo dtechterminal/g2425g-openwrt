@@ -776,5 +776,13 @@ printf('%-28s %-10s %-10s %-10s\n', 'RPC', 'voice-only', 'full', 'full+fw');
 for (let r in matrix)
 	printf('%-28s %-10s %-10s %-10s\n', r[0], r[1], r[2], r[3]);
 
+/* the inform interval while waiting for the customer's PPPoE login */
+ok(cwmp.inform_interval('14400', 'provision', 'provision') == '300' && cwmp.inform_interval('120', 'provision', 'provision') == '120',
+	'inform_interval: at most 5 min while waiting for the login');
+ok(cwmp.inform_interval('14400', 'provision', 'done') == '14400' && cwmp.inform_interval('14400', 'provision', '') == '14400' &&
+   cwmp.inform_interval('14400', 'voice-only', 'provision') == '14400', 'inform_interval: the configured one otherwise');
+ok(cwmp.inform_interval('abc', 'off', '') == '3600' && cwmp.inform_interval(null, 'off', '') == '3600' && cwmp.inform_interval('1', 'off', '') == '3600',
+	'inform_interval: invalid or too short -> 3600');
+
 print(`g2425g-cwmp: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);
