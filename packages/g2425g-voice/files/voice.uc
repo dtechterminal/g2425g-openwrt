@@ -11,7 +11,7 @@
 //        -> { value: normalised object, errors: { field: message } }
 //   render(cfg, opts) -> { files: { name: text }, warnings: [ ... ] }
 //   parse_registrations(text) -> { id: { state, server_uri, expires } }
-//   parse_contacts(text) -> { aor: status }; reachable(regs, contacts) -> regs
+//   parse_contacts(text) -> { aor: status }; reachable(regs, contacts, answered) -> regs
 //   ims_handoff(mode, sip_env_text, fragment_fn, handoff) -> opts.ims | null
 //
 // cfg is the UCI package as plain objects:
@@ -1161,16 +1161,36 @@ export function parse_contacts(text) {
  * contact is unavail) is reported as state "unreachable" instead, so the
  * VoIP LED and the web page follow the line within about 30 s. regs and
  * contacts: parse_registrations() and parse_contacts(); returns a copy.
+ * answered: { <aor>: true } for the servers seen answering OPTIONS. Some
+ * never answer them (Tata Play's landline server takes REGISTER and calls
+ * but ignores OPTIONS): their contact is always unavail, which says
+ * nothing, so with answered given only a server that answered before
+ * counts as gone. null: every unavail counts.
  */
-export function reachable(regs, contacts) {
+export function reachable(regs, contacts, answered) {
 	if (regs == null) return null;
 
 	let out = {};
 
 	for (let id, r in regs)
-		out[id] = (r.state == 'registered' && contacts?.[id] == 'unavail') ? { ...r, state: 'unreachable' } : r;
+		out[id] = (r.state == 'registered' && contacts?.[id] == 'unavail' && (answered == null || answered[id])) ?
+			{ ...r, state: 'unreachable' } : r;
 
 	return out;
+}
+
+/* answered (see reachable()) after a look at contacts: an AOR whose
+ * contact is avail joins; returns a new map, or null when nothing changed */
+export function answered_update(answered, contacts) {
+	let out = { ...(answered ?? {}) }, changed = false;
+
+	for (let id, st in contacts ?? {})
+		if (st == 'avail' && !out[id]) {
+			out[id] = true;
+			changed = true;
+		}
+
+	return changed ? out : null;
 }
 
 /*
@@ -1465,5 +1485,23 @@ export function registrations() {
 
 	p?.close();
 
-	return reachable(parse_registrations(t), parse_contacts(c));
+	/* the servers seen answering OPTIONS, kept in RAM across calls */
+	let cts = parse_contacts(c);
+	let path = '/var/run/g2425g-voice/answered.json';
+	let ans = null;
+
+	try { ans = json(fs.readfile(path) ?? '{}'); }
+	catch (e) { ans = {}; }
+	if (type(ans) != 'object') ans = {};
+
+	let upd = answered_update(ans, cts);
+
+	if (upd) {
+		ans = upd;
+		fs.mkdir('/var/run/g2425g-voice', 0755);
+		fs.writefile(`${path}.new`, sprintf('%J\n', ans));
+		fs.rename(`${path}.new`, path);
+	}
+
+	return reachable(parse_registrations(t), cts, ans);
 }

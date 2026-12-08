@@ -260,6 +260,13 @@ ok(rr.sip0.state == 'unreachable' && rr.sip0.expires == 3540 && regs.sip0.state 
 ok(rr['ims-jio'].state == 'rejected' && rr.Sip_2.state == 'unregistered', 'reachable: other states unchanged');
 ok(voice.reachable(regs, {}).sip0.state == 'registered' && voice.reachable(regs, null).sip0.state == 'registered', 'reachable: no qualify data keeps registered');
 ok(voice.reachable(null, cts) == null, 'reachable: Asterisk not running');
+ok(voice.reachable(regs, cts, {}).sip0.state == 'registered', 'reachable: a server never seen answering OPTIONS stays registered');
+ok(voice.reachable(regs, cts, { sip0: true }).sip0.state == 'unreachable', 'reachable: a server that answered before and stopped is unreachable');
+{
+	let a1 = voice.answered_update(null, { sip0: 'avail', sip1: 'unavail' });
+	ok(a1?.sip0 == true && a1.sip1 == null, 'answered_update: an avail contact joins');
+	ok(voice.answered_update(a1, { sip0: 'unavail', sip1: 'unavail' }) == null, 'answered_update: nothing new, no write');
+}
 
 /* IMS handoff (g2425g-ims sip.env -> cortex.ims fragment); fake data only */
 const ENV = 'SIP_AUTH_USER=fakeuser\nSIP_PASSWORD=fake-ims-pw\nSIP_REALM=ims.example.invalid\n' +
