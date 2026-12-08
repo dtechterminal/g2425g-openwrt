@@ -249,6 +249,10 @@ const ACCOUNT_SPEC = {
 	expiry: [ 'expiry', '3600' ],
 	codec: [ 'codec', DEFAULT_CODECS ],
 	dtmf_mode: [ 'dtmf_mode', 'rfc4733' ],
+	/* OPTIONS to the server every 30 s (the "unreachable" state). 0 for a
+	 * server that never answers them: Asterisk would mark it unavailable
+	 * and refuse every outgoing call (Tata Play's landline server) */
+	qualify: [ 'enabled', '1' ],
 	line: [ 'line', '' ],
 	source: [ 'source', 'manual' ],
 	instance: [ null, '' ]
@@ -756,7 +760,7 @@ export function render(cfg, opts) {
 
 		/* OPTIONS every 30 s keep the conntrack entry of the registration
 		 * flow alive, so calls from the registrar get in with no open port */
-		p += `[${n}]\ntype=aor\ncontact=${esc(sip_uri(contact_host, contact_port, t))}\nqualify_frequency=30\n\n`;
+		p += `[${n}]\ntype=aor\ncontact=${esc(sip_uri(contact_host, contact_port, t))}\nqualify_frequency=${a.qualify == '0' ? 0 : 30}\n\n`;
 
 		p += `[${n}]\ntype=registration\ntransport=${tr}\n`;
 		p += `server_uri=${esc(sip_uri(a.registrar, rport, t))}\n`;

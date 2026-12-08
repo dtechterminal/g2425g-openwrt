@@ -490,6 +490,17 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(voice.voice_dns(cfg, { ...ifc, dns: [ '203.0.113.53; rm -rf /' ] }) == '', 'voice_dns: a server that is not an address is dropped');
 }
 
+/* qualify: off for a server that never answers OPTIONS */
+{
+	let acc = { enabled: '1', registrar: 'sip.example.net', user: '5551234', auth_user: '5551234', password: 'x', transport: 'udp' };
+	let on = voice.render({ main: {}, lines: {}, accounts: { sip0: acc } }, {}).files['pjsip.conf'];
+	let off = voice.render({ main: {}, lines: {}, accounts: { sip0: { ...acc, qualify: '0' } } }, {}).files['pjsip.conf'];
+
+	ok(match(on, /contact=sip:sip\.example\.net[^\n]*\nqualify_frequency=30\n/) != null, 'qualify: on by default (30 s)');
+	ok(match(off, /contact=sip:sip\.example\.net[^\n]*\nqualify_frequency=0\n/) != null, 'qualify: 0 turns the OPTIONS off');
+	ok(length(voice.validate_account({ ...acc, qualify: 'maybe' }).errors) == 1, 'qualify: must be 0 or 1');
+}
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);
