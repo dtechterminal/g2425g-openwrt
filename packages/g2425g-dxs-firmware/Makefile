@@ -59,6 +59,15 @@ endef
 DXS_FW_SHA256:=708f929decc967544c03295dbc7601ec6eda24c7197166d1d757afcabf3dd882
 DXS_BBD_SHA256:=6d4573c8aaf20c4e1e912ed638d8952ba21c7808fc3653ccf52ce652193a2be2
 
+# The blob names and where they go: package g2425g-fxs, whose init script
+# loads them (files/firmware.list: the DXS firmware, then the BBD
+# coefficients, paired with the two pins above in that order;
+# files/fxs.env: FW_DIR).
+FXS_FILES:=../g2425g-fxs/files
+DXS_NAMES:=$(shell cat $(FXS_FILES)/firmware.list 2>/dev/null)
+DXS_DIR:=$(shell sed -n 's/^FW_DIR=//p' $(FXS_FILES)/fxs.env 2>/dev/null)
+DXS_CHECK:=$(word 1,$(DXS_NAMES)):$(DXS_FW_SHA256) $(word 2,$(DXS_NAMES)):$(DXS_BBD_SHA256)
+
 DXS_FW_SRC:=$(or $(G2425G_DXS_FIRMWARE_DIR),$(call qstrip,$(CONFIG_G2425G_DXS_FIRMWARE_DIR)))
 
 define Build/Prepare
@@ -75,7 +84,11 @@ define Build/Compile
 		echo "or deselect g2425g-dxs-firmware. The blobs are never downloaded." >&2; \
 		exit 1; \
 	fi
-	@for f in DXS_FW.bin:$(DXS_FW_SHA256) DXS_BBD_IBB12.bin:$(DXS_BBD_SHA256); do \
+	@if [ "$(words $(DXS_NAMES))" != 2 ] || [ -z "$(DXS_DIR)" ]; then \
+		echo "g2425g-dxs-firmware: cannot read the blob names and directory from $(FXS_FILES)" >&2; \
+		exit 1; \
+	fi
+	@for f in $(DXS_CHECK); do \
 		n=$$$${f%%:*}; want=$$$${f#*:}; p="$(DXS_FW_SRC)/airoha-voice/$$$$n"; \
 		[ -f "$$$$p" ] || { echo "g2425g-dxs-firmware: missing $$$$p" >&2; exit 1; }; \
 		got=$$$$(sha256sum "$$$$p" | cut -d' ' -f1); \
@@ -85,9 +98,8 @@ define Build/Compile
 endef
 
 define Package/g2425g-dxs-firmware/install
-	$(INSTALL_DIR) $(1)/lib/firmware/airoha-voice
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/DXS_FW.bin $(PKG_BUILD_DIR)/DXS_BBD_IBB12.bin \
-		$(1)/lib/firmware/airoha-voice/
+	$(INSTALL_DIR) $(1)$(DXS_DIR)
+	$(INSTALL_DATA) $(addprefix $(PKG_BUILD_DIR)/,$(DXS_NAMES)) $(1)$(DXS_DIR)/
 endef
 
 $(eval $(call BuildPackage,g2425g-dxs-firmware))

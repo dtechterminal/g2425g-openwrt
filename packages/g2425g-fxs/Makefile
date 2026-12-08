@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-fxs
 PKG_VERSION:=1.0
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -53,6 +53,7 @@ define Package/g2425g-fxs/install
 	$(INSTALL_BIN) ./files/g2425g-fxs.uci-defaults $(1)/etc/uci-defaults/90-g2425g-fxs
 	$(INSTALL_DATA) ./files/g2425g-fxs.keep $(1)/lib/upgrade/keep.d/g2425g-fxs
 	$(INSTALL_DATA) ./files/firmware.list $(1)/usr/share/g2425g-fxs/firmware.list
+	$(INSTALL_DATA) ./files/fxs.env $(1)/usr/share/g2425g-fxs/fxs.env
 endef
 
 $(eval $(call BuildPackage,g2425g-fxs))

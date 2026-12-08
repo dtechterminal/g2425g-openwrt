@@ -43,6 +43,10 @@
 
 #include "LzmaDec.h"
 
+/* DEFAULT_OUT and the WANT[] names are g2425g-fxs's FW_DIR (files/fxs.env)
+ * and firmware.list; C cannot read those at build time, so
+ * ci/ssot.d/hw-fibre.sh checks they match (and the SHA-256 pins against the
+ * g2425g-dxs-firmware Makefile). */
 #define DEFAULT_OUT	"/lib/firmware/airoha-voice"
 #define MAX_FILE	(4u << 20)	/* both files are well under 1 MB */
 #define META_SIZE	8192u
