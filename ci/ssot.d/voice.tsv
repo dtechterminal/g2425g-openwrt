@@ -1,0 +1,53 @@
+# topic voice: g2425g-voice's voice.uc (module g2425g.voice) is the one home
+# of the voice, TR-069 (CWMP_*) and IMS hand-off facts below; the shell
+# scripts take theirs from voice-paths.sh (/usr/share/g2425g-voice/paths.sh),
+# which ci/ssot.d/voice.sh checks against voice.uc.
+# Files of the tr069, ims, hw-fibre and release topics that still hold a
+# copy are listed as allowed after a "|" with a "pending:" comment above
+# the rule: drop them from the list when that topic has moved its copy.
+/var/run/g2425g-voice	voice state dir: voice.STATE_DIR (shell: STATE_DIR)	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh
+calls\.seen|calltrace\.log|calls\.csv	call log and trace paths: voice.CALL_LOG*, CALLS_SEEN, CALL_TRACE	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh
+'8088'|bindport=8088|'8089'	web phone ports: voice.WEBPHONE_HTTP_PORT, WEBPHONE_SPEC.port	g2425g-voice/files/voice.uc
+5060|5061	SIP ports: voice.SIP_PORT_DEFAULT, MAIN_SPEC.sip_port	g2425g-voice/files/voice.uc
+'ri', 'manual', 'openwrt'	TR-069 identity sources: voice.CWMP_IDENTITY_SOURCES	g2425g-voice/files/voice.uc
+'/ws'|/ws =>	web phone websocket path: voice.WEBPHONE_WS_PATH	g2425g-voice/files/voice.uc
+EN75XX/\$|EN75XX\\/	line channel name: voice.fxs_channel()	
+username[:=] *'?webphone	web phone SIP user: voice.WEBPHONE_USER	
+/tmp/cortex/isp	ISP lookup cache files: voice.ISP_CACHE / isp_cache_files()	
+cortex-update\.main	the release repo lives in cortex-update.settings.repo	
+releases/download	release download URL: voice-addon.sh release_url()	g2425g-voice/files/voice-addon.sh|installer/test.sh
+/etc/g2425g-release	release stamp reader: voice-addon.sh addon_release()	g2425g-voice/files/voice-addon.sh
+ADDON_KB=	voice add-on size budget: voice-paths.sh ADDON_KB	g2425g-voice/files/voice-paths.sh
+"state":"%s","detail"	state JSON writer: voice-paths.sh write_state()	g2425g-voice/files/voice-paths.sh
+green:[a-z-]+[ "']+green:|green_(pon|auth|voip)	the list of status LEDs: g2425g-leds.sh LEDS	g2425g-leds/files/g2425g-leds.sh
+en75xx show lines	FXS line parser: voice.parse_fxs_lines() (the init show prints it)	g2425g-voice/files/voice.uc|g2425g-voice/files/g2425g-voice.init
+# pending: ims (ims.uc VOICE_PJSIP)
+/var/etc/g2425g-voice	generated config dir: voice.ETC_DIR	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh|g2425g-ims/files/ims.uc
+# pending: tr069 (cwmp-dm), ims (rpcd-cortex-ims)
+asterisk\.ctl	Asterisk control socket: voice.ASTERISK_CTL / asterisk_running()	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh|g2425g-cwmp/files/cwmp-dm.uc|g2425g-ims/files/rpcd-cortex-ims.uc
+/usr/sbin/asterisk	Asterisk binary: voice.ASTERISK_BIN / asterisk_rx()	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh|g2425g-cwmp/files/cwmp-dm.uc|g2425g-ims/files/rpcd-cortex-ims.uc
+# pending: tr069 (cwmp-dm), ims (ims.uc comment, rpcd-cortex-ims); the init show prints it
+pjsip show registrations	registrations: voice.registrations()	g2425g-voice/files/voice.uc|g2425g-voice/files/g2425g-voice.init|g2425g-cwmp/files/cwmp-dm.uc|g2425g-ims/files/ims.uc|g2425g-ims/files/rpcd-cortex-ims.uc
+# pending: hw-fibre (ppe watchdog fallback, fxs config comment); en75xx-looptest usage text names a device
+/dev/en75xx-fxs0	line 0 device: voice.fxs_dev() (shell: ${FXS_DEVICE}0)	g2425g-ppe-watchdog|g2425g-fxs/files/g2425g-fxs.config|en75xx-voip/src/en75xx-looptest.c
+# pending: hw-fibre (g2425g-fxs.init fallback)
+echo "DXS_FW\.bin|\[ 'DXS_FW\.bin'|DXS_FW_FALLBACK=	DXS firmware fallback names: voice.DXS_FW_FALLBACK	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh|g2425g-fxs/files/g2425g-fxs.init
+# pending: tr069 (cwmp.uc)
+line\[0-9\]	line section names: voice.LINE_RE / valid_line()	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp.uc
+'off', 'voice-only'	TR-069 modes: voice.CWMP_MODES	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp.uc
+'us-old'	tone region aliases: voice.REGION_ALIASES	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp.uc
+# pending: tr069 (cwmp-dm, cwmp-render, its config and init)
+7547	connection-request port: voice.CWMP_CONNREQ_PORT	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp-dm.uc|g2425g-cwmp/files/cwmp-render.uc|g2425g-cwmp/files/g2425g-cwmp.config|g2425g-cwmp/files/g2425g-cwmp.init
+# pending: tr069 (init, Makefile prerm)
+30-g2425g-cwmp\.nft	CWMP firewall includes: voice.CWMP_FW_INCLUDES	g2425g-voice/files/voice.uc|g2425g-cwmp/files/g2425g-cwmp.init|g2425g-cwmp/Makefile
+# pending: ims (its config, init, ims-provision, rpcd-cortex-ims)
+/var/run/g2425g-ims	IMS run dir and sip.env: voice.IMS_RUN_DIR, SIP_ENV	g2425g-voice/files/voice.uc|g2425g-ims/files/g2425g-ims.config|g2425g-ims/files/g2425g-ims.init|g2425g-ims/files/ims-provision.uc|g2425g-ims/files/rpcd-cortex-ims.uc
+# pending: ims (ims.uc fragment)
+ims-(in|out)	IMS dialplan contexts: voice.IMS_CONTEXT	g2425g-voice/files/voice.uc|g2425g-ims/files/ims.uc
+'amr', 'ulaw', 'alaw'	IMS codec offer: voice.PROVIDERS.jio.codecs	g2425g-ims/files/ims.uc
+# pending: ims (ims-provision P-CSCF match)
+jio\\\.com	Jio host names: voice.JIO_HOST_RE	g2425g-voice/files/voice.uc|g2425g-ims/files/ims-provision.uc
+# pending: ims (ims.uc rewrite, profiles.json); voice.uc comments name the rule
+\+91	India numbers: voice.IN_NATIONAL / in_national()	g2425g-voice/files/voice.uc|g2425g-ims/files/ims.uc|g2425g-ims/files/profiles.json
+# pending: release (installer comments), ims (Makefile URL)
+dtechterminal/g2425g-openwrt	release repository: voice-addon.sh REPO_DEFAULT (fallback for cortex-update.settings.repo)	g2425g-voice/files/voice-addon.sh|installer/install-from-pc.ps1|installer/install-from-pc.sh|g2425g-ims/Makefile
