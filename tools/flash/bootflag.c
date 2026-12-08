@@ -110,7 +110,7 @@ static int lookup(const struct procmtd *pm, const char *name,
  * image: magic, 0x118 header, sane lengths, load address and JAMCRC over
  * [0x118, total_len).  Read-only.
  */
-#define HDR2_LEN 0x118u
+/* HDR2_LEN, HDR2_LOAD_ADDR: common.h */
 static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 			     int file_mode)
 {
@@ -135,7 +135,7 @@ static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 	total = le32(h + 8); klen = le32(h + 0x50);
 	rlen = le32(h + 0x54); tlen = le32(h + 0x9c);
 	if (memcmp(h, "HDR2", 4) || le32(h + 4) != HDR2_LEN ||
-	    le32(h + 0x7c) != 0x80002000u || klen == 0 ||
+	    le32(h + 0x7c) != HDR2_LOAD_ADDR || klen == 0 ||
 	    total > p.size || total <= HDR2_LEN ||
 	    (uint64_t)HDR2_LEN + klen + rlen + tlen != total) {
 		fprintf(stderr, "refuse: image1 (mtd%d) has no valid HDR2 header; "
@@ -469,7 +469,7 @@ int main(int argc, char **argv)
 					le32(bf + 4 * i), want[i]);
 				ok = 0;
 			}
-		if (le32(bf + 0x10) > 8) {
+		if (le32(bf + 0x10) >= BOOT_FAIL_MAX) {
 			fprintf(stderr, "precondition: w4 boot_fail_num = %u > 8\n",
 				le32(bf + 0x10));
 			ok = 0;
@@ -502,7 +502,7 @@ int main(int argc, char **argv)
 					i, wname[i], w[i]);
 				ok = 0;
 			}
-		if (w[4] > 8) {
+		if (w[4] >= BOOT_FAIL_MAX) {
 			fprintf(stderr, "precondition: w4 boot_fail_num = %u > 8\n", w[4]);
 			ok = 0;
 		}

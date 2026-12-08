@@ -32,9 +32,10 @@
 #include <unistd.h>
 
 #define UBI_SIZE    0x1b00000u
-#define HL          0x118u
-#define LOAD_ADDR   0x80002000u
-#define BOOTRAM     0x81f00000u
+/* the HDR2 constants: common.h */
+#define HL          HDR2_LEN
+#define LOAD_ADDR   HDR2_LOAD_ADDR
+#define BOOTRAM     HDR2_BOOTRAM
 
 static void usage(void)
 {
