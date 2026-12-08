@@ -29,6 +29,8 @@
 # stock LuCI removes it instead, so this script would turn snooping back on
 # at the next upgrade.
 
+# The LAN bridge is whatever network.lan.device names (no literal br-lan
+# here); g2425g-cwmp's cwmp.uc LAN_BRIDGE names the default it assumes.
 br=$(uci -q get network.lan.device)
 [ -n "$br" ] || exit 0
 

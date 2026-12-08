@@ -104,14 +104,20 @@ jobs:
       - name: Cache keys
         id: keys
         run: |
+          config=$(sha256sum "$OPENWRT_DIR/.config" | cut -c1-16)
+          # host tools + toolchain: only what they are built from, so a
+          # package or kernel-patch change reuses them (ci/build.sh tckey)
+          tc=$(ci/build.sh tckey)
+          # the pinned OpenWrt base, set only in ci/build.sh
+          base=$(ci/build.sh base)
           {
-            echo "config=$(sha256sum "$OPENWRT_DIR/.config" | cut -c1-16)"
-            # host tools + toolchain: only what they are built from, so a
-            # package or kernel-patch change reuses them (ci/build.sh tckey)
-            echo "tc=$(ci/build.sh tckey)"
-            # the pinned OpenWrt base, set only in ci/build.sh
-            echo "base=$(ci/build.sh base)"
+            echo "config=$config"
+            echo "tc=$tc"
+            echo "base=$base"
             echo "run=${{ github.run_id }}"
+            # the cache keys, written once: the restore and save steps use them
+            echo "dl_key=dl-$base-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-$config"
+            echo "tc_key=tc2-$tc"
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore downloads
@@ -119,7 +125,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
-          key: dl-${{ steps.keys.outputs.base }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
+          key: ${{ steps.keys.outputs.dl_key }}
           restore-keys: |
             dl-${{ steps.keys.outputs.base }}-
             dl-
@@ -131,7 +137,7 @@ jobs:
           path: |
             openwrt/staging_dir/host
             openwrt/staging_dir/toolchain-*
-          key: tc2-${{ steps.keys.outputs.tc }}
+          key: ${{ steps.keys.outputs.tc_key }}
 
       - name: Restore ccache
         uses: actions/cache/restore@v4
@@ -158,7 +164,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: openwrt/dl
-          key: dl-${{ steps.keys.outputs.base }}-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-${{ steps.keys.outputs.config }}
+          key: ${{ steps.keys.outputs.dl_key }}
 
       - name: Save host tools and toolchain
         if: steps.tc.outputs.cache-hit != 'true'
@@ -167,7 +173,7 @@ jobs:
           path: |
             openwrt/staging_dir/host
             openwrt/staging_dir/toolchain-*
-          key: tc2-${{ steps.keys.outputs.tc }}
+          key: ${{ steps.keys.outputs.tc_key }}
 
       - name: Build the image
         run: |
