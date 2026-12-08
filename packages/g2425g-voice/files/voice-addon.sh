@@ -19,22 +19,48 @@
 # Progress and the result go to $STATE (JSON) for cortex.voice to read.
 # Safe to run again: apk skips what is installed. One run at a time.
 
+# STATE_DIR, ADDON_STATE, ADDON_LOCK, ADDON_KB (installed, the add-on
+# takes about 7 MB of the overlay: UBIFS compresses the 14 MB of files;
+# the tar is about 6 MB), ASTERISK_BIN and write_state()
+. /usr/share/g2425g-voice/paths.sh
+
 ADDON=voice-addon.tar
-# installed, the add-on takes about 7 MB of the overlay (UBIFS compresses
-# the 14 MB of files); the tar is about 6 MB
-ADDON_KB=8000
-RUN=/var/run/g2425g-voice
-STATE=$RUN/addon.json
+RUN=$STATE_DIR
+STATE=$ADDON_STATE
 WORK=/tmp/g2425g-voice-addon
-LOCK=$RUN/addon.lock
+LOCK=$ADDON_LOCK
 CA=/etc/ssl/certs/ca-certificates.crt
+# the releases: the GitHub repository cortex-update checks
+# (cortex-update.settings.repo), else this one; a release tag (ci/build.sh
+# and the release workflow publish an add-on for v<digits>... tags only)
+REPO_DEFAULT=dtechterminal/g2425g-openwrt
+RELEASE_TAG='v[0-9]*'
 
 state() { # state detail
-	mkdir -p "$RUN"
-	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" \
-		"$(printf '%s' "$2" | tr -d '"\\' | tr '\n\t' '  ' | cut -c1-200)" "$(date +%s)" > "$STATE.tmp" &&
-		mv "$STATE.tmp" "$STATE"
+	write_state "$STATE" "$1" "$(printf '%s' "$2" | tr -d '"\\' | tr '\n\t' '  ' | cut -c1-200)"
 	logger -t g2425g-voice "add-on: $1${2:+: $2}"
+}
+
+# the RELEASE= of /etc/g2425g-release (written by ci/build.sh), or ''
+addon_release() {
+	sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" /etc/g2425g-release 2>/dev/null
+}
+
+# owner/name of the release repository
+addon_repo() {
+	local repo
+
+	repo=$(uci -q get cortex-update.settings.repo)
+	case "$repo" in
+	*/*) ;;
+	*) repo=$REPO_DEFAULT ;;
+	esac
+	echo "$repo"
+}
+
+# release_url REPO TAG: where the release's assets are downloaded from
+release_url() {
+	echo "https://github.com/$1/releases/download/$2"
 }
 
 fail() { state error "$1"; rm -rf "$WORK"; exit 1; }
@@ -48,19 +74,16 @@ fetch() { # url out
 install_addon() {
 	local release repo base want
 
-	release=$(sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" /etc/g2425g-release 2>/dev/null)
+	release=$(addon_release)
 	[ -n "$release" ] || fail "no RELEASE in /etc/g2425g-release"
+	# shellcheck disable=SC2254
 	case "$release" in
-	v*) ;;
+	$RELEASE_TAG) ;;
 	*) fail "release $release is a development build: it has no published add-on" ;;
 	esac
-	repo=$(uci -q get cortex-update.main.repo)
-	case "$repo" in
-	*/*) ;;
-	*) repo=dtechterminal/g2425g-openwrt ;;
-	esac
+	repo=$(addon_repo)
 	printf '%s' "$repo" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || fail "bad repository name in cortex-update"
-	base="https://github.com/$repo/releases/download/$release"
+	base=$(release_url "$repo" "$release")
 
 	space_check
 
@@ -99,7 +122,7 @@ install_from() {
 	# shellcheck disable=SC2086
 	apk add --no-cache --repositories-file /dev/null --repository "$WORK/x/packages.adb" $names \
 		> "$WORK/apk.log" 2>&1 || fail "apk: $(tail -n 3 "$WORK/apk.log")"
-	command -v asterisk >/dev/null || [ -x /usr/sbin/asterisk ] || fail "apk finished but asterisk is missing"
+	command -v asterisk >/dev/null || [ -x "$ASTERISK_BIN" ] || fail "apk finished but asterisk is missing"
 
 	rm -rf "$WORK"
 	if [ "$(uci -q get g2425g-voice.main.enabled)" = 1 ]; then
@@ -137,7 +160,7 @@ install-file)
 	rm -rf "$WORK"
 	mkdir -p "$WORK" || fail "cannot create $WORK"
 	cp "$2" "$WORK/$ADDON" && cp "$3" "$WORK/SHA256SUMS" || fail "cannot copy the files to $WORK"
-	install_from "$(sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" /etc/g2425g-release 2>/dev/null)"
+	install_from "$(addon_release)"
 	;;
 status)
 	cat "$STATE" 2>/dev/null || echo '{"state":"none"}'

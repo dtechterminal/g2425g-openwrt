@@ -5,16 +5,15 @@
 # /etc/init.d/g2425g-voice. Loads the FXS stack in order if the line
 # device is not there yet (/etc/init.d/g2425g-fxs load voice: lec, pcm with
 # rx_byteswap=1, voice, isi-spi, drv_tapi_dxs, slic-dxs), waits for
-# /dev/en75xx-fxs0, gives it to the asterisk group, then execs Asterisk in
-# the foreground (-C ASTERISK_CONF when given, else /etc/asterisk).
+# the line device ($DEV), gives it to the asterisk group, then execs
+# Asterisk in the foreground (-C ASTERISK_CONF when given, else
+# /etc/asterisk).
 
-STATE_DIR=/var/run/g2425g-voice
-DEV=/dev/en75xx-fxs0
+# STATE_DIR, FXS_DEVICE, ASTERISK_BIN and set_state() (plain shell, the
+# same package)
+. /usr/share/g2425g-voice/paths.sh
 
-set_state() {
-	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" "$2" "$(date +%s)" > "$STATE_DIR/state.json.tmp" &&
-		mv "$STATE_DIR/state.json.tmp" "$STATE_DIR/state.json"
-}
+DEV=${FXS_DEVICE}0
 
 # Boot safety: a kernel crash in the FXS stack before bootcount has marked
 # the boot healthy counts as a failed boot (enough of them and the
@@ -135,4 +134,4 @@ done
 set_state running ""
 [ -e "$ATTEMPT" ] && ( sleep 60; rm -f "$ATTEMPT"; sync ) >/dev/null 2>&1 &
 logger -t g2425g-voice "line $DEV ready, starting Asterisk${1:+ (generated config)}"
-exec /usr/sbin/asterisk -f -U asterisk ${1:+-C "$1"}
+exec "$ASTERISK_BIN" -f -U asterisk ${1:+-C "$1"}
