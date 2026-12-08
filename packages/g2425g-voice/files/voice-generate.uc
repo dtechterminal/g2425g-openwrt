@@ -47,7 +47,7 @@ const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const STOCK = '/etc/asterisk';
 const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'cdr.conf', 'cdr_custom.conf',
 	'logger.conf', 'cli.conf', 'indications.conf', 'asterisk.conf' ];
-const MODDIR = '/usr/lib/asterisk/modules';
+const MODDIR = voice.MODULE_DIR;
 const SRTP_MODULE = `${MODDIR}/res_srtp.so`;
 const CONF = 'g2425g-voice';
 const DELTA = '/var/run/g2425g-voice/uci-delta';
@@ -81,13 +81,11 @@ function load() {
 }
 
 /* opts.ims for voice.render(), or null; pushes warnings (no values) */
-/* { <codec>: installed } for voice.CODEC_MODULES; null without any codec
- * module (no Asterisk yet: nothing to filter) */
+/* voice.codecs_installed(); null without any codec module (no Asterisk
+ * yet: nothing to filter) */
 function codecs_installed() {
-	let c = {};
+	let c = voice.codecs_installed();
 
-	for (let k, m in voice.CODEC_MODULES)
-		c[k] = fs.access(`${MODDIR}/${m}`) ? true : false;
 	return length(filter(values(c), (v) => v)) ? c : null;
 }
 

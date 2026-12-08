@@ -75,7 +75,7 @@ const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
 /* the call log helper (trim, flash copy) and the "seen up to" mark */
 const CALLLOG = '/usr/libexec/g2425g-voice/calllog';
 const CALLS_SEEN = '/var/run/g2425g-voice/calls.seen';
-const CDR_MODULE = '/usr/lib/asterisk/modules/cdr_custom.so';
+const CDR_MODULE = `${voice.MODULE_DIR}/cdr_custom.so`;
 const CALLS_MAX = 200;
 /* the CWMP firewall includes; $STATE/status.json names them, these are
  * the fallback for a g2425g-cwmp without status.json */
@@ -304,15 +304,15 @@ function status() {
 		extension: wpv.extension,
 		line_extension: wpv.line_extension,
 		port: +wpv.port,
-		srtp: access('/usr/lib/asterisk/modules/res_srtp.so') ? true : false,
+		srtp: access(`${voice.MODULE_DIR}/res_srtp.so`) ? true : false,
 		websocket: (wpv.enabled == '1' && (rj?.webphone ?? false)) ? websocket_served() : null
 	};
 
 	/* codecs the installed voice add-on can transcode (Settings > Phone
-	 * marks the others "needs the voice add-on of this release") */
-	out.codecs = {};
-	for (let k, m in voice.CODEC_MODULES)
-		out.codecs[k] = access(`/usr/lib/asterisk/modules/${m}`) ? true : false;
+	 * marks the others "not installed"), and every list Settings > Phone
+	 * offers (codecs, providers, regions, ...): the UI has no copy of them */
+	out.codecs = voice.codecs_installed();
+	out.catalog = voice.catalog(out.codecs);
 
 	/* the call trace (main.call_trace): its size; the issue report reads it */
 	out.call_trace = {
