@@ -131,21 +131,40 @@ let bas = fx('basic');
 ok(index(bas.files['pjsip.conf'], 'transport-wan') < 0 && length(filter(bas.warnings, (w) => match(w, /no IPv4 address on interface wan/))) == 1, 'no WAN: accounts on the LAN transport, with a warning');
 ok(index(bas.files['extensions.conf'], '[from-sip0]\nexten => _[0-9a-zA-Z*#+].,1,Dial(EN75XX/0,60)') >= 0, 'inbound rings EN75XX/0');
 
-/* codecs: AMR-WB is amr-wb to Asterisk, default order EVS > AMR-WB > AMR-NB > G.711 */
+/* codecs: AMR-WB is amr-wb to Asterisk; the default "auto" follows the
+ * provider (documentation values for names and an example ASN) */
 {
 	let cfg = json(fs.readfile(`${dir}/fixtures/basic.json`));
 	let acc = cfg.accounts[keys(cfg.accounts)[0]];
+	let L = { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' } };
+	let allow = (r) => match(r.files['pjsip.conf'], /\nallow=([^\n]*)\noutgoing_call_offer_pref=local_merge\nincoming_call_offer_pref=local\n/)?.[1];
 
 	delete acc.codec;
-	let d = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' } });
-	ok(index(d.files['pjsip.conf'], 'allow=evs,amr-wb,amr,alaw,ulaw\noutgoing_call_offer_pref=local_merge\nincoming_call_offer_pref=local\n') >= 0,
-		'default codec order: evs, amr-wb, amr, alaw, ulaw');
+	let d = voice.render(cfg, L);
+	ok(allow(d) == 'amr-wb,amr,alaw,ulaw' && d.codecs[keys(cfg.accounts)[0]].auto === true,
+		'auto, provider unknown: amr-wb, amr, alaw, ulaw');
+	ok(allow(voice.render(cfg, { ...L, isps: [ { asn: 64496, name: 'Example Net' }, { asn: 55836, name: null } ] })) == 'evs,amr-wb,amr,alaw,ulaw',
+		'auto, Jio by the ISP AS number: evs, amr-wb, amr, alaw, ulaw');
+	ok(allow(voice.render(cfg, { ...L, isps: [ { asn: null, name: 'Bharti Airtel Ltd' } ] })) == 'evs,amr-wb,amr,alaw,ulaw',
+		'auto, Airtel by the ISP name');
+	let tp = voice.render(cfg, { ...L, isps: [ { asn: null, name: 'Tata Play Fiber' } ] });
+	ok(allow(tp) == 'ulaw,alaw' && tp.codecs[keys(cfg.accounts)[0]].provider == 'tataplay', 'auto, Tata Play Fiber: G.711 only');
+	ok(voice.provider({ registrar: 'IMS.Example.Jio.com' }, [ { name: 'Tata Play Fiber' } ]) == 'jio' &&
+	   voice.provider({ outbound_proxy: 'sbc.example.airtel.in' }, null) == 'airtel' &&
+	   voice.provider({ registrar: 'notjio.com.example' }, []) == null &&
+	   voice.provider({ registrar: 'sip.example.net' }, [ 'junk', { asn: '134674' } ]) == 'tataplay',
+		'provider: server names first, then the ISP');
+	ok(allow(voice.render(cfg, { ...L, isps: [ { asn: 55836 } ], codecs: { ulaw: true, alaw: true, amr: true, amrwb: true, evs: false } })) == 'amr-wb,amr,alaw,ulaw' &&
+	   !length(filter(voice.render(cfg, { ...L, isps: [ { asn: 55836 } ], codecs: { ulaw: true, alaw: true, amr: true, amrwb: true, evs: false } }).warnings, (w) => match(w, /left out/))),
+		'auto: a codec without its module (EVS) is left out quietly');
+	ok(voice.validate_account({ codec: 'auto' }).value.codec[0] == 'auto' && voice.validate_account({}).value.codec[0] == 'auto' &&
+	   length(voice.validate_account({ codec: 'auto alaw' }).errors) == 1, 'codec auto: alone only, and the default');
 
-	let f = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' },
-		codecs: { ulaw: true, alaw: true, amr: true, amrwb: false, evs: false } });
+	acc.codec = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
+	let f = voice.render(cfg, { ...L, codecs: { ulaw: true, alaw: true, amr: true, amrwb: false, evs: false } });
 	ok(index(f.files['pjsip.conf'], 'allow=amr,alaw,ulaw\n') >= 0 &&
 		length(filter(f.warnings, (w) => match(w, /evs, amrwb left out: their codec modules are not installed/))) == 1,
-		'codecs without a module are left out, with a warning');
+		'a chosen list: codecs without a module are left out, with a warning');
 
 	acc.codec = [ 'evs' ];
 	let g = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' }, codecs: { evs: false, ulaw: true, alaw: true } });

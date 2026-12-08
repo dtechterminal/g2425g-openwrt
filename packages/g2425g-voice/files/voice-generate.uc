@@ -91,6 +91,31 @@ function codecs_installed() {
 	return length(filter(values(c), (v) => v)) ? c : null;
 }
 
+/* [ { asn, name } ] for codec "auto": the ISP lookup's answers (cortex.isp,
+ * tmpfs) for the voice interface's device, then for the uplink */
+function isps(conn, iface) {
+	let out = [];
+	let dev = (iface && iface != 'wan') ? conn?.call(`network.interface.${iface}`, 'status')?.l3_device : null;
+
+	for (let f in [ dev ? `/tmp/cortex/isp-${dev}.json` : null, '/tmp/cortex/isp.json' ]) {
+		if (!f || !match(f, /^[A-Za-z0-9_.\/-]+$/)) continue;
+
+		let j = null;
+
+		try { j = json(fs.readfile(f) ?? 'null'); } catch (e) {}
+		if (type(j) == 'object' && (j.asn != null || j.name != null))
+			push(out, { asn: j.asn, name: j.name });
+	}
+
+	/* nothing known yet: start the lookup (cortex.isp runs it in the
+	 * background, at most once per 10 minutes, and only when the ISP
+	 * lookup is on); the next reload sees the answer */
+	if (!length(out))
+		conn?.call('cortex.isp', 'status');
+
+	return out;
+}
+
 function ims_opts(warnings) {
 	let c = cursor();
 
@@ -416,6 +441,7 @@ let lan = iface_addr(conn, main.value.lan_interface);
 let wan = iface_addr(conn, main.value.wan_interface);
 let wan6 = iface_addr6(conn, main.value.wan_interface, main.value.lan_interface);
 let dns_text = voice.voice_dns(cfg, iface_dns(conn, main.value.wan_interface, wan, wan6));
+let isp_list = isps(conn, main.value.wan_interface);
 
 conn?.disconnect();
 
@@ -432,7 +458,8 @@ let r = voice.render(cfg, {
 	ims,
 	webrtc,
 	/* which codecs this Asterisk can transcode (the add-on's modules) */
-	codecs: codecs_installed()
+	codecs: codecs_installed(),
+	isps: isp_list
 });
 
 if (r.webphone)
@@ -447,6 +474,7 @@ out.wan_ip = wan?.ip;
 out.wan_ip6 = wan6?.ip;
 out.warnings = [ ...r.warnings, ...ims_warnings ];
 out.ims = r.ims;
+out.codecs = r.codecs;
 
 if (check) {
 	print(out, '\n');

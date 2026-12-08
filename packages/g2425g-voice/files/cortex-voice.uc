@@ -366,8 +366,15 @@ function status() {
 
 	let reg = out.voice.asterisk.running ? registrations() : null;
 
-	for (let name, a in sections(c, VCONF, 'account'))
-		push(out.accounts, account_out(name, a, reg));
+	for (let name, a in sections(c, VCONF, 'account')) {
+		let o = account_out(name, a, reg);
+
+		/* what the account offers now (codec "auto": chosen by provider) */
+		o.offer = rj?.codecs?.[name] ?? null;
+		if (o.offer?.provider)
+			o.offer.provider_label = voice.PROVIDERS[o.offer.provider]?.label;
+		push(out.accounts, o);
+	}
 
 	let fxs = out.voice.asterisk.running ? fxs_lines() : {};
 

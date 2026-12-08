@@ -55,6 +55,52 @@ export const CODECS = {
  * (render() opts.codecs). */
 export const DEFAULT_CODECS = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
 
+/* codec "auto" (an account's default): the order follows the provider.
+ * Jio and Airtel run VoLTE/IMS cores: EVS -> AMR-WB -> AMR-NB -> G.711.
+ * Tata Play Fiber's landline server takes only G.711 (it answers PCMU even
+ * to an offer that starts with EVS). Anything else: AMR-WB -> AMR-NB ->
+ * G.711 (EVS is Jio/Airtel only so far). Codecs whose module is missing
+ * (EVS is not in the voice add-on) are left out quietly. */
+export const PROVIDERS = {
+	jio: { label: 'Jio', codecs: [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ],
+		hosts: /(^|\.)jio\.com$/, asns: [ 55836, 64049, 132410 ], name: /jio/i },
+	airtel: { label: 'Airtel', codecs: [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ],
+		hosts: /(^|\.)airtel\.(in|com)$/, asns: [ 9498, 24560, 45609 ], name: /airtel|bharti/i },
+	tataplay: { label: 'Tata Play Fiber', codecs: [ 'ulaw', 'alaw' ],
+		hosts: null, asns: [ 134674 ], name: /tata ?(play|sky)/i }
+};
+export const AUTO_CODECS = [ 'amrwb', 'amr', 'alaw', 'ulaw' ];
+
+/* the provider of an account: by its server names first, then by the ISP
+ * (isps: [ { asn, name } ], the voice VLAN's first, then the uplink's) */
+export function provider(acc, isps) {
+	for (let h in [ acc?.registrar, acc?.proxy, acc?.outbound_proxy, acc?.domain ]) {
+		h = lc(h ?? '');
+		if (h == '') continue;
+		for (let p, d in PROVIDERS)
+			if (d.hosts && match(h, d.hosts)) return p;
+	}
+
+	for (let i in isps ?? []) {
+		if (type(i) != 'object') continue;
+		for (let p, d in PROVIDERS)
+			if ((i.asn != null && (+i.asn in d.asns)) || (type(i.name) == 'string' && match(i.name, d.name)))
+				return p;
+	}
+
+	return null;
+}
+
+/* { codecs, auto, provider } an account offers, before the module filter */
+export function account_codecs(acc, isps) {
+	if (type(acc?.codec) == 'array' && acc.codec[0] != 'auto')
+		return { codecs: acc.codec, auto: false, provider: null };
+
+	let p = provider(acc, isps);
+
+	return { codecs: p ? PROVIDERS[p].codecs : AUTO_CODECS, auto: true, provider: p };
+}
+
 /* UCI codec name -> Asterisk format name, where they differ (Asterisk's RTP
  * engine takes the SDP name from the format name: "amr-wb" -> AMR-WB) */
 export const ASTERISK_CODEC = { amrwb: 'amr-wb' };
@@ -211,6 +257,12 @@ const CHECK = {
 		let list = (type(v) == 'array') ? v : split(trim(str(v)), /[ ,]+/);
 		let out = [];
 
+		/* "auto": by provider (account_codecs) */
+		let given = filter(list, (c) => trim(c) != '');
+
+		if (length(given) == 1 && lc(trim(given[0])) == 'auto')
+			return [ [ 'auto' ], null ];
+
 		for (let c in list) {
 			c = lc(trim(c));
 			if (c == '') continue;
@@ -247,7 +299,7 @@ const ACCOUNT_SPEC = {
 	transport: [ 'transport', 'udp' ],
 	ip_version: [ 'ip_version', 'auto' ],
 	expiry: [ 'expiry', '3600' ],
-	codec: [ 'codec', DEFAULT_CODECS ],
+	codec: [ 'codec', [ 'auto' ] ],
 	dtmf_mode: [ 'dtmf_mode', 'rfc4733' ],
 	/* OPTIONS to the server every 30 s (the "unreachable" state). 0 for a
 	 * server that never answers them: Asterisk would mark it unavailable
@@ -561,6 +613,8 @@ function custom_include(name) {
  *                           left out of the accounts' offers (an older
  *                           voice add-on has no EVS/AMR-WB). Missing: no
  *                           filtering.
+ *   opts.isps:              [ { asn, name } ] the ISP of the voice VLAN and
+ *                           of the uplink, for codec "auto" (provider())
  */
 export function render(cfg, opts) {
 	let warnings = [];
@@ -568,6 +622,8 @@ export function render(cfg, opts) {
 	let M = main.value;
 	let accounts = [], lines = {};
 	let ims = opts?.ims?.fragment ? opts.ims : null;
+	/* { <account>: { codecs, auto, provider } } what each account offers */
+	let chosen = {};
 
 	for (let k, e in main.errors)
 		push(warnings, `main.${k}: ${e}`);
@@ -775,15 +831,17 @@ export function render(cfg, opts) {
 		/* codecs this Asterisk cannot transcode are left out: an older
 		 * voice add-on has no EVS or AMR-WB format at all, and one
 		 * unknown name in allow= drops the whole endpoint */
-		let codecs = filter(a.codec, (c) => opts?.codecs?.[c] !== false);
-		let missing = filter(a.codec, (c) => opts?.codecs?.[c] === false);
+		let ac = account_codecs(a, opts?.isps);
+		let codecs = filter(ac.codecs, (c) => opts?.codecs?.[c] !== false);
+		let missing = filter(ac.codecs, (c) => opts?.codecs?.[c] === false);
 
-		if (length(missing))
+		if (length(missing) && !ac.auto)
 			push(warnings, `account ${n}: ${join(', ', missing)} left out: ${length(missing) > 1 ? 'their codec modules are' : 'its codec module is'} not installed (install the voice add-on of this release)`);
 		if (!length(codecs)) {
 			codecs = [ 'alaw', 'ulaw' ];
 			push(warnings, `account ${n}: no codec left, using G.711 (alaw, ulaw)`);
 		}
+		chosen[n] = { codecs, auto: ac.auto, provider: ac.provider };
 
 		/* local_merge: offer the account's codecs in the account's order,
 		 * whatever the calling side uses (the default follows the caller:
@@ -1091,7 +1149,8 @@ export function render(cfg, opts) {
 		files['asterisk.conf'] = s;
 	}
 
-	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null, webphone: wp != null, ims: ims != null };
+	return { files, warnings, accounts: map(accounts, (a) => a.name), lines: sort(keys(lines)), softphone: sp != null, webphone: wp != null, ims: ims != null,
+		codecs: chosen };
 }
 
 /* TR-104 POTS.Region (ISO 3166-1 alpha-2, upper case) <-> Asterisk zone */

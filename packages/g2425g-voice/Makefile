@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-voice
 PKG_VERSION:=1.0
-PKG_RELEASE:=15
+PKG_RELEASE:=16
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -60,6 +60,8 @@ define Package/g2425g-voice/install
 	$(INSTALL_BIN) ./files/g2425g-voice.run $(1)/usr/libexec/g2425g-voice/run
 	$(INSTALL_BIN) ./files/voice-addon.sh $(1)/usr/libexec/g2425g-voice/addon
 	$(INSTALL_BIN) ./files/calllog.sh $(1)/usr/libexec/g2425g-voice/calllog
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/g2425g-voice.uci-defaults $(1)/etc/uci-defaults/90-g2425g-voice-codec-auto
 	$(INSTALL_DATA) ./files/cortex-voice.uc $(1)/usr/share/rpcd/ucode/cortex-voice.uc
 	$(INSTALL_DATA) ./files/cortex-voice.acl.json $(1)/usr/share/rpcd/acl.d/cortex-voice.json
 endef

@@ -73,7 +73,7 @@ BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
 # =m packages and the libraries they pull in that the image lacks are built
 # anyway and published as voice-addon.tar (Settings > Phone installs it)
 VOICE_ADDON=voice-addon.tar
-VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-z]+|libvo-amrwbenc|libevs-fx)=m$'
+VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-z]+|libvo-amrwbenc)=m$'
 
 log() { printf '\n### %s\n' "$*"; }
 die() { printf 'ci/build.sh: %s\n' "$*" >&2; exit 1; }

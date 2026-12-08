@@ -188,8 +188,13 @@ Settings › Phone, in this order:
    this release (for secure media), and the first time you must accept the router's certificate
    on its secure port.
 
-> **Codec licensing.** The voice add-on includes AMR-NB, AMR-WB and EVS for IMS voice. AMR-WB
-> uses the OpenCORE decoder and VisualOn's encoder (both Apache-2.0). EVS is built from
+**Codecs** are chosen by provider unless you pick them yourself (Settings > Phone > account >
+Codecs): Jio and Airtel get AMR-WB, then AMR-NB, then G.711 (EVS first when it is installed);
+Tata Play Fiber gets G.711 only; any other provider AMR-WB, AMR-NB, G.711.
+
+> **Codec licensing.** The voice add-on includes AMR-NB and AMR-WB for IMS voice. AMR-WB
+> uses the OpenCORE decoder and VisualOn's encoder (both Apache-2.0). EVS is not in the add-on
+> (only Jio offers it so far, and it needs 4 MB of flash); packages/evs-fx builds it from
 > 3GPP's published fixed-point reference code, which carries no licence text of its own.
 > Patent-pooled audio codecs (such as AMR, AMR-WB and EVS) may require a licence in some countries; you
 > are responsible for any codec licensing that applies to your use.

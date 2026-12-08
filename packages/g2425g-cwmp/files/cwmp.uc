@@ -1296,7 +1296,7 @@ export function add_object(m, path, sys) {
 
 	sys.store.add_account(name, {
 		enabled: '0', instance: '' + (max + 1), source: 'tr069',
-		transport: 'udp', expiry: '3600', codec: [ 'alaw', 'ulaw' ],
+		transport: 'udp', expiry: '3600', codec: [ 'auto' ],
 		dtmf_mode: 'rfc4733', line: 'line0'
 	});
 

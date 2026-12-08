@@ -1,0 +1,16 @@
+#!/bin/sh
+# Codec "auto" (by provider): accounts still on a list the router itself
+# chose move to it. TR-069 accounts were created with "alaw ulaw", and the
+# old default was "evs amrwb amr alaw ulaw". A list the owner picked by
+# hand (any other order) stays.
+for s in $(uci -q show g2425g-voice | sed -n 's/^g2425g-voice\.\([a-z0-9_]*\)=account$/\1/p'); do
+	c="$(uci -q get "g2425g-voice.$s.codec")"
+	case "$c" in
+	"alaw ulaw"|"evs amrwb amr alaw ulaw")
+		uci -q delete "g2425g-voice.$s.codec"
+		uci add_list "g2425g-voice.$s.codec=auto"
+		;;
+	esac
+done
+uci -q commit g2425g-voice
+exit 0
