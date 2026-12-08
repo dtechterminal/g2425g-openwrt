@@ -1,0 +1,9 @@
+# release: ci/build.sh, the installers, the release workflow and the flash
+# tools. Scoped to the files this topic owns. The literals that must stay
+# literal (patches, add-bootram.py, the installers' LAN address, Makefile
+# pins) are compared by release.sh.
+^[[:space:]]*#define[[:space:]]+[A-Z_0-9]+[[:space:]]+(0x118u|0x80002000u|0x81f00000u|9u)$	HDR2 header length, load/bootram address, failed-start limit: tools/flash/common.h	tools/flash/common.h	tools/flash/*.c,tools/flash/*.h	#define HL 0x118u
+releases/download	release-download URL: ci/build.sh release_url() (box: cortex.update release_base)	ci/build.sh	ci/build.sh,ci/stamp.py,installer/install.sh,installer/install-from-pc.ps1,.github/workflows/release.yml	BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
+[#]# What's new	release notes heading: ci/build.sh NOTES_HEADING (checked against cortex/update.js)	ci/build.sh	ci/build.sh,ci/stamp.py,installer/install.sh,installer/install-from-pc.ps1,.github/workflows/release.yml	echo "## What's new in $RELEASE"
+-lt 8000|ADDON_KB 8000	voice add-on size cap: g2425g-voice voice-paths.sh ADDON_KB (ci/build.sh addon_kb)	-	ci/build.sh,ci/stamp.py,installer/install.sh,installer/install-from-pc.ps1,.github/workflows/release.yml	[ "$kb" -lt 8000 ] || exit 1
+boot_fail_num.*(>|>=) *[0-9]+\)	failed-start limit: tools/flash/common.h BOOT_FAIL_MAX	-	tools/flash/*.c,configs/files/usr/share/rpcd/ucode/g2425g-slot.uc	if (w.boot_fail_num > 8) {

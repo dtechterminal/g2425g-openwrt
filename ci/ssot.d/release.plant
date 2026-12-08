@@ -1,0 +1,5 @@
+#define HL 0x118u
+BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
+echo "## What's new in $RELEASE"
+[ "$kb" -lt 8000 ] || exit 1
+if (w.boot_fail_num > 8) {

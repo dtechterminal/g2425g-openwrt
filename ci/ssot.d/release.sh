@@ -1,0 +1,73 @@
+#!/bin/sh
+# ci/ssot.d/release.sh: the release, flash-tool and package-pin literals that
+# must stay literal in several files agree with their homes:
+# - the HDR2 header length, load and bootram addresses and the kernel cap:
+#   tools/flash/common.h; copies in tools/add-bootram.py and openwrt-patches
+#   0002/0003 (a patch and a host script cannot include the header);
+# - the bootloader's failed-start limit: common.h BOOT_FAIL_MAX, sent by
+#   g2425g-slot.uc as max_fail;
+# - the release LAN address: 99-g2425g-slotb-test (the box's only writer,
+#   not touched here) against the installers, README, the install guide and
+#   ci/build.sh's release notes;
+# - the airoha_voip source pin of asterisk-chan-en75xx and en75xx-voip;
+# - the Asterisk version of the codec modules against the telephony feed's
+#   asterisk (when $OPENWRT_DIR/feeds/telephony is checked out).
+set -e
+bad=0
+no() { echo "release: $*"; bad=1; }
+
+# ---- HDR2 constants -------------------------------------------------------
+h=tools/flash/common.h
+def() { sed -n "s/^#define $1[[:space:]]*\(0x[0-9a-fA-F]*\)u.*/\1/p" "$h" | tr 'A-F' 'a-f'; }
+HL=$(def HDR2_LEN) LOAD=$(def HDR2_LOAD_ADDR) BOOTRAM=$(def HDR2_BOOTRAM) KMAX=$(def HDR2_MAX_KERNEL)
+FAILMAX=$(sed -n 's/^#define BOOT_FAIL_MAX[[:space:]]*\([0-9]*\)u.*/\1/p' "$h")
+for v in HL LOAD BOOTRAM KMAX FAILMAX; do
+	eval "[ -n \"\$$v\" ]" || no "$h: no value for $v"
+done
+has() { grep -qiE -- "$2" "$1" || no "$1 does not have $3 ($2; $h)"; }
+has tools/add-bootram.py "^HL = $HL\$" "HDR2_LEN"
+has tools/add-bootram.py "== $LOAD," "HDR2_LOAD_ADDR"
+has tools/add-bootram.py "<= $BOOTRAM\$" "HDR2_BOOTRAM"
+p2=$(ls openwrt-patches/0002-*.patch) p3=$(ls openwrt-patches/0003-*.patch)
+has "$p2" "^\+HDR_LEN = $HL\$" "HDR2_LEN"
+has "$p2" "^\+LOAD = $LOAD\$" "HDR2_LOAD_ADDR"
+has "$p2" "^\+  TRX_LOADADDR := $LOAD\$" "HDR2_LOAD_ADDR"
+has "$p3" "^\+  HDR2_MAX_KERNEL := $KMAX\$" "HDR2_MAX_KERNEL"
+for f in tools/flash/bootflag.c tools/flash/kernelwrite.c tools/flash/slotcompose.c tools/flash/slotwrite.c; do
+	grep -qE "^#define[[:space:]]+[A-Z_0-9]+[[:space:]]+(0x118u|0x80002000u|0x81f00000u)" "$f" &&
+		no "$f defines an HDR2 constant again (use $h)"
+done
+
+# ---- failed-start limit ---------------------------------------------------
+s=configs/files/usr/share/rpcd/ucode/g2425g-slot.uc
+grep -qx "const BOOT_FAIL_MAX = $FAILMAX;" "$s" || no "$s BOOT_FAIL_MAX is not $FAILMAX ($h)"
+
+# ---- release LAN address --------------------------------------------------
+d=configs/files/etc/uci-defaults/99-g2425g-slotb-test
+ips=$(sed -n "s/^set network\.lan\.ipaddr='\([0-9.]*\)'.*/\1/p" "$d" | sort -u)
+[ "$(printf '%s\n' "$ips" | grep -c .)" = 1 ] || no "$d: want one network.lan.ipaddr, found: $ips"
+ip=$(printf '%s' "$ips" | head -n 1)
+re=$(printf '%s' "$ip" | sed 's/\./\\./g')
+for f in installer/install.sh README.md notes/install-guide.md ci/build.sh; do
+	grep -q "https://$re/" "$f" || no "$f does not open https://$ip/ (LAN address in $d)"
+done
+grep -q "^[[:space:]]*\$OpenWrtIP = '$re'" installer/install-from-pc.ps1 ||
+	no "installer/install-from-pc.ps1 \$OpenWrtIP is not '$ip' ($d)"
+
+# ---- airoha_voip source pin -----------------------------------------------
+pin() { grep -E "^PKG_SOURCE_(URL|DATE|VERSION):=|^PKG_MIRROR_HASH:=" "$1"; }
+a=packages/asterisk-chan-en75xx/Makefile b=packages/en75xx-voip/Makefile
+[ "$(pin "$a")" = "$(pin "$b")" ] || { no "the airoha_voip pin differs between $a and $b:"; pin "$a"; pin "$b"; }
+[ -n "$(pin "$a")" ] || no "$a: no airoha_voip pin found"
+
+# ---- Asterisk version -----------------------------------------------------
+vers=$(sed -n 's/^PKG_VERSION:=//p' packages/asterisk-codec-amr/Makefile packages/asterisk-codec-amrwb/Makefile \
+	packages/asterisk-codec-evs/Makefile | sort -u)
+[ "$(printf '%s\n' "$vers" | grep -c .)" = 1 ] || no "the codec Makefiles disagree on the Asterisk version: $vers"
+ast=${OPENWRT_DIR:-openwrt}/feeds/telephony/net/asterisk/Makefile
+if [ -f "$ast" ]; then
+	av=$(sed -n 's/^PKG_VERSION:=//p' "$ast")
+	[ "$av" = "$vers" ] || no "codec modules are for Asterisk $vers, the telephony feed (configs/feeds.conf) has $av"
+fi
+
+exit $bad
