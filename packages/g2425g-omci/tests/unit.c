@@ -790,6 +790,88 @@ int __real_system_helper(const char *c)
 	return __real_system(c);
 }
 
+/* load ROOT/etc/config/g2425g-omci (written from TEXT) into *cfg */
+static void load_text(struct omci_ctx *c, const char *root, const char *text)
+{
+	char d[300], path[350];
+	FILE *f;
+
+	snprintf(d, sizeof(d), "%.150s/etc", root);
+	mkdir(root, 0700);
+	mkdir(d, 0700);
+	snprintf(d, sizeof(d), "%.150s/etc/config", root);
+	mkdir(d, 0700);
+	snprintf(path, sizeof(path), "%s/g2425g-omci", d);
+	f = fopen(path, "w");
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+	memset(c, 0, sizeof(*c));
+	snprintf(c->cfg.root, sizeof(c->cfg.root), "%.150s", root);
+	config_load(c);
+}
+
+/* The C defaults (config_defaults()) are the source; the shipped
+ * files/g2425g-omci.config only shows them. Loaded as shipped, and with
+ * every documented default ("\t#option", "\t#list") switched on, it must
+ * give exactly config_defaults(); and those are the values the OLT and the
+ * router have always seen. */
+static void test_shipped_config(const char *tmp, const char *here)
+{
+	static struct omci_ctx c;
+	static char text[16384], on[16384];
+	struct config want;
+	char path[400], root[160];
+	size_t n = 0, m = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/../files/g2425g-omci.config", here);
+	f = fopen(path, "r");
+	OK(f != NULL, "read %s", path);
+	if (!f)
+		return;
+	n = fread(text, 1, sizeof(text) - 1, f);
+	fclose(f);
+	text[n] = 0;
+	/* switch the documented defaults on: "\t#option" -> "\toption" */
+	for (size_t i = 0; i < n; i++) {
+		if ((i == 0 || text[i - 1] == '\n') && text[i] == '\t' && text[i + 1] == '#' &&
+		    (!strncmp(text + i + 2, "option ", 7) || !strncmp(text + i + 2, "list ", 5))) {
+			on[m++] = '\t';
+			i++;
+			continue;
+		}
+		on[m++] = text[i];
+	}
+	on[m] = 0;
+	OK(m < n, "the shipped config documents its defaults as #option lines");
+
+	config_defaults(&want);
+	/* (the second VLAN's number: the documented config below pins it) */
+	OK(want.wan2_vlan > 0 && !strcmp(want.wan2_proto, "dhcp") && !strcmp(want.wan2_service, "VOIP") &&
+	   want.internet_vlan == -1 && !strcmp(want.internet_proto, "pppoe"), "WAN defaults");
+	OK(!strcmp(want.lan_ifname[0], "lan1") && !strcmp(want.lan_ifname[NLAN - 1], "lan4"), "LAN ports lan1..lan4");
+	OK(!strcmp(want.model, "G-2425G-A") && want.nrouter_uni == 1 && want.router_uni[0] == 0x0101 &&
+	   want.alarm_wan_down_bit == 0 && want.alarm_auth_fail_bit == 2 && want.capture_max == 64u << 20,
+	   "profile defaults");
+	OK(!strcmp(want.sw[0].version, "3FE49362IJJK17") && want.sw[0].committed && want.sw[0].active &&
+	   want.sw[0].valid && !strcmp(want.sw[1].version, "3FE49362IJJK06") && !want.sw[1].active &&
+	   want.sw[1].valid && !want.sw[2].valid && !want.sw[5].valid, "software image defaults");
+	OK(!strcmp(want.state_dir, OMCI_STATE_DIR) && want.apply && want.reboot_action && want.omci_me_quirk &&
+	   want.unknown_accept && want.download_policy && want.config_images, "policy defaults");
+
+	for (int pass = 0; pass < 2; pass++) {
+		snprintf(root, sizeof(root), "%.140s/cfgroot%d", tmp, pass);
+		load_text(&c, root, pass ? on : text);
+		/* the test root moves these two; everything else must match */
+		memcpy(c.cfg.root, want.root, sizeof(want.root));
+		memcpy(c.cfg.state_dir, want.state_dir, sizeof(want.state_dir));
+		OK(!memcmp(&c.cfg, &want, sizeof(want)), "%s config = config_defaults()",
+		   pass ? "documented" : "shipped");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	static struct omci_ctx ctx;
@@ -807,6 +889,7 @@ int main(int argc, char **argv)
 	test_provisioning(&ctx, tmp);
 	omci_free(&ctx);
 	test_identity(&ctx, tmp);
+	test_shipped_config(tmp, nontmp);
 	printf("unit: %d passed, %d failed (write-opens recorded: %u, all by the ram_open_write tests; exec attempts: %u)\n", passed, failed, nwrites,
 	       nexec);
 	return failed ? 1 : 0;
