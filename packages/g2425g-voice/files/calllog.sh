@@ -24,15 +24,18 @@
 # logger) to $TRACE.1 once it passes $TRACE_MAX bytes, checked each minute.
 # Writes nothing else; never prints a record.
 
-DIR=/var/log/g2425g-voice
-LOG=$DIR/calls.csv
-KEEP=/etc/g2425g-voice/calls.csv
-# one call is 1-4 lines (one per phone it rang); the UI shows 200 calls
-MAX=1000
-# keep in step with voice.uc CALL_TRACE, CALL_TRACE_MAX, CALL_TRACE_METHODS
-TRACE=/var/log/asterisk/calltrace.log
-TRACE_MAX=196608
-TRACE_METHODS="INVITE ACK CANCEL BYE UPDATE PRACK REFER INFO"
+# CALL_LOG, CALL_LOG_KEEP, CALL_LOG_MAX, CALLS_SEEN, CALL_TRACE*
+. /usr/share/g2425g-voice/paths.sh
+
+LOG=$CALL_LOG
+DIR=${LOG%/*}
+KEEP=$CALL_LOG_KEEP
+# one call is 1-4 lines (one per phone it rang), plus slack: lines for the
+# CALL_LOG_MAX calls cortex.voice returns
+MAX=$((CALL_LOG_MAX * 5))
+TRACE=$CALL_TRACE
+TRACE_MAX=$CALL_TRACE_MAX
+TRACE_METHODS=$CALL_TRACE_METHODS
 
 opt() { # name default
 	local v
@@ -41,7 +44,7 @@ opt() { # name default
 }
 
 clear_log() {
-	rm -f "$LOG" "$LOG.tmp" "$KEEP" "$KEEP.tmp" /var/run/g2425g-voice/calls.seen
+	rm -f "$LOG" "$LOG.tmp" "$KEEP" "$KEEP.tmp" "$CALLS_SEEN"
 }
 
 start() {

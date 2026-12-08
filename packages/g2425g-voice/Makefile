@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-voice
 PKG_VERSION:=1.0
-PKG_RELEASE:=19
+PKG_RELEASE:=20
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -52,14 +52,16 @@ endef
 define Package/g2425g-voice/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/g2425g-voice/custom \
 		$(1)/usr/share/ucode/g2425g $(1)/usr/libexec/g2425g-voice \
-		$(1)/usr/share/rpcd/ucode $(1)/usr/share/rpcd/acl.d
+		$(1)/usr/share/rpcd/ucode $(1)/usr/share/rpcd/acl.d $(1)/usr/share/g2425g-voice
 	$(INSTALL_CONF) ./files/g2425g-voice.config $(1)/etc/config/g2425g-voice
 	$(INSTALL_BIN) ./files/g2425g-voice.init $(1)/etc/init.d/g2425g-voice
 	$(INSTALL_DATA) ./files/voice.uc $(1)/usr/share/ucode/g2425g/voice.uc
+	$(INSTALL_DATA) ./files/voice-paths.sh $(1)/usr/share/g2425g-voice/paths.sh
 	$(INSTALL_BIN) ./files/voice-generate.uc $(1)/usr/libexec/g2425g-voice/generate
 	$(INSTALL_BIN) ./files/g2425g-voice.run $(1)/usr/libexec/g2425g-voice/run
 	$(INSTALL_BIN) ./files/voice-addon.sh $(1)/usr/libexec/g2425g-voice/addon
 	$(INSTALL_BIN) ./files/calllog.sh $(1)/usr/libexec/g2425g-voice/calllog
+	$(INSTALL_BIN) ./files/phone-state.uc $(1)/usr/libexec/g2425g-voice/phone-state
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/g2425g-voice.uci-defaults $(1)/etc/uci-defaults/90-g2425g-voice-codec-auto
 	$(INSTALL_DATA) ./files/cortex-voice.uc $(1)/usr/share/rpcd/ucode/cortex-voice.uc
