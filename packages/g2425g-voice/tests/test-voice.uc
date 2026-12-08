@@ -525,6 +525,38 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(length(voice.validate_account({ ...acc, qualify: 'maybe' }).errors) == 1, 'qualify: must be 0 or 1');
 }
 
+/* catalog(): the one codec list, as cortex.voice status sends it to the UI */
+{
+	let cat = voice.catalog({ evs: false, amrwb: true });
+	let ids = map(cat.codecs, (c) => c.id);
+
+	ok(join(' ', ids) == 'evs amrwb amr alaw ulaw g722 g729 g726 gsm ilbc opus',
+		`catalog: defaults first, then the rest in CODECS order (${join(' ', ids)})`);
+	ok(length(ids) == length(keys(voice.CODECS)), 'catalog: every codec once');
+	ok(join(' ', slice(ids, 0, length(voice.DEFAULT_CODECS))) == join(' ', voice.DEFAULT_CODECS), 'catalog: DEFAULT_CODECS lead');
+	ok(cat.codecs[0].label == 'EVS (HD+)' && cat.codecs[0].installed === false, 'catalog: EVS label, not installed');
+	ok(cat.codecs[1].installed === true && cat.codecs[2].installed === null, 'catalog: installed from the map, null when unknown');
+	ok(cat.codecs[3].name == 'G.711' && cat.codecs[3].label == 'G.711 A-law', 'catalog: alaw name and label');
+	ok(cat.codecs[8].label == 'GSM' && cat.codecs[8].name == 'GSM', 'catalog: label defaults to the name');
+	ok(length(filter(cat.codecs, (c) => type(c.name) != 'string' || type(c.label) != 'string')) == 0, 'catalog: every codec named');
+	ok(join(' ', map(cat.providers, (p) => p.id)) == join(' ', keys(voice.PROVIDERS)), 'catalog: every provider');
+	ok(cat.providers[2].label == 'Tata Play Fiber' && join(' ', cat.providers[2].codecs) == 'ulaw alaw', 'catalog: provider codecs');
+	ok(join(' ', cat.auto) == join(' ', voice.AUTO_CODECS) && join(' ', cat.default) == join(' ', voice.DEFAULT_CODECS), 'catalog: auto and default');
+	ok(length(cat.regions) == length(voice.REGIONS) && cat.regions[0].id == 'at' && cat.regions[0].iso == 'AT', 'catalog: regions with ISO codes');
+	ok(length(filter(cat.regions, (r) => r.id == 'uk' && r.iso == 'GB')) == 1, 'catalog: uk is GB');
+	ok(cat.max_accounts == voice.MAX_ACCOUNTS && cat.dtmf_modes == voice.DTMF_MODES && cat.transports == voice.TRANSPORTS, 'catalog: account options');
+	ok(json(sprintf('%J', cat)) != null, 'catalog: plain JSON (no regex or functions)');
+}
+
+/* the codec tables all come from one list */
+{
+	ok(join(' ', keys(voice.CODECS)) == join(' ', keys(voice.CODEC_MODULES)), 'CODEC_MODULES: one per codec');
+	ok(voice.CODEC_MODULES.amrwb == 'codec_amrwb.so' && voice.CODECS.ulaw == 'G.711MuLaw' && voice.CODECS.gsm == 'GSM-FR', 'codec tables: names');
+	ok(join(' ', keys(voice.ASTERISK_CODEC)) == 'amrwb' && voice.ASTERISK_CODEC.amrwb == 'amr-wb', 'ASTERISK_CODEC: only where the name differs');
+	ok(voice.validate_account({ transport: 'sctp' }).errors.transport == 'must be udp, tcp or tls', 'transport message from TRANSPORTS');
+	ok(voice.validate_account({ dtmf_mode: 'x' }).errors.dtmf_mode == 'must be rfc4733, inband, info or auto', 'dtmf message from DTMF_MODES');
+}
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);
