@@ -606,9 +606,13 @@ stage_lint() {
 	addon_kb >/dev/null
 	grep -Eq "^UBI_AT=$UBI_AT_HEX([[:space:]]|\$)" "$TOP/installer/install.sh" ||
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
-	local ua="updater assets after the feeds"
-	if [ -f "$CORTEX_UPDATE_UC" ]; then check_updater_assets; check_release_tag; ua="updater assets"; fi
-	if [ -f "$CORTEX_APP_MK" ]; then check_cortex_depends; ua="$ua, UI depends"; fi
+	# the feed checks only on a feed at the pin: before prepare updates it,
+	# the old checkout is not what this build ships (prepare checks again)
+	local ua="updater assets and UI depends after the feeds"
+	if [ -f "$CORTEX_UPDATE_UC" ] && feed_at_pin; then
+		check_updater_assets; check_release_tag; ua="updater assets"
+		if [ -f "$CORTEX_APP_MK" ]; then check_cortex_depends; ua="$ua, UI depends"; fi
+	fi
 	lint_contract
 	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract"
 }
@@ -657,6 +661,14 @@ changelog_commits() {
 # in this repository's log). The feed is a full clone (src-git-full).
 CORTEX_SPLIT=dcce45e85cd83d34c08796bf815e84cf35cf7cc3
 cortex_pin() { sed -n 's|^src-git-full cortex [^^]*\^\([0-9a-f]*\).*|\1|p'; }
+# the cortex files lint checks are this build's: given by hand (the lint
+# tests), or a feed checked out at configs/feeds.conf's pin
+feed_at_pin() {
+	case $CORTEX_UPDATE_UC in "$OPENWRT_DIR"/feeds/cortex/*) ;; *) return 0 ;; esac
+	local pin
+	pin=$(cortex_pin < "$TOP/configs/feeds.conf")
+	[ -n "$pin" ] && [ "$(git -C "$OPENWRT_DIR/feeds/cortex" rev-parse HEAD 2>/dev/null)" = "$pin" ]
+}
 changelog_cortex() {
 	local prev=$1 old='' new feed=$OPENWRT_DIR/feeds/cortex
 	new=$(cortex_pin <"$TOP/configs/feeds.conf")
