@@ -1,0 +1,39 @@
+const VSTATE = '/var/run/g2425g-voice';
+rm -f /var/run/g2425g-voice/calls.seen
+TRACE=/var/log/asterisk/calltrace.log
+if (r.value.port in [ '80', '443', '8088' ])
+	port: [ 'sip_port', '8089' ],
+	return transport == 'tls' ? '5061' : '5060';
+	source: (v) => v in [ 'ri', 'manual', 'openwrt' ] ? null : 'invalid',
+	return match(t, /\/ws => /) ? true : false;
+	let wp = `wss://${host}:${port}/ws`; ws: '/ws',
+	o.device = `EN75XX/${substr(name, 4)}`;
+	if ((m = match(ch, /^EN75XX\/([0-9]+)/)))
+	return { ok: true, username: 'webphone', password: w.password };
+	for (let f in [ `/tmp/cortex/isp-${dev}.json`, '/tmp/cortex/isp.json' ])
+repo=$(uci -q get cortex-update.main.repo)
+base="https://github.com/$repo/releases/download/$release"
+release=$(sed -n 's/^RELEASE=//p' /etc/g2425g-release)
+ADDON_KB=8000
+	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" "$2" "$(date +%s)" > "$STATE_DIR/state.json.tmp"
+	for led in green:pon green:auth green:wan-online green:voip green:tel-1; do
+	for k in green_pon green_auth green_wan_online green_voip green_tel_1; do
+	let p = popen('/usr/sbin/asterisk -rx "en75xx show lines" 2>/dev/null');
+const ETCDIR = '/var/etc/g2425g-voice/asterisk';
+	if (!fs.access('/var/run/asterisk/asterisk.ctl'))
+	exec /usr/sbin/asterisk -f -U asterisk
+	let p = fs.popen('asterisk -rx "pjsip show registrations"');
+DEV=/dev/en75xx-fxs0
+FW_FILES="$( [ -s "$FW_LIST" ] && cat "$FW_LIST" || echo "DXS_FW.bin DXS_BBD_IBB12.bin")"
+const DXS_FW = [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
+	if (!match(id, /^line[0-9]$/))
+const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
+	filter(voice.REGIONS, (r) => r != 'us-old')
+let port = g('connreq', 'port', '7547');
+	'/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
+const IMS_ENV = '/var/run/g2425g-ims/sip.env';
+	x += ' same => n,Goto(ims-out,${NUM},1)\n';
+	let offer = filter([ 'evs', 'amrwb', 'amr', 'ulaw', 'alaw' ], (c) => ok?.[c] !== false);
+	let srv = match(out, /[ \t]([A-Za-z0-9._-]*\.jio\.com)\.?[ \t]*$/);
+	if (length(n) == 10) return '+91' + n;
+	*) repo=dtechterminal/g2425g-openwrt ;;
