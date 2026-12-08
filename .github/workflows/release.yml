@@ -93,6 +93,7 @@ jobs:
       - name: Host tests (flash tools, installer, drift checks)
         run: |
           ci/test-lint.sh
+          ci/ssot.sh
           make -C tools/flash host
           tools/flash/test-compose.sh
           BUSYBOX=/bin/busybox installer/test.sh
