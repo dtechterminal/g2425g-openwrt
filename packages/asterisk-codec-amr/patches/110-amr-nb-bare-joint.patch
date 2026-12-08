@@ -1,0 +1,39 @@
+From: G-2425G OpenWrt port
+Subject: [PATCH] AMR-NB: a bare allow=amr matches either packing
+
+The joint format needed the same octet-align on both sides, and a bare
+allow=amr (an account's codec list, no SDP behind it) defaults to
+octet-aligned mode 7. A far end that offers only bandwidth-efficient AMR
+(the RFC 4867 default, common on VoLTE interconnects) then never got
+AMR-NB, though the translator packs and unpacks both. When one side has
+no SDP parameters, take the other side's packing and modes; two SDP-backed
+formats still have to agree.
+
+--- a/res/res_format_attr_amr.c
++++ b/res/res_format_attr_amr.c
+@@ -107,14 +107,23 @@
+ 
+ static struct ast_format *amr_getjoint(const struct ast_format *format1, const struct ast_format *format2)
+ {
++	const struct amr_attr *sdp1 = ast_format_get_attribute_data(format1);
++	const struct amr_attr *sdp2 = ast_format_get_attribute_data(format2);
+ 	const struct amr_attr *attr1 = amr_get_attr(format1);
+ 	const struct amr_attr *attr2 = amr_get_attr(format2);
+ 	unsigned int modes = attr1->mode_set & attr2->mode_set;
+ 	struct ast_format *joint;
+ 	struct amr_attr *attr;
+ 
+-	if (attr1->unsupported || attr2->unsupported || !modes ||
+-		attr1->octet_align != attr2->octet_align) {
++	if (attr1->unsupported || attr2->unsupported) {
++		return NULL;
++	}
++	/* One side is a bare allow=amr (no SDP behind it): the translator
++	 * handles both packings and every mode, so the far end decides. */
++	if (!sdp1 || !sdp2) {
++		return ast_format_clone(sdp1 ? format1 : format2);
++	}
++	if (!modes || attr1->octet_align != attr2->octet_align) {
+ 		return NULL;
+ 	}
+ 	joint = ast_format_clone(format1);

@@ -232,6 +232,20 @@ function call_log_state(m) {
 	};
 }
 
+/* whether the running Asterisk serves the web phone's websocket (/ws):
+ * true/false, or null when Asterisk is not running. A /ws that is not
+ * served is a missing module (res_http_websocket), not the certificate */
+function websocket_served() {
+	if (!pid_running('asterisk'))
+		return null;
+
+	let p = popen('/usr/sbin/asterisk -rx "http show status" 2>/dev/null');
+	let t = p?.read('all') ?? '';
+
+	p?.close();
+	return match(t, /\/ws => /) ? true : false;
+}
+
 function status() {
 	let c = cursor();
 	let out = { voice: {}, cwmp: {}, accounts: [], lines: [] };
@@ -290,7 +304,20 @@ function status() {
 		extension: wpv.extension,
 		line_extension: wpv.line_extension,
 		port: +wpv.port,
-		srtp: access('/usr/lib/asterisk/modules/res_srtp.so') ? true : false
+		srtp: access('/usr/lib/asterisk/modules/res_srtp.so') ? true : false,
+		websocket: (wpv.enabled == '1' && (rj?.webphone ?? false)) ? websocket_served() : null
+	};
+
+	/* codecs the installed voice add-on can transcode (Settings > Phone
+	 * marks the others "needs the voice add-on of this release") */
+	out.codecs = {};
+	for (let k, m in voice.CODEC_MODULES)
+		out.codecs[k] = access(`/usr/lib/asterisk/modules/${m}`) ? true : false;
+
+	/* the call trace (main.call_trace): its size; the issue report reads it */
+	out.call_trace = {
+		enabled: (c.get(VCONF, 'main', 'call_trace') ?? '1') != '0',
+		bytes: (stat(voice.CALL_TRACE)?.size ?? 0) + (stat(`${voice.CALL_TRACE}.1`)?.size ?? 0)
 	};
 
 	/* LAN softphone: everything but the password */

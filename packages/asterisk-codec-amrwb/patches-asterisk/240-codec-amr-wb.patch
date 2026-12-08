@@ -1,0 +1,97 @@
+From: G-2425G OpenWrt port
+Subject: [PATCH] Register a built-in AMR-WB format
+
+AMR-WB (3GPP TS 26.171, RFC 4867), RTP clock 16 kHz, 20 ms frames.
+Appended after EVS (230-codec-evs.patch) so the existing codec IDs stay.
+The codec is named "amr-wb" because Asterisk's RTP engine takes the SDP
+encoding name from the codec name in upper case ("AMR-WB/16000"). The
+transcoder and SDP attributes are in asterisk-codec-amrwb, which
+advertises the format only while it is loaded.
+
+--- a/include/asterisk/format_cache.h
++++ b/include/asterisk/format_cache.h
+@@ -224,6 +224,11 @@
+ extern struct ast_format *ast_format_evs;
+ 
+ /*!
++ * \brief Built-in cached AMR-WB format.
++ */
++extern struct ast_format *ast_format_amrwb;
++
++/*!
+  * \brief Built-in cached Codec 2 format.
+  */
+ extern struct ast_format *ast_format_codec2;
+--- a/main/codec_builtin.c
++++ b/main/codec_builtin.c
+@@ -828,6 +828,31 @@
+ 	.get_length = evs_length,
+ };
+ 
++static int amrwb_samples(struct ast_frame *frame)
++{
++	/* One 20 ms frame per RTP packet, as asterisk-codec-amrwb sends;
++	 * the translator rejects anything else. */
++	return frame->datalen >= 1 ? 320 : 0;
++}
++
++static int amrwb_length(unsigned int samples)
++{
++	/* Upper bound: CMR, ToC and a 23.85 kbit/s frame per 20 ms. */
++	return ((samples + 319) / 320) * 62;
++}
++
++static struct ast_codec amrwb = {
++	.name = "amr-wb",
++	.description = "AMR-WB",
++	.type = AST_MEDIA_TYPE_AUDIO,
++	.sample_rate = 16000,
++	.minimum_ms = 20,
++	.maximum_ms = 20,
++	.default_ms = 20,
++	.samples_count = amrwb_samples,
++	.get_length = amrwb_length,
++};
++
+ static struct ast_codec jpeg = {
+ 	.name = "jpeg",
+ 	.description = "JPEG image",
+@@ -1053,6 +1078,7 @@
+ 	res |= CODEC_REGISTER_AND_CACHE_NAMED("silk24", silk24);
+ 	res |= CODEC_REGISTER_AND_CACHE(amr);
+ 	res |= CODEC_REGISTER_AND_CACHE(evs);
++	res |= CODEC_REGISTER_AND_CACHE(amrwb);
+ 
+ 	return res;
+ }
+--- a/main/format_cache.c
++++ b/main/format_cache.c
+@@ -231,6 +231,11 @@
+ struct ast_format *ast_format_evs;
+ 
+ /*!
++ * \brief Built-in cached AMR-WB format.
++ */
++struct ast_format *ast_format_amrwb;
++
++/*!
+  * \brief Built-in cached codec2 format.
+  */
+ struct ast_format *ast_format_codec2;
+@@ -352,6 +357,7 @@
+ 	ao2_replace(ast_format_opus, NULL);
+ 	ao2_replace(ast_format_amr, NULL);
+ 	ao2_replace(ast_format_evs, NULL);
++	ao2_replace(ast_format_amrwb, NULL);
+ 	ao2_replace(ast_format_codec2, NULL);
+ 	ao2_replace(ast_format_jpeg, NULL);
+ 	ao2_replace(ast_format_png, NULL);
+@@ -448,6 +454,8 @@
+ 		ao2_replace(ast_format_amr, format);
+ 	} else if (!strcmp(name, "evs")) {
+ 		ao2_replace(ast_format_evs, format);
++	} else if (!strcmp(name, "amr-wb")) {
++		ao2_replace(ast_format_amrwb, format);
+ 	} else if (!strcmp(name, "jpeg")) {
+ 		ao2_replace(ast_format_jpeg, format);
+ 	} else if (!strcmp(name, "png")) {

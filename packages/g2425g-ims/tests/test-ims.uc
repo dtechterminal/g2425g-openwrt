@@ -160,6 +160,15 @@ ok(index(all, 'P-Access-Network-Info)=GPON') >= 0, 'quirk: P-Access-Network-Info
 ok(index(all, 'P-Preferred-Identity)=') >= 0, 'quirk: P-Preferred-Identity');
 ok(index(all, 'username=FAKESERIAL0001') >= 0, 'quirk: Digest username = serial');
 ok(index(all, 'allow=evs\nallow=amr\n') >= 0, 'quirk: EVS offered first, then AMR');
+{
+	let wb = ims.jio_pjsip_fragment({
+		auth_user: '919000000000', password: 'FAKEPW', public_id: '+919000000000@ims.jio.test',
+		registrar: 'pcscf.example.test:5061', proxy: '[2001:db8::1]:5061',
+		codecs: [ 'evs', 'amr-wb', 'amr', 'ulaw', 'alaw' ]
+	});
+	ok(index(wb.endpoint, 'disallow=all\nallow=evs\nallow=amr-wb\nallow=amr\nallow=ulaw\nallow=alaw\n') >= 0,
+		'codecs: the caller\'s offer order (EVS, AMR-WB, AMR-NB, G.711)');
+}
 ok(index(all, '+91') >= 0, 'quirk: +91 rewrite in dialplan');
 // the password must appear ONLY in the auth section, never in the summary:
 ok(index(frag.auth, 'FAKEPW') >= 0, 'password in auth section');

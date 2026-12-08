@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=asterisk-codec-amr
 PKG_VERSION:=23.2.2
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 AMR_REV:=420ab33f236e15955351e45bf9fbb256228afe21
 PKG_SOURCE:=asterisk-amr-420ab33f.tar.gz

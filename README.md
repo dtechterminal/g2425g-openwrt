@@ -188,9 +188,10 @@ Settings › Phone, in this order:
    this release (for secure media), and the first time you must accept the router's certificate
    on its secure port.
 
-> **Codec licensing.** The voice add-on includes AMR and EVS for IMS voice. EVS is built from
+> **Codec licensing.** The voice add-on includes AMR-NB, AMR-WB and EVS for IMS voice. AMR-WB
+> uses the OpenCORE decoder and VisualOn's encoder (both Apache-2.0). EVS is built from
 > 3GPP's published fixed-point reference code, which carries no licence text of its own.
-> Patent-pooled audio codecs (such as AMR and EVS) may require a licence in some countries; you
+> Patent-pooled audio codecs (such as AMR, AMR-WB and EVS) may require a licence in some countries; you
 > are responsible for any codec licensing that applies to your use.
 
 Details and the shell equivalents: [Phone port guide](notes/install-guide.md#phone-port-fxs).

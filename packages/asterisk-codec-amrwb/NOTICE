@@ -1,0 +1,6 @@
+codec_amrwb and res_format_attr_amrwb are derived from Alexander Traud's
+Asterisk AMR modules (Unlicense, https://github.com/traud/asterisk-amr)
+through this port's AMR-NB modules, and keep the Unlicense. They link
+libopencore-amrwb (OpenCORE AMR-WB decoder, Apache-2.0) and libvo-amrwbenc
+(VisualOn AMR-WB encoder, Apache-2.0). AMR-WB is patent-pooled: users are
+responsible for any codec licensing that applies where they use it.

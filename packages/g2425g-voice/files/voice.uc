@@ -44,8 +44,35 @@ export const CODECS = {
 	ilbc: 'iLBC',
 	opus: 'Opus',
 	amr: 'AMR',
+	amrwb: 'AMR-WB',
 	evs: 'EVS'
 };
+
+/* the default codec order of an account: HD first (EVS, then AMR-WB, then
+ * AMR-NB), G.711 last. One SDP offer lists them all in this order and the
+ * far end picks the first it supports, so EVS -> AMR-WB -> AMR-NB -> G.711
+ * is the fallback. Codecs whose Asterisk module is missing are left out
+ * (render() opts.codecs). */
+export const DEFAULT_CODECS = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
+
+/* UCI codec name -> Asterisk format name, where they differ (Asterisk's RTP
+ * engine takes the SDP name from the format name: "amr-wb" -> AMR-WB) */
+export const ASTERISK_CODEC = { amrwb: 'amr-wb' };
+
+/* UCI codec name -> the Asterisk module that transcodes it */
+export const CODEC_MODULES = {
+	ulaw: 'codec_ulaw.so', alaw: 'codec_alaw.so', g722: 'codec_g722.so', g729: 'codec_g729.so',
+	g726: 'codec_g726.so', gsm: 'codec_gsm.so', ilbc: 'codec_ilbc.so', opus: 'codec_opus.so',
+	amr: 'codec_amr.so', amrwb: 'codec_amrwb.so', evs: 'codec_evs.so'
+};
+
+/* the call trace (main.call_trace): Asterisk's SIP logger, limited to the
+ * requests of a call and their responses (SDP included; responses need
+ * the port's Asterisk patch 250), to CALL_TRACE in tmpfs; the calllog
+ * keeper rotates it at CALL_TRACE_MAX bytes (one older file, CALL_TRACE.1) */
+export const CALL_TRACE = '/var/log/asterisk/calltrace.log';
+export const CALL_TRACE_MAX = 196608;
+export const CALL_TRACE_METHODS = [ 'INVITE', 'ACK', 'CANCEL', 'BYE', 'UPDATE', 'PRACK', 'REFER', 'INFO' ];
 
 export const TRANSPORTS = [ 'udp', 'tcp', 'tls' ];
 /* address family an account registers over; auto: IPv6 when the server
@@ -220,7 +247,7 @@ const ACCOUNT_SPEC = {
 	transport: [ 'transport', 'udp' ],
 	ip_version: [ 'ip_version', 'auto' ],
 	expiry: [ 'expiry', '3600' ],
-	codec: [ 'codec', [ 'alaw', 'ulaw' ] ],
+	codec: [ 'codec', DEFAULT_CODECS ],
 	dtmf_mode: [ 'dtmf_mode', 'rfc4733' ],
 	line: [ 'line', '' ],
 	source: [ 'source', 'manual' ],
@@ -255,7 +282,9 @@ const MAIN_SPEC = {
 	call_log: [ 'enabled', '1' ],
 	/* also keep a copy on flash (CALL_LOG_KEEP) so it survives a reboot:
 	 * written when the service stops and at most hourly, only if it changed */
-	call_log_keep: [ 'enabled', '1' ]
+	call_log_keep: [ 'enabled', '1' ],
+	/* the call trace (CALL_TRACE): the SIP of each call, SDP included */
+	call_trace: [ 'enabled', '1' ]
 };
 
 /* the LAN-only softphone account (section lan_softphone) */
@@ -470,6 +499,11 @@ function custom_include(name) {
  *   opts.ims:               { fragment, account, line } from ims_handoff(),
  *                           or null: the IMS profile takes the place of
  *                           account `account` and serves line `line`
+ *   opts.codecs:            { <codec>: true|false } whether its Asterisk
+ *                           module is installed; codecs marked false are
+ *                           left out of the accounts' offers (an older
+ *                           voice add-on has no EVS/AMR-WB). Missing: no
+ *                           filtering.
  */
 export function render(cfg, opts) {
 	let warnings = [];
@@ -681,10 +715,27 @@ export function render(cfg, opts) {
 			p += `outbound_proxy=${esc(obp)}\n`;
 		p += `expiration=${a.expiry}\nretry_interval=60\nforbidden_retry_interval=600\nfatal_retry_interval=600\nmax_retries=10000\nline=yes\nendpoint=${n}\n\n`;
 
+		/* codecs this Asterisk cannot transcode are left out: an older
+		 * voice add-on has no EVS or AMR-WB format at all, and one
+		 * unknown name in allow= drops the whole endpoint */
+		let codecs = filter(a.codec, (c) => opts?.codecs?.[c] !== false);
+		let missing = filter(a.codec, (c) => opts?.codecs?.[c] === false);
+
+		if (length(missing))
+			push(warnings, `account ${n}: ${join(', ', missing)} left out: ${length(missing) > 1 ? 'their codec modules are' : 'its codec module is'} not installed (install the voice add-on of this release)`);
+		if (!length(codecs)) {
+			codecs = [ 'alaw', 'ulaw' ];
+			push(warnings, `account ${n}: no codec left, using G.711 (alaw, ulaw)`);
+		}
+
 		/* local_merge: offer the account's codecs in the account's order,
 		 * whatever the calling side uses (the default follows the caller:
-		 * a browser call would put PCMU first to an A-law network) */
-		p += `[${n}]\ntype=endpoint\ntransport=${tr}\ncontext=from-${n}\ndisallow=all\nallow=${join(',', a.codec)}\noutgoing_call_offer_pref=local_merge\n`;
+		 * a browser call would put PCMU first to an A-law network).
+		 * incoming: answer with the first of the account's codecs that the
+		 * offer has (Asterisk's default, spelled out) */
+		p += `[${n}]\ntype=endpoint\ntransport=${tr}\ncontext=from-${n}\ndisallow=all\n` +
+			`allow=${join(',', map(codecs, (c) => ASTERISK_CODEC[c] ?? c))}\n` +
+			'outgoing_call_offer_pref=local_merge\nincoming_call_offer_pref=local\n';
 		p += `aors=${n}\nfrom_user=${esc(a.user)}\nfrom_domain=${esc(uri_host(domain))}\n`;
 		if (a.password != '' || a.auth_user != '')
 			p += `outbound_auth=${n}-auth\n`;
@@ -821,8 +872,9 @@ export function render(cfg, opts) {
 			x += 'exten => _[*#].,1,Hangup(28)\n';
 			x += 'exten => _[0-9*#+].,1,NoOp(out via IMS)\n';
 			x += ' same => n,Set(NUM=${FILTER(0-9+,${EXTEN})})\n';
-			x += ' same => n,ExecIf($["${NUM:0:3}" = "+91" & ${LEN(${NUM})} = 13]?Set(NUM=${NUM:3}))\n';
-			x += ' same => n,ExecIf($["${NUM:0:2}" = "91" & ${LEN(${NUM})} = 12]?Set(NUM=${NUM:2}))\n';
+			/* IF() (func_logic), not ExecIf: the add-on has no app_exec */
+			x += ' same => n,Set(NUM=${IF($["${NUM:0:3}" = "+91" & ${LEN(${NUM})} = 13]?${NUM:3}:${NUM})})\n';
+			x += ' same => n,Set(NUM=${IF($["${NUM:0:2}" = "91" & ${LEN(${NUM})} = 12]?${NUM:2}:${NUM})})\n';
 			x += ' same => n,GotoIf($["${NUM}" = "" | "${FILTER(0-9,${NUM})}" != "${NUM}"]?bad)\n';
 			x += ' same => n,Goto(ims-out,${NUM},1)\n';
 			x += ' same => n(bad),Hangup(28)\n';
@@ -918,8 +970,33 @@ export function render(cfg, opts) {
 	/* ---- rtp.conf ---- */
 	let r = header('rtp.conf') + `\n[general]\nrtpstart=${M.rtp_start}\nrtpend=${M.rtp_end}\nstrictrtp=yes\n`;
 
+	/* ---- logger.conf: the stock channels, plus the call trace ---- */
+	let lg = header('logger.conf') + '\n[general]\n' +
+		'; local time with the offset, to match the system log\ndateformat=%F %T %z\n' +
+		'\n[logfiles]\nconsole => notice,warning,error\nmessages.log => notice,warning,error\n';
+
+	/* ---- cli.conf: start the call trace's SIP logger with Asterisk ----
+	 * The trace never touches the dialplan: a missing application there
+	 * (the add-on has no app_stack, so no Gosub or hangup handlers) fails
+	 * the call itself. It is the SIP of each call, SDP included, which
+	 * shows the codec offered, answered and the reason for a failure. */
+	let trace = (M.call_trace == '1');
+	let cli = header('cli.conf');
+
+	if (trace) {
+		/* the SIP logger writes at verbose level */
+		lg += `${replace(CALL_TRACE, /^.*\//, '')} => verbose\n`;
+		cli += '\n; the SIP logger, only for the requests of a call (and their responses)\n[startup_commands]\n';
+		for (let i, m in CALL_TRACE_METHODS)
+			cli += `pjsip set logger ${i ? 'methodadd' : 'method'} ${m} = fully-booted\n`;
+	}
+	lg += custom_include('logger.conf');
+	cli += custom_include('cli.conf');
+
 	let files = {
 		'pjsip.conf': p,
+		'logger.conf': lg,
+		'cli.conf': cli,
 		'extensions.conf': x,
 		'en75xx.conf': e,
 		'rtp.conf': r,

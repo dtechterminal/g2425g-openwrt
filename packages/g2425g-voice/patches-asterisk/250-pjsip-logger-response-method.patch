@@ -1,0 +1,47 @@
+From: G-2425G OpenWrt port
+Subject: [PATCH] res_pjsip_logger: a method filter also matches responses
+
+"pjsip set logger method INVITE" compared every message's
+line.req.method, but a response carries a status line in that union, so
+no response ever matched: the trace had the INVITE and none of its
+100/180/200 (with the SDP answer) or 4xx/5xx. A response now matches by
+the method in its CSeq, as RFC 3261 relates them.
+
+--- a/res/res_pjsip_logger.c
++++ b/res/res_pjsip_logger.c
+@@ -307,12 +307,25 @@
+ 	ao2_unlock(session);
+ }
+ 
++/*! \brief The method a message belongs to: a request's own, a response's
++ * from its CSeq (a response has a status line, not a method) */
++static const pjsip_method *msg_method(const pjsip_msg *msg)
++{
++	const pjsip_cseq_hdr *cseq;
++
++	if (msg->type == PJSIP_REQUEST_MSG) {
++		return &msg->line.req.method;
++	}
++	cseq = pjsip_msg_find_hdr(msg, PJSIP_H_CSEQ, NULL);
++	return cseq ? &cseq->method : pjsip_get_options_method();
++}
++
+ static pj_status_t logging_on_tx_msg(pjsip_tx_data *tdata)
+ {
+ 	char buffer[AST_SOCKADDR_BUFLEN];
+ 
+ 	ao2_rdlock(default_logger);
+-	if (!pjsip_log_test_filter(default_logger, tdata->tp_info.dst_name, tdata->tp_info.dst_port, &tdata->msg->line.req.method)) {
++	if (!pjsip_log_test_filter(default_logger, tdata->tp_info.dst_name, tdata->tp_info.dst_port, msg_method(tdata->msg))) {
+ 		ao2_unlock(default_logger);
+ 		return PJ_SUCCESS;
+ 	}
+@@ -344,7 +357,7 @@
+ 	}
+ 
+ 	ao2_rdlock(default_logger);
+-	if (!pjsip_log_test_filter(default_logger, rdata->pkt_info.src_name, rdata->pkt_info.src_port, &rdata->msg_info.msg->line.req.method)) {
++	if (!pjsip_log_test_filter(default_logger, rdata->pkt_info.src_name, rdata->pkt_info.src_port, msg_method(rdata->msg_info.msg))) {
+ 		ao2_unlock(default_logger);
+ 		return PJ_FALSE;
+ 	}

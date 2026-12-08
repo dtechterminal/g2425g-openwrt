@@ -206,7 +206,9 @@ export function mask_msisdn(n) {
 // Build the Jio pjsip/dialplan config fragments from a provisioned record.
 // `p` is the plain object:
 //   { serial, auth_user, password, realm, public_id, registrar, proxy,
-//     msisdn, bind_ipv6, cipher }
+//     msisdn, bind_ipv6, cipher, codecs }
+// codecs: Asterisk format names in offer order (the caller leaves out the
+// ones whose module is missing); default evs, amr, ulaw, alaw.
 // Returns text fragments for g2425g-voice's generator to splice in. The
 // password is placed ONLY in `auth`; callers must keep that off any log and
 // write it 0600. Returns { error } if required fields are missing.
@@ -218,6 +220,7 @@ export function jio_pjsip_fragment(p) {
 
 	let token = p.token ?? device_token(p.serial);
 	let cipher = p.cipher ?? 'AES128-SHA256';
+	let codecs = (type(p.codecs) == 'array' && length(p.codecs)) ? p.codecs : [ 'evs', 'amr', 'ulaw', 'alaw' ];
 	let bind = p.bind_ipv6 ? `[${p.bind_ipv6}]` : '::';
 	let icsi = '+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"';
 	let instance = token ? `+sip.instance="${token}"` : '';
@@ -237,10 +240,9 @@ export function jio_pjsip_fragment(p) {
 		'transport=transport-ims-tls\n' +
 		'context=ims-in\n' +
 		'disallow=all\n' +
-		'allow=evs\n' +		// EVS first: Jio answers it Jio-to-Jio (HD+)
-		'allow=amr\n' +		// then AMR-NB (IMS); G.711 for the local/FXS leg
-		'allow=ulaw\n' +
-		'allow=alaw\n' +
+		// EVS first: Jio answers it Jio-to-Jio (HD+); then AMR-WB (HD),
+		// AMR-NB (IMS); G.711 for the local/FXS leg
+		join('', map(codecs, (c) => `allow=${c}\n`)) +
 		'100rel=require\n' +
 		'rtp_symmetric=yes\n' +
 		'force_rport=yes\n' +
@@ -278,7 +280,8 @@ export function jio_pjsip_fragment(p) {
 	let dialplan =
 		'[ims-out]\n' +
 		'exten => _X.,1,Set(NUM=${EXTEN})\n' +
-		' same => n,ExecIf($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?Set(NUM=+91${NUM}))\n' +
+		// IF() (func_logic), not ExecIf: the voice add-on has no app_exec
+		' same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?+91${NUM}:${NUM})})\n' +
 		' same => n,Set(PJSIP_HEADER(add,P-Access-Network-Info)=GPON)\n' +
 		` same => n,Set(PJSIP_HEADER(add,P-Preferred-Identity)=<sip:${p.public_id}>)\n` +
 		' same => n,Dial(PJSIP/${NUM}@ims-jio)\n';

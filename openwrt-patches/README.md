@@ -14,7 +14,7 @@ To rebuild the tree:
     ln -s ../configs/files files          # test overlay: early SSH, bootcount
     cp ../configs/feeds.conf feeds.conf   # feeds pinned to the tested revisions
     ./scripts/feeds update -a && ./scripts/feeds install -a
-    install -C -m 0644 ../packages/asterisk-codec-amr/patches-asterisk/*.patch feeds/telephony/net/asterisk/patches/
+    install -C -m 0644 ../packages/*/patches-asterisk/*.patch feeds/telephony/net/asterisk/patches/
     for p in ../packages/*; do ln -s "../$p" package/; done    # Cortex theme and views
     cp ../configs/g2425g-test.diffconfig .config && make defconfig
 

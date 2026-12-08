@@ -46,8 +46,9 @@ import * as voice from 'g2425g.voice';
 const ETCDIR = '/var/etc/g2425g-voice/asterisk';
 const STOCK = '/etc/asterisk';
 const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'cdr.conf', 'cdr_custom.conf',
-	'indications.conf', 'asterisk.conf' ];
-const SRTP_MODULE = '/usr/lib/asterisk/modules/res_srtp.so';
+	'logger.conf', 'cli.conf', 'indications.conf', 'asterisk.conf' ];
+const MODDIR = '/usr/lib/asterisk/modules';
+const SRTP_MODULE = `${MODDIR}/res_srtp.so`;
 const CONF = 'g2425g-voice';
 const DELTA = '/var/run/g2425g-voice/uci-delta';
 const IMS_ENV = '/var/run/g2425g-ims/sip.env';
@@ -80,6 +81,16 @@ function load() {
 }
 
 /* opts.ims for voice.render(), or null; pushes warnings (no values) */
+/* { <codec>: installed } for voice.CODEC_MODULES; null without any codec
+ * module (no Asterisk yet: nothing to filter) */
+function codecs_installed() {
+	let c = {};
+
+	for (let k, m in voice.CODEC_MODULES)
+		c[k] = fs.access(`${MODDIR}/${m}`) ? true : false;
+	return length(filter(values(c), (v) => v)) ? c : null;
+}
+
 function ims_opts(warnings) {
 	let c = cursor();
 
@@ -105,6 +116,14 @@ function ims_opts(warnings) {
 		push(warnings, 'ims: module cortex.ims not available, IMS profile not rendered');
 		return null;
 	}
+
+	/* the IMS offer: EVS, AMR-WB, AMR-NB, then G.711, minus codecs whose
+	 * module is missing (an older add-on has no amr-wb format at all) */
+	let jio = fn;
+	let ok = codecs_installed();
+	let offer = filter([ 'evs', 'amrwb', 'amr', 'ulaw', 'alaw' ], (c) => ok?.[c] !== false);
+
+	fn = (p) => jio({ ...p, codecs: map(offer, (c) => voice.ASTERISK_CODEC[c] ?? c) });
 
 	let r = voice.ims_handoff(mode, env, fn, {
 		account: c.get('g2425g-ims', 'handoff', 'voice_account'),
@@ -345,7 +364,9 @@ let r = voice.render(cfg, {
 	stock_asterisk: fs.readfile(`${STOCK}/asterisk.conf`),
 	etcdir: ETCDIR,
 	ims,
-	webrtc
+	webrtc,
+	/* which codecs this Asterisk can transcode (the add-on's modules) */
+	codecs: codecs_installed()
 });
 
 if (r.webphone)

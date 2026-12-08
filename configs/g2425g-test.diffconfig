@@ -55,6 +55,9 @@ CONFIG_PACKAGE_libopencore-amrwb=m
 # EVS (HD+ on VoLTE/IMS): 3GPP fixed-point code with the DSP ASE operators.
 CONFIG_PACKAGE_asterisk-codec-evs=m
 CONFIG_PACKAGE_libevs-fx=m
+# AMR-WB (HD voice on VoLTE/IMS): OpenCORE decoder, VisualOn encoder.
+CONFIG_PACKAGE_asterisk-codec-amrwb=m
+CONFIG_PACKAGE_libvo-amrwbenc=m
 # 16 kHz <-> 8 kHz: EVS (16 kHz) to the FXS line and G.711 legs.
 CONFIG_PACKAGE_asterisk-codec-resample=m
 CONFIG_PACKAGE_asterisk-pjsip=m

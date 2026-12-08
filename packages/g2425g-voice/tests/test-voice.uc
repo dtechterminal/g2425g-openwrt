@@ -131,6 +131,47 @@ let bas = fx('basic');
 ok(index(bas.files['pjsip.conf'], 'transport-wan') < 0 && length(filter(bas.warnings, (w) => match(w, /no IPv4 address on interface wan/))) == 1, 'no WAN: accounts on the LAN transport, with a warning');
 ok(index(bas.files['extensions.conf'], '[from-sip0]\nexten => _[0-9a-zA-Z*#+].,1,Dial(EN75XX/0,60)') >= 0, 'inbound rings EN75XX/0');
 
+/* codecs: AMR-WB is amr-wb to Asterisk, default order EVS > AMR-WB > AMR-NB > G.711 */
+{
+	let cfg = json(fs.readfile(`${dir}/fixtures/basic.json`));
+	let acc = cfg.accounts[keys(cfg.accounts)[0]];
+
+	delete acc.codec;
+	let d = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' } });
+	ok(index(d.files['pjsip.conf'], 'allow=evs,amr-wb,amr,alaw,ulaw\noutgoing_call_offer_pref=local_merge\nincoming_call_offer_pref=local\n') >= 0,
+		'default codec order: evs, amr-wb, amr, alaw, ulaw');
+
+	let f = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' },
+		codecs: { ulaw: true, alaw: true, amr: true, amrwb: false, evs: false } });
+	ok(index(f.files['pjsip.conf'], 'allow=amr,alaw,ulaw\n') >= 0 &&
+		length(filter(f.warnings, (w) => match(w, /evs, amrwb left out: their codec modules are not installed/))) == 1,
+		'codecs without a module are left out, with a warning');
+
+	acc.codec = [ 'evs' ];
+	let g = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' }, codecs: { evs: false, ulaw: true, alaw: true } });
+	ok(index(g.files['pjsip.conf'], 'allow=alaw,ulaw\n') >= 0 && length(filter(g.warnings, (w) => match(w, /no codec left, using G.711/))) == 1,
+		'no codec left: G.711');
+
+	acc.codec = 'amrwb alaw';
+	ok(index(voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' } }).files['pjsip.conf'], 'allow=amr-wb,alaw\n') >= 0,
+		'amrwb maps to the amr-wb format');
+}
+
+/* the call trace: on by default; the SIP logger only, never the dialplan */
+{
+	ok(index(bas.files['logger.conf'], 'calltrace.log => verbose\n') >= 0 &&
+		index(bas.files['cli.conf'], '[startup_commands]\npjsip set logger method INVITE = fully-booted\npjsip set logger methodadd ACK = fully-booted\n') >= 0 &&
+		index(bas.files['cli.conf'], 'REGISTER') < 0 && index(bas.files['cli.conf'], 'OPTIONS') < 0,
+		'call trace: SIP logger for call requests only');
+
+	let cfg = json(fs.readfile(`${dir}/fixtures/basic.json`));
+	cfg.main.call_trace = '0';
+	let o = voice.render(cfg, { ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' } });
+	ok(index(o.files['logger.conf'], 'calltrace') < 0 && index(o.files['cli.conf'], 'startup_commands') < 0 &&
+		o.files['extensions.conf'] == bas.files['extensions.conf'],
+		'call_trace=0: no trace, and the same dialplan as with it');
+}
+
 let anyr = fx('bind-any');
 ok(index(anyr.files['pjsip.conf'], 'bind=0.0.0.0:5060') >= 0 && index(anyr.files['pjsip.conf'], 'media_address') < 0, 'bind=any');
 ok(index(anyr.files['extensions.conf'], 'exten => 600,') < 0, 'test extensions can be turned off');
@@ -285,7 +326,7 @@ if (h?.fragment) {
 	ok(index(ex, '[line0-out]') >= 0 && index(ex, 'Goto(ims-out,${NUM},1)') >= 0 && index(ex, '[ims-out]') >= 0, 'IMS: line dials out through ims-out');
 	ok(index(ex, 'Set(NUM=${FILTER(0-9+,${EXTEN})})') >= 0 && index(ex, 'FILTER(0-9,${EXTEN})') < 0, 'IMS: dial-out keeps the + of +91 numbers');
 	ok(index(ex, 'exten => _[*#].,1,Hangup(28)') >= 0 && index(ex, 'n(bad),Hangup(28)') >= 0, 'IMS: star/hash-only and unroutable input hang up');
-	ok(index(ex, '?Set(NUM=${NUM:3})') >= 0 && index(ex, '?Set(NUM=${NUM:2})') >= 0, 'IMS: +91 and 91 + 10 digits become the 10 digits ims-out rewrites');
+	ok(index(ex, ']?${NUM:3}:${NUM})})') >= 0 && index(ex, ']?${NUM:2}:${NUM})})') >= 0, 'IMS: +91 and 91 + 10 digits become the 10 digits ims-out rewrites');
 	ok(index(ir.files['modules.conf'], 'noload=res_pjsip_outbound_registration.so') < 0, 'IMS: outbound registration loaded');
 	ok(index(join('\n', ir.warnings), 'fake') < 0 && length(filter(ir.warnings, (w) => match(w, /replaced by the IMS profile/))) == 1, 'IMS: warning names the account only');
 }
@@ -386,6 +427,43 @@ ok(c8?.direction == 'internal' && c8.device == 'line0' && c8.account == null, 'c
 ok(voice.call_party('PJSIP/ims-test-0000000c')?.id == 'ims-test' && voice.call_party('EN75XX/1-00000001')?.id == 'line1' &&
 	voice.call_party('') == null, 'call_party: endpoint names with "-", lines');
 ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_call_log(null)) == 0, 'call log: empty');
+
+/* every dialplan application and function the generator emits must be one
+ * the voice add-on installs: an unknown application fails the call itself
+ * ("No application 'Gosub'" dropped a real incoming call on 2026-12-08).
+ * The lists are the add-on's modules (app_dial, app_echo, app_playtones,
+ * app_playback, app_cdr, pbx_config, func_callerid, func_cdr, func_logic,
+ * func_strings, func_pjsip_*, chan_pjsip) as `core show applications` and
+ * `core show functions` print them on a G-2425G. Not there: app_stack
+ * (Gosub, hangup handlers), app_exec (ExecIf), func_channel (CHANNEL). */
+{
+	const APPS = [ 'Answer', 'Dial', 'Echo', 'Goto', 'GotoIf', 'Hangup', 'NoOp', 'PlayTones', 'StopPlayTones', 'Playback',
+		'Set', 'MSet', 'Wait', 'Ringing', 'Progress', 'Busy', 'Congestion', 'PJSIPHangup' ];
+	const FUNCS = [ 'CALLERID', 'CDR', 'FILTER', 'IF', 'LEN', 'PJSIP_DIAL_CONTACTS', 'PJSIP_HEADER', 'PJSIP_ENDPOINT', 'PJSIP_AOR',
+		'PJSIP_CONTACT', 'REGEX', 'REPLACE', 'TOLOWER', 'TOUPPER', 'TRIM', 'ISNULL', 'EXISTS', 'SET', 'QUOTE' ];
+	let plans = {};
+
+	for (let n in fs.lsdir(`${dir}/expected`) ?? [])
+		plans[n] = fs.readfile(`${dir}/expected/${n}/extensions.conf`) ?? '';
+	if (frag) {
+		let h = voice.ims_handoff('auto', ENV, frag, { account: 'sip0', line: 'line0' });
+		if (h?.fragment)
+			plans.ims = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)),
+				{ ...stock, lan: { ip: '192.168.1.254', cidr: '192.168.1.0/24' }, ims: h }).files['extensions.conf'];
+	}
+
+	let bad = [];
+	for (let n, t in plans) {
+		for (let l in split(t, '\n')) {
+			if (match(l, /^[ \t]*;/)) continue;
+			let a = match(l, /^(exten => [^,]+,[^,]+|[ \t]*same => [^,]+),([A-Za-z]+)\(/);
+			if (a && !(a[2] in APPS)) push(bad, `${n}: application ${a[2]}`);
+			for (let f in match(l, /\$\{([A-Z_]+)\(/g) ?? [])
+				if (!(f[1] in FUNCS)) push(bad, `${n}: function ${f[1]}`);
+		}
+	}
+	ok(length(plans) >= 7 && !length(bad), `dialplan uses only the add-on's applications and functions: ${join('; ', uniq(bad))}`);
+}
 
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
