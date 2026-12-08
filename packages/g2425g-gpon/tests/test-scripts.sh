@@ -119,9 +119,11 @@ run() {
 		cd "$tmp" || exit 1
 		if [ "$tool" = g2425g-fibre ]; then
 			# shellcheck disable=SC1090
-			sh -c '. "$1"; shift; . "$@"' sh "$B/stubs" "$B/g2425g-fibre" > "$F/out" 2>&1
+			sh -c 's=$1 t=$2; shift 2; . "$s"; . "$t"' sh "$B/stubs" "$B/g2425g-fibre" > "$F/out" 2>&1
 		else
-			sh -c '. "$1"; shift; . "$@"' sh "$B/stubs" "$B/$tool.sh" "$@" > "$F/out" 2>&1
+			# dash's "." takes no arguments, so the tool's arguments
+			# are set as the positional parameters before it is sourced
+			sh -c 's=$1 t=$2; shift 2; . "$s"; . "$t"' sh "$B/stubs" "$B/$tool.sh" "$@" > "$F/out" 2>&1
 		fi
 	)
 	rc=$?
