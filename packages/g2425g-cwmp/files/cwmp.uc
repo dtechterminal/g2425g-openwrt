@@ -26,7 +26,12 @@ import { log, pow } from 'math';
  * is recorded and not applied (unless main.apply_all). Reboot,
  * FactoryReset and firmware Download are answered as if done, and not
  * done: the ACS sees success, the router keeps running unchanged */
-export const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
+export const MODES = voice.CWMP_MODES;
+/* main.mode: unset or unknown is MODE_DEFAULT (off); every mode but off
+ * runs the client */
+export const MODE_DEFAULT = voice.CWMP_MODE_DEFAULT;
+export const mode_of = voice.cwmp_mode;
+export const running = voice.cwmp_running;
 
 /* ---------------------------------------------------------------- policy */
 
@@ -37,12 +42,25 @@ export const FIRMWARE = '1 Firmware Upgrade Image';
 export const CONFIG_DOWNLOAD = '3 Vendor Configuration File';
 export const CONFIG_UPLOAD = '1 Vendor Configuration File';
 export const DOWNLOAD_TYPES = [ FIRMWARE, CONFIG_DOWNLOAD ];
-export const UPLOAD_TYPES = [ CONFIG_UPLOAD, '2 Vendor Log File' ];
+export const LOG_UPLOAD = '2 Vendor Log File';
+export const UPLOAD_TYPES = [ CONFIG_UPLOAD, LOG_UPLOAD ];
 export const VOICE_ONLY_MIN_SCHEDULE = voice.CWMP_VOICE_ONLY_MIN;
 /* PeriodicInformInterval bounds (defined in g2425g.voice, which
  * cortex.voice shares; see there) */
 export const PERIODIC_MIN = voice.CWMP_PERIODIC_MIN;
 export const PERIODIC_MAX = voice.CWMP_PERIODIC_MAX;
+export const PERIODIC_DEFAULT = voice.CWMP_INFORM.default;
+/* the connection-request port (connreq.port): { default, min, max } */
+export const CONNREQ_PORT = voice.CWMP_CONNREQ_PORT;
+
+/* connreq.port as the listener, the firewall rule and
+ * ConnectionRequestURL use it: a port number, else the default (a
+ * string) */
+export function cr_port(v) {
+	let p = CONNREQ_PORT;
+
+	return (match('' + (v ?? ''), /^[0-9]+$/) && +v >= p.min && +v <= p.max) ? '' + v : '' + p.default;
+}
 
 /* the periodic inform while the router waits for the customer's PPPoE
  * login (main.auto_mode 'provision', switched on by the ISP's
@@ -52,11 +70,11 @@ export const PERIODIC_MAX = voice.CWMP_PERIODIC_MAX;
 export const WAIT_INTERVAL = voice.CWMP_WAIT_INTERVAL;
 
 /* the interval easycwmpd gets: the configured one, at most WAIT_INTERVAL
- * while waiting for the login; anything invalid is 3600 */
+ * while waiting for the login; anything invalid is PERIODIC_DEFAULT */
 export function inform_interval(interval, mode, auto_mode) {
-	let i = match('' + (interval ?? ''), /^[0-9]+$/) && +interval >= PERIODIC_MIN ? +interval : 3600;
+	let i = match('' + (interval ?? ''), /^[0-9]+$/) && +interval >= PERIODIC_MIN ? +interval : PERIODIC_DEFAULT;
 
-	if (mode == 'provision' && auto_mode == 'provision' && i > WAIT_INTERVAL)
+	if (voice.cwmp_waiting(mode, auto_mode) && i > WAIT_INTERVAL)
 		i = WAIT_INTERVAL;
 
 	return '' + i;
@@ -112,7 +130,7 @@ export function voice_write_allowed(name, dm, voice_only_mgmt) {
  */
 export function guard(req, ctx) {
 	let mode = ctx?.mode;
-	let dm = ctx?.datamodel ?? 'igd';
+	let dm = ctx?.datamodel ?? voice.CWMP_DEFAULTS.datamodel;
 	let m = req?.method;
 	let names = req?.parameters ?? [];
 	let deny = (fault, reason, faults) => ({ allow: false, fault, reason, faults: faults ?? [] });
@@ -121,7 +139,7 @@ export function guard(req, ctx) {
 	 * so the writes themselves are not refused here */
 	let prov = (mode == 'provision');
 
-	if (!(mode in [ 'voice-only', 'provision', 'full' ]))
+	if (!running(mode))
 		return deny('9001', 'cwmp mode is off');
 
 	switch (m) {
@@ -242,6 +260,9 @@ function parse_uint(v, min, max) {
 }
 
 const TRANSPORT_TR = { udp: 'UDP', tcp: 'TCP', tls: 'TLS' };
+/* an account's defaults (g2425g.voice ACCOUNT_SPEC): what a field that is
+ * not set reads as, and what AddObject starts a new account with */
+const ACC_DEFAULT = voice.validate_account({}).value;
 const DTMF_V1 = { rfc4733: 'RFC2833', inband: 'InBand', info: 'SIPInfo', auto: 'RFC2833' };
 const DTMF_V2 = { rfc4733: 'RFC4733', inband: 'InBand', info: 'SIPInfo', auto: 'RFC4733' };
 
@@ -322,7 +343,7 @@ function transport_param(store, name) {
 
 	return {
 		type: T_STR,
-		get: () => TRANSPORT_TR[f.get() || 'udp'],
+		get: () => TRANSPORT_TR[f.get() || ACC_DEFAULT.transport],
 		set: (v) => (lc(v) in voice.TRANSPORTS) ? f.set(lc(v)) : '9007'
 	};
 }
@@ -366,8 +387,8 @@ function expiry_param(store, name) {
 
 	return {
 		type: T_UINT,
-		get: () => f.get() || '3600',
-		set: (v) => parse_uint(v, 60, 86400) != null ? f.set('' + +v) : '9007'
+		get: () => f.get() || ACC_DEFAULT.expiry,
+		set: (v) => voice.validate_account({ expiry: v }).errors.expiry ? '9007' : f.set('' + +v)
 	};
 }
 
@@ -390,7 +411,7 @@ function dtmf_param(store, name, table) {
 
 	return {
 		type: T_STR,
-		get: () => table[f.get() || 'rfc4733'],
+		get: () => table[f.get() || ACC_DEFAULT.dtmf_mode],
 		set: (v) => dtmf_from_tr(v) ? f.set(dtmf_from_tr(v)) : '9007'
 	};
 }
@@ -441,7 +462,7 @@ function line_ref_param(store, name, v1) {
 
 				return n == null ? '9007' : f.set(`line${n - 1}`);
 			}
-			return match(v, /^line[0-9]$/) ? f.set(v) : '9007';
+			return voice.valid_line(v) ? f.set(v) : '9007';
 		}
 	};
 }
@@ -455,7 +476,9 @@ function reg_status(sys, name, v1) {
 
 			if (acc.enabled != '1' || sys.store.voice_main()?.enabled != '1') return 'Disabled';
 			if (st == 'registered') return 'Up';
-			if (st in [ 'rejected', 'unregistered' ]) return 'Error';
+			/* unreachable: registered, but the server stopped answering
+			 * (voice.registrations) */
+			if (st in [ 'rejected', 'unregistered', 'unreachable' ]) return 'Error';
 			/* nothing to register with */
 			if (sys.asterisk_running?.() === false) return 'Error';
 			return 'Registering';
@@ -481,33 +504,42 @@ function mgmt_params(R, sys) {
 		s.set_cwmp(sec, opt, r);
 		return null;
 	};
-	let url_ok = (v) => (length(v) <= 500 && match(v, /^https?:\/\/[^ \t\r\n"<>]+$/)) ? v : null;
-	let txt_ok = (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? v : null;
+	/* g2425g.voice CWMP_FIELD_CHECK; allow_empty: '' clears the value */
+	let field_ok = (name, allow_empty) => (v) => voice.cwmp_field_ok(name, v, allow_empty) ? v : null;
 	let P = `${R}ManagementServer.`;
 	let o = {};
 
-	o[`${P}URL`] = { type: T_STR, get: () => sys.acs_url(), set: w('acs', 'url', url_ok), mgmt: true };
-	o[`${P}Username`] = { type: T_STR, get: () => cw('acs', 'username'), set: w('acs', 'username', txt_ok), mgmt: true };
-	o[`${P}Password`] = { type: T_STR, secret: true, get: () => '', set: w('acs', 'password', txt_ok), mgmt: true };
-	o[`${P}PeriodicInformEnable`] = { type: T_BOOL, get: () => cw('acs', 'periodic_enable') == '0' ? '0' : '1', set: w('acs', 'periodic_enable', parse_bool), mgmt: true, soft: true };
+	o[`${P}URL`] = { type: T_STR, get: () => sys.acs_url(), set: w('acs', 'url', field_ok('acs_url', false)), mgmt: true };
+	o[`${P}Username`] = { type: T_STR, get: () => cw('acs', 'username'), set: w('acs', 'username', field_ok('acs_username', true)), mgmt: true };
+	o[`${P}Password`] = { type: T_STR, secret: true, get: () => '', set: w('acs', 'password', field_ok('acs_password', true)), mgmt: true };
+	o[`${P}PeriodicInformEnable`] = {
+		type: T_BOOL, get: () => voice.cwmp_settings(null, { periodic_enable: cw('acs', 'periodic_enable') }).periodic_enable ? '1' : '0',
+		set: w('acs', 'periodic_enable', parse_bool), mgmt: true
+	};
 	o[`${P}PeriodicInformInterval`] = {
-		type: T_UINT, get: () => cw('acs', 'periodic_interval') || '3600',
+		type: T_UINT, get: () => cw('acs', 'periodic_interval') || '' + PERIODIC_DEFAULT,
 		set: w('acs', 'periodic_interval', (v) => {
 			/* voice-only: no tight loops */
 			return parse_uint(v, periodic_min(sys.mode), PERIODIC_MAX) != null ? '' + +v : null;
 		}),
-		mgmt: true, soft: true
+		mgmt: true
 	};
 	o[`${P}PeriodicInformTime`] = {
 		type: T_DATE, get: () => cw('acs', 'periodic_time') || '0001-01-01T00:00:00Z',
 		set: w('acs', 'periodic_time', (v) => match(v, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:?[0-9]{2})?$/) ? v : null),
-		mgmt: true, soft: true
+		mgmt: true
 	};
 	o[`${P}ParameterKey`] = ro_fn(T_STR, () => cw('acs', 'parameter_key'));
 	o[`${P}ConnectionRequestURL`] = ro_fn(T_STR, () => sys.cr_url());
-	o[`${P}ConnectionRequestUsername`] = { type: T_STR, get: () => cw('connreq', 'username'), set: w('connreq', 'username', (v) => (length(v) <= 256 && match(v, /^[\x21-\x7e]+$/)) ? v : null), mgmt: true, soft: true };
-	o[`${P}ConnectionRequestPassword`] = { type: T_STR, secret: true, get: () => '', set: w('connreq', 'password', (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]+$/)) ? v : null), mgmt: true, soft: true };
+	o[`${P}ConnectionRequestUsername`] = { type: T_STR, get: () => cw('connreq', 'username'), set: w('connreq', 'username', field_ok('cr_username', false)), mgmt: true };
+	o[`${P}ConnectionRequestPassword`] = { type: T_STR, secret: true, get: () => '', set: w('connreq', 'password', field_ok('cr_password', false)), mgmt: true };
 	o[`${P}UpgradesManaged`] = ro(T_BOOL, '0');
+
+	/* the voice-only soft parameters: MGMT_SOFT is their one list */
+	for (let m in MGMT_SOFT) {
+		if (!o[`${P}${m}`]) die(`MGMT_SOFT: no ManagementServer.${m}`);
+		o[`${P}${m}`].soft = true;
+	}
 
 	return o;
 }
@@ -581,7 +613,7 @@ function devinfo_params(R, sys, v1) {
 		type: T_STR,
 		get: () => sys.store.cwmp('acs', 'provisioning_code') ?? '',
 		set: function(v) {
-			if (length(v) > 64 || !match(v, /^[A-Za-z0-9.,_-]*$/)) return '9007';
+			if (!voice.cwmp_field_ok('provisioning_code', v, true)) return '9007';
 			sys.store.set_cwmp('acs', 'provisioning_code', v);
 			return null;
 		},
@@ -595,7 +627,7 @@ function devinfo_params(R, sys, v1) {
 function region_param(sys) {
 	return {
 		type: T_STR,
-		get: () => voice.region_to_iso(sys.store.voice_main()?.region ?? 'us'),
+		get: () => voice.region_to_iso(sys.store.voice_main()?.region ?? voice.TONE_DEFAULT),
 		set: function(v) {
 			let r = voice.region_from_iso(v);
 
@@ -605,6 +637,16 @@ function region_param(sys) {
 		}
 	};
 }
+
+/* what a pushed Wi-Fi name and passphrase may be (IEEE 802.11: an SSID
+ * of 1-32 bytes, a WPA passphrase of 8-63 printable ASCII characters or
+ * 64 hex digits), and the encryptions without a key: a passphrase pushed
+ * to one of those turns on WPA2 (psk2). The web UI checks its own forms
+ * (luci-cortex cortex/set.js). */
+export const SSID_MAX = 32;
+export const PSK_MIN = 8;
+export const PSK_MAX = 63;
+export const OPEN_ENC = [ 'none', 'owe', '' ];
 
 /* "Apply all ISP-pushed settings" (provision mode, main.apply_all=1):
  * the other ISP settings that map onto OpenWrt -- the Wi-Fi network
@@ -616,7 +658,7 @@ function wifi_ssid(sys, sec) {
 		type: T_STR,
 		get: () => sys.store.wifi_get(sec, 'ssid') ?? '',
 		set: function(v) {
-			if (!match(v, /^[^\x01-\x1f\x7f]+$/) || length(v) > 32) return '9007';
+			if (!match(v, /^[^\x01-\x1f\x7f]+$/) || length(v) > SSID_MAX) return '9007';
 			sys.store.set_wifi(sec, 'ssid', v);
 			return null;
 		}
@@ -628,10 +670,10 @@ function wifi_key(sys, sec, hex) {
 		type: T_STR, secret: true,
 		get: () => '',
 		set: function(v) {
-			let okv = hex ? match(v, /^[0-9A-Fa-f]{64}$/) : (length(v) >= 8 && length(v) <= 63 && match(v, /^[\x20-\x7e]+$/));
+			let okv = hex ? match(v, /^[0-9A-Fa-f]{64}$/) : (length(v) >= PSK_MIN && length(v) <= PSK_MAX && match(v, /^[\x20-\x7e]+$/));
 
 			if (!okv) return '9007';
-			if ((sys.store.wifi_get(sec, 'encryption') ?? 'none') in [ 'none', 'owe', '' ])
+			if ((sys.store.wifi_get(sec, 'encryption') ?? 'none') in OPEN_ENC)
 				sys.store.set_wifi(sec, 'encryption', 'psk2');
 			sys.store.set_wifi(sec, 'key', v);
 			return null;
@@ -1050,7 +1092,7 @@ function instances(store) {
  *   tables: multi-instance tables AddObject/DeleteObject may use
  */
 export function model(sys) {
-	let dm = sys.datamodel ?? 'igd';
+	let dm = sys.datamodel ?? voice.CWMP_DEFAULTS.datamodel;
 	let v1 = (dm != 'device');
 	let R = root_of(dm);
 	let V = `${R}Services.VoiceService.1.`;
@@ -1070,7 +1112,7 @@ export function model(sys) {
 	p[`${R}Services.VoiceServiceNumberOfEntries`] = ro(T_UINT, 1);
 	p[`${caps}MaxLineCount`] = ro(T_UINT, voice.MAX_ACCOUNTS);
 	p[`${caps}SignalingProtocols`] = ro(T_STR, 'SIP');
-	p[`${caps}Regions`] = ro(T_STR, join(',', map(filter(voice.REGIONS, (r) => r != 'us-old'), voice.region_to_iso)));
+	p[`${caps}Regions`] = ro(T_STR, join(',', map(filter(voice.REGIONS, (r) => !exists(voice.REGION_ALIASES, r)), voice.region_to_iso)));
 	p[`${caps}X_G2425G_Codecs`] = ro(T_STR, codecs_to_tr(keys(voice.CODECS)));
 
 	if (v1) {
@@ -1115,7 +1157,7 @@ export function model(sys) {
 		p[`${caps}DTMFMethods`] = ro(T_STR, 'InBand,RFC4733,SIPInfo');
 		p[`${V}POTS.Region`] = region_param(sys);
 		p[`${V}POTS.FXSNumberOfEntries`] = ro(T_UINT, 1);
-		p[`${V}POTS.FXS.1.Name`] = ro(T_STR, 'line0');
+		p[`${V}POTS.FXS.1.Name`] = ro(T_STR, voice.DEFAULT_LINE);
 		p[`${S}ClientNumberOfEntries`] = ro(T_UINT, length(inst));
 		p[`${S}NetworkNumberOfEntries`] = ro(T_UINT, length(inst));
 		p[`${V}VoIPProfileNumberOfEntries`] = ro(T_UINT, length(inst));
@@ -1312,10 +1354,14 @@ export function add_object(m, path, sys) {
 
 	if (!name) return { fault: '9004' };
 
+	/* the account defaults, written out (the web UI shows what the ACS
+	 * created); disabled until the ACS enables it, on the phone port */
+	let d = ACC_DEFAULT;
+
 	sys.store.add_account(name, {
 		enabled: '0', instance: '' + (max + 1), source: 'tr069',
-		transport: 'udp', expiry: '3600', codec: [ 'auto' ],
-		dtmf_mode: 'rfc4733', line: 'line0'
+		transport: d.transport, expiry: d.expiry, codec: [ ...d.codec ],
+		dtmf_mode: d.dtmf_mode, line: voice.DEFAULT_LINE
 	});
 
 	return { instance: '' + (max + 1), account: name };
@@ -1430,9 +1476,11 @@ const CAT_RULES = [
 	[ 'device', /\.DeviceInfo\./ ]
 ];
 
+/* dm: the device's root; the voice service is recognised under either */
 export function classify(name, dm) {
-	if (in_voice(name, dm ?? 'igd') || in_voice(name, (dm ?? 'igd') == 'igd' ? 'device' : 'igd'))
-		return 'voice';
+	for (let d in voice.CWMP_DATAMODELS)
+		if (in_voice(name, d))
+			return 'voice';
 
 	for (let r in CAT_RULES)
 		if (match(name, r[1]))
@@ -1557,6 +1605,11 @@ function v4(v) {
 	return m && +m[1] < 256 && +m[2] < 256 && +m[3] < 256 && +m[4] < 256;
 }
 
+/* the VLAN IDs a pushed WAN/IPTV VLAN may have (IEEE 802.1Q) and the
+ * WAN MTU bounds (IPv4 minimum, jumbo maximum) */
+export const VLAN_ID = { min: 1, max: 4094 };
+export const WAN_MTU = { min: 576, max: 9000 };
+
 /* a pushed WAN/IPTV value, normalised for UCI ('' clears), or null */
 export function isp_value(field, v) {
 	v = trim('' + (v ?? ''));
@@ -1582,9 +1635,11 @@ export function isp_value(field, v) {
 		return (length(l) <= 4 && length(filter(l, (x) => !v4(x))) == 0) ? join(' ', l) : null;
 	}
 	case 'mtu': {
-		let n = parse_uint(v, 0, 9000);
+		/* 0 clears it; the web UI's WAN editor has the same bounds
+		 * (luci-cortex cortex/set.js) */
+		let n = parse_uint(v, 0, WAN_MTU.max);
 
-		return n == null ? null : (n == 0 ? '' : (n >= 576 ? '' + n : null));
+		return n == null ? null : (n == 0 ? '' : (n >= WAN_MTU.min ? '' + n : null));
 	}
 	case 'vlan': case 'mvlan': {
 		if (!match(v, /^-?[0-9]{1,5}$/)) return null;
@@ -1592,7 +1647,7 @@ export function isp_value(field, v) {
 		let n = +v;
 
 		/* -1, 0 (priority tagged) and 4095 mean untagged */
-		return (n >= 1 && n <= 4094) ? '' + n : ((n >= -1 && n <= 4095) ? '' : null);
+		return (n >= VLAN_ID.min && n <= VLAN_ID.max) ? '' + n : ((n >= -1 && n <= VLAN_ID.max + 1) ? '' : null);
 	}
 	case 'prio': {
 		if (!match(v, /^-?[0-9]{1,2}$/)) return null;
@@ -1618,7 +1673,7 @@ export function isp_value(field, v) {
  * Never a fault: the ACS always gets a success response.
  */
 export function provision_set(m, name, value, sys) {
-	let cat = classify(name, sys.datamodel ?? 'igd');
+	let cat = classify(name, sys.datamodel ?? voice.CWMP_DEFAULTS.datamodel);
 	let r = { name, cat, secret: is_secret(name) };
 
 	if (!(cat in WANTED) && !sys.apply_all && !provision_mgmt(name))
@@ -1698,6 +1753,46 @@ function svc_list(c) {
 
 function bridged(c) {
 	return match(c?.conn_type ?? '', /Bridged/) != null;
+}
+
+/* The router's network as the ISP's settings are applied to it (the
+ * ucode readers: this module, the data model and g2425g-omci's
+ * omci-apply; shell scripts and C keep their own copy, the names being
+ * fixed by the kernel driver and OpenWrt):
+ *   PON         the fibre port's netdev (gpon-onu's alloc_netdev)
+ *   WAN_ZONE    the firewall zone of the Internet connection (fw4's)
+ *   LAN_BRIDGE  the LAN bridge a default OpenWrt config has
+ *   OLT_IMAGE_DIR  where omcid keeps the configuration images the OLT
+ *               sent (OLT_IMAGE_RE: image<n>, RAM: an ISP's
+ *               pre-configuration file); g2425g-cwmp's init looks there
+ *               before preconfig_dir() (files/cwmp-paths.sh) */
+export const PON = 'pon0';
+export const WAN_ZONE = 'wan';
+export const LAN_BRIDGE = 'br-lan';
+export const OLT_IMAGE_DIR = '/var/run/g2425g-omci/config-images';
+export const OLT_IMAGE_RE = '^image[0-9]$';
+
+/* the persistent pre-configuration files: the copy kept of the OLT's
+ * (from-olt) and any the owner placed (root: a test sandbox, else '') */
+export function preconfig_dir(root) {
+	return `${voice.cwmp_paths(root).etc}/preconfig`;
+}
+
+/* the base port of network.wan (w: its section): eth0, pon0, ... (its
+ * VLAN device's base), or null for none or an alias (@...) */
+export function wan_port(w) {
+	return (w?.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
+}
+
+/* z: a firewall zone section; whether it is the WAN zone */
+export function wan_zone(z) {
+	return z?.name == WAN_ZONE;
+}
+
+/* the bridge of network.lan's device (dev: br-lan, or a VLAN of it such
+ * as br-lan.1), LAN_BRIDGE when it names none */
+export function lan_bridge(dev) {
+	return (type(dev) == 'string' && dev != '') ? split(dev, '.')[0] : LAN_BRIDGE;
 }
 
 /*
@@ -1905,8 +2000,8 @@ export function plan_isp(st, ctx) {
 		note('IGMP proxy turned off by the ISP: multicast not forwarded');
 	else if (up) {
 		out.igmpproxy = { upstream: up };
-		out.fw_rules.isp_iptv_igmp = { '.type': 'rule', name: 'ISP-IPTV-IGMP', src: 'wan', proto: 'igmp', family: 'ipv4', target: 'ACCEPT' };
-		out.fw_rules.isp_iptv_mcast = { '.type': 'rule', name: 'ISP-IPTV-Multicast', src: 'wan', dest: 'lan', proto: 'udp', dest_ip: '224.0.0.0/4', family: 'ipv4', target: 'ACCEPT' };
+		out.fw_rules.isp_iptv_igmp = { '.type': 'rule', name: 'ISP-IPTV-IGMP', src: WAN_ZONE, proto: 'igmp', family: 'ipv4', target: 'ACCEPT' };
+		out.fw_rules.isp_iptv_mcast = { '.type': 'rule', name: 'ISP-IPTV-Multicast', src: WAN_ZONE, dest: 'lan', proto: 'udp', dest_ip: '224.0.0.0/4', family: 'ipv4', target: 'ACCEPT' };
 	}
 
 	/* a VOIP-only connection on its own VLAN */
@@ -2240,8 +2335,10 @@ export function preconfig_plan(pairs, cur) {
 	if (have_user && ppp_user != null && cur.wan_username != ppp_user)
 		push(r.notes, 'the router has its own PPPoE login: the pre-configuration\'s login is not used');
 
+	/* the ACS URL the client accepts (voice.valid_acs_url), and from an
+	 * untrusted file also at most 256 characters, without a login in it */
 	let url = ms('URL');
-	let url_ok = length(url) <= 256 && match(url, /^https?:\/\/[^\/ "<>@]+(\/[^ "<>]*)?$/) != null;
+	let url_ok = voice.valid_acs_url(url) && length(url) <= 256 && match(url, /^https?:\/\/[^\/ "<>@]+(\/[^ "<>]*)?$/) != null;
 
 	if ((acs.url ?? '') == '' && url_ok) {
 		push(r.cwmp, [ 'acs', 'url', url ]);
@@ -2261,28 +2358,29 @@ export function preconfig_plan(pairs, cur) {
 
 	let pc = get('InternetGatewayDevice.DeviceInfo.ProvisioningCode') ?? '';
 
-	if ((acs.provisioning_code ?? '') == '' && match(pc, /^[A-Za-z0-9._-]{1,64}$/))
+	if ((acs.provisioning_code ?? '') == '' && voice.cwmp_field_ok('provisioning_code', pc, false))
 		push(r.cwmp, [ 'acs', 'provisioning_code', pc ]);
 
 	/* the TR-069 switch */
-	let mode = cur?.mode ?? 'off', auto = cur?.auto_mode ?? '';
+	let mode = cur?.mode ?? MODE_DEFAULT, auto = cur?.auto_mode ?? '';
+	let A = voice.CWMP_AUTO;
 	let user = have_user ? cur.wan_username : r.bootstrap_user;
 	let waiting = (user == '' || (r.bootstrap_user != '' && user == r.bootstrap_user));
 	let can_acs = (acs.url ?? '') != '' || url_ok;
 
-	if (auto == 'provision' && mode != 'provision') {
-		r.auto_mode = 'done';	/* the owner changed the mode: theirs from now on */
+	if (auto == A.provision && mode != 'provision') {
+		r.auto_mode = A.done;	/* the owner changed the mode: theirs from now on */
 	}
-	else if (auto == 'provision') {
+	else if (auto == A.provision) {
 		if (!waiting && cur?.wan_up) {
-			r.mode = 'off';
-			r.auto_mode = 'done';
+			r.mode = MODE_DEFAULT;
+			r.auto_mode = A.done;
 			push(r.notes, 'the WAN is up with the customer\'s own PPPoE login: TR-069 back to off');
 		}
 	}
-	else if (auto == '' && mode == 'off' && waiting && can_acs && cur?.auto_provision != '0') {
+	else if (auto == '' && mode == MODE_DEFAULT && waiting && can_acs && cur?.auto_provision != '0') {
 		r.mode = 'provision';
-		r.auto_mode = 'provision';
+		r.auto_mode = A.provision;
 		push(r.notes, 'no PPPoE login of the customer yet: TR-069 provision mode until the ISP sends it');
 	}
 

@@ -3,7 +3,7 @@
 //
 // /usr/libexec/g2425g-cwmp/diag <ping|trace>: runs the IPPing or
 // TraceRoute diagnostics the ACS requested (g2425g.cwmp diag_params,
-// stored in /var/run/g2425g-cwmp/diag-<kind>.json by the data-model
+// stored in diag-<kind>.json in the state dir by the data-model
 // script), stores the results there and asks easycwmpd for an Inform
 // with "8 DIAGNOSTICS COMPLETE", after which the ACS reads them.
 // Started in the background by cwmp-dm.uc (start-stop-daemon -b).
@@ -15,10 +15,11 @@
 
 import * as fs from 'fs';
 import * as ubusmod from 'ubus';
+import * as voice from 'g2425g.voice';
 import * as cwmp from 'g2425g.cwmp';
 
 const ROOT = getenv('G2425G_CWMP_TEST_ROOT') ?? '';
-const STATE = `${ROOT}/var/run/g2425g-cwmp`;
+const STATE = voice.cwmp_paths(ROOT).state;
 const kind = ARGV[0];
 
 function logmsg(msg) {

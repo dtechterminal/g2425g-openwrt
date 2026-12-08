@@ -450,6 +450,41 @@ for (let f in [ `${ROOT}/syslog.log`, `${ROOT}/var/run/g2425g-cwmp/pushed.log` ]
 	ok(r[0]?.value == 'EXAMPLE-SW-1' && rev != 'EXAMPLE-SW-1', `identity: manual SoftwareVersion reported (${sprintf('%J', r)})`);
 }
 
+/* ConnectionRequestURL: the port the listener and the firewall rule use
+ * (cwmp.cr_port: 1-65535, else 7547), on main.interface (unset: wan) */
+{
+	const CR = `${IGD}ManagementServer.ConnectionRequestURL`;
+
+	for (let t in [ [ 'abc', '7547' ], [ '70000', '7547' ], [ null, '7547' ], [ '8080', '8080' ] ]) {
+		reset(false);
+		let fx = uci();
+
+		if (t[0] == null) delete fx['g2425g-cwmp'].connreq.port;
+		else fx['g2425g-cwmp'].connreq.port = t[0];
+		fx['g2425g-cwmp'].main.interface = '';
+		fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+
+		let r = dm([ { command: 'get', class: 'value', parameter: CR } ]);
+
+		ok(r[0]?.value == `http://192.0.2.10:${t[1]}/`, `ConnectionRequestURL with connreq.port '${t[0]}' (${r[0]?.value})`);
+	}
+}
+
+/* Upload: only the FileTypes cwmp.UPLOAD_TYPES names, matched exactly */
+{
+	reset(false);
+	let fx = uci();
+
+	fx['g2425g-cwmp'].main.mode = 'full';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+
+	let r = dm([ { command: 'upload', url: 'http://192.0.2.1/up', file_type: '3 Vendor Configuration File' } ]);
+
+	ok(r[0]?.fault_code == '9003', `Upload of a FileType not in the list: 9003 (${sprintf('%J', r)})`);
+	r = dm([ { command: 'upload', url: 'http://192.0.2.1/up', file_type: 'X 2 Vendor Log File' } ]);
+	ok(r[0]?.fault_code == '9003', `Upload of a FileType that only contains a listed one: 9003 (${sprintf('%J', r)})`);
+}
+
 system(`rm -rf '${ROOT}'`);
 print(`g2425g-cwmp data model: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

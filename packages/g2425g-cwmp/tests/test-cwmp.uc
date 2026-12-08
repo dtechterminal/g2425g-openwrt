@@ -784,5 +784,97 @@ ok(cwmp.inform_interval('14400', 'provision', 'done') == '14400' && cwmp.inform_
 ok(cwmp.inform_interval('abc', 'off', '') == '3600' && cwmp.inform_interval(null, 'off', '') == '3600' && cwmp.inform_interval('1', 'off', '') == '3600',
 	'inform_interval: invalid or too short -> 3600');
 
+/* --------------------------------- shared facts (g2425g.voice, network) */
+
+ok(cwmp.mode_of(null) == 'off' && cwmp.mode_of('') == 'off' && cwmp.mode_of('bogus') == 'off' && cwmp.mode_of('full') == 'full',
+	'mode_of: unset or unknown main.mode is off');
+ok(!cwmp.running(null) && !cwmp.running('off') && !cwmp.running('bogus') && cwmp.running('voice-only') && cwmp.running('provision') &&
+   cwmp.running('full'), 'running: every mode but off');
+ok(!cwmp.guard({ method: 'GetRPCMethods' }, { datamodel: 'igd' }).allow, 'guard: an unset mode is off');
+ok(cwmp.cr_port('7547') == '7547' && cwmp.cr_port('1') == '1' && cwmp.cr_port('65535') == '65535' && cwmp.cr_port('0') == '7547' &&
+   cwmp.cr_port('65536') == '7547' && cwmp.cr_port('abc') == '7547' && cwmp.cr_port(null) == '7547' && cwmp.cr_port('') == '7547',
+	'cr_port: 1-65535, else 7547');
+ok(cwmp.PERIODIC_DEFAULT == 3600 && cwmp.inform_interval(null, 'full', '') == '' + cwmp.PERIODIC_DEFAULT, 'PeriodicInformInterval default');
+ok(cwmp.PON == 'pon0' && cwmp.WAN_ZONE == 'wan' && cwmp.LAN_BRIDGE == 'br-lan', 'network names');
+ok(cwmp.wan_port({ device: 'pon0.100' }) == cwmp.PON && cwmp.wan_port({ device: 'eth0' }) == 'eth0' && cwmp.wan_port({ device: '@wan' }) == null &&
+   cwmp.wan_port({}) == null && cwmp.wan_port(null) == null, 'wan_port: the base device of network.wan');
+ok(cwmp.wan_zone({ name: 'wan' }) && !cwmp.wan_zone({ name: 'lan' }) && !cwmp.wan_zone(null), 'wan_zone');
+ok(cwmp.lan_bridge('br-lan') == 'br-lan' && cwmp.lan_bridge('br-lan.1') == 'br-lan' && cwmp.lan_bridge(null) == cwmp.LAN_BRIDGE &&
+   cwmp.lan_bridge('') == cwmp.LAN_BRIDGE && cwmp.lan_bridge('br-home') == 'br-home', 'lan_bridge: network.lan\'s bridge, br-lan by default');
+ok(cwmp.OLT_IMAGE_DIR == '/var/run/g2425g-omci/config-images' && cwmp.preconfig_dir() == '/etc/g2425g-cwmp/preconfig' &&
+   cwmp.preconfig_dir('/x') == '/x/etc/g2425g-cwmp/preconfig', 'pre-configuration directories');
+ok(cwmp.LOG_UPLOAD in cwmp.UPLOAD_TYPES && cwmp.CONFIG_UPLOAD in cwmp.UPLOAD_TYPES && length(cwmp.UPLOAD_TYPES) == 2, 'Upload FileTypes');
+ok(cwmp.isp_value('mtu', '9000') == '9000' && cwmp.isp_value('mtu', '9001') == null && cwmp.isp_value('mtu', '576') == '576' &&
+   cwmp.isp_value('mtu', '575') == null && cwmp.isp_value('mtu', '0') == '', 'WAN MTU 576-9000, 0 clears');
+ok(cwmp.isp_value('vlan', '1') == '1' && cwmp.isp_value('vlan', '4094') == '4094' && cwmp.isp_value('vlan', '4095') == '' &&
+   cwmp.isp_value('vlan', '0') == '' && cwmp.isp_value('vlan', '-1') == '' && cwmp.isp_value('vlan', '4096') == null, 'VLAN 1-4094, -1/0/4095 untagged');
+
+/* the voice parameters: expiry range, defaults, AddObject, unreachable */
+{
+	let st = mkstore(INIT);
+	let sys = mksys(st, 'igd');
+	let V = `${IGD}Services.VoiceService.1.VoiceProfile.1.`;
+	let set = (n, val) => cwmp.set_value(cwmp.model(sys), n, val, sys);
+	let get = (n) => cwmp.get_values(cwmp.model(sys), n).values?.[0]?.[1];
+
+	ok(get(`${V}SIP.RegisterExpires`) == '3600', 'RegisterExpires: unset reads as 3600');
+	ok(set(`${V}SIP.RegisterExpires`, '59') == '9007' && set(`${V}SIP.RegisterExpires`, '86401') == '9007' &&
+	   set(`${V}SIP.RegisterExpires`, '') == '9007' && set(`${V}SIP.RegisterExpires`, 'x') == '9007', 'RegisterExpires: out of 60-86400 is 9007');
+	ok(set(`${V}SIP.RegisterExpires`, '60') == null && st.db.accounts.sip0.expiry == '60' &&
+	   set(`${V}SIP.RegisterExpires`, '086400') == null && st.db.accounts.sip0.expiry == '86400', 'RegisterExpires: 60 and 86400 taken');
+	ok(get(`${V}SIP.RegistrarServerTransport`) == 'UDP' && get(`${V}DTMFMethod`) == 'RFC2833', 'transport and DTMF defaults');
+	ok(get(`${V}Line.1.PhyReferenceList`) == '1', 'line0 is FXS 1');
+
+	let a = cwmp.add_object(cwmp.model(sys), `${IGD}Services.VoiceService.1.VoiceProfile.`, sys);
+	let n = st.db.accounts[a.account];
+
+	ok(sprintf('%J', n) == sprintf('%J', { enabled: '0', instance: '3', source: 'tr069', transport: 'udp', expiry: '3600', codec: [ 'auto' ],
+		dtmf_mode: 'rfc4733', line: 'line0' }), `AddObject: the account defaults (${sprintf('%J', n)})`);
+
+	sys.registration = (x) => x == 'sip0' ? 'unreachable' : null;
+	st.db.accounts.sip0.enabled = '1';
+	ok(get(`${V}Line.1.Status`) == 'Error', 'a registered line whose server stopped answering is Error');
+
+	let d = cwmp.model(mksys(mkstore(INIT), 'device'));
+
+	ok(d.params[`${DEV}Services.VoiceService.1.POTS.FXS.1.Name`].get() == 'line0', 'device: FXS 1 is line0');
+	ok(index(cwmp.model(sys).params[`${IGD}Services.VoiceService.1.Capabilities.Regions`].get(), 'US') >= 0 &&
+	   length(split(cwmp.model(sys).params[`${IGD}Services.VoiceService.1.Capabilities.Regions`].get(), ',')) ==
+	   length(filter(split(cwmp.model(sys).params[`${IGD}Services.VoiceService.1.Capabilities.Regions`].get(), ','), (r) => r != '')),
+	   'Regions: no empty entries');
+}
+
+/* voice-only with voice_only_mgmt: exactly MGMT_SOFT is writable under
+ * ManagementServer */
+{
+	let sys = { ...mksys(mkstore(INIT), 'igd'), voice_only_mgmt: true };
+	let m = cwmp.model(sys);
+	let P = `${IGD}ManagementServer.`;
+	let w = map(filter(cwmp.get_names(m, P, '1', sys).names, (x) => x[1] == '1'), (x) => substr(x[0], length(P)));
+
+	ok(sprintf('%J', sort(w)) == sprintf('%J', sort([ ...cwmp.MGMT_SOFT ])), `voice-only soft ManagementServer parameters (${join(' ', w)})`);
+	sys.voice_only_mgmt = false;
+	ok(length(filter(cwmp.get_names(m, P, '1', sys).names, (x) => x[1] == '1')) == 0, 'voice-only without voice_only_mgmt: none writable');
+}
+
+/* the pre-configuration: the ACS URL the client accepts, the
+ * provisioning code as the ACS may set it */
+{
+	let pc = (url, code) => cwmp.preconfig_plan([ [ `${IGD}ManagementServer.URL`, url ], [ `${IGD}DeviceInfo.ProvisioningCode`, code ?? '' ] ],
+		{ mode: 'off', acs: {}, connreq: {} });
+	let has = (r, o) => length(filter(r.cwmp, (x) => x[1] == o)) > 0;
+
+	ok(has(pc('http://acs.example.net/cwmp'), 'url'), 'preconfig: an http URL taken');
+	ok(!has(pc('http://acs.example.net/cw\tmp'), 'url'), 'preconfig: a URL with a tab refused (render would refuse it)');
+	ok(!has(pc('http://user@acs.example.net/'), 'url'), 'preconfig: no login in the URL');
+	ok(!has(pc('http://acs.example.net/' + substr(sprintf('%0300d', 0), 0, 240)), 'url'), 'preconfig: at most 256 characters');
+	ok(has(pc('http://acs.example.net/', 'EXMP,TWO'), 'provisioning_code') && !has(pc('http://acs.example.net/', 'a b'), 'provisioning_code'),
+		'preconfig: the provisioning code by the ACS\'s rule (a comma list)');
+	let r = pc('http://acs.example.net/');
+	ok(r.mode == 'provision' && r.auto_mode == 'provision', 'preconfig: mode unset is off: switched to provision');
+	r = cwmp.preconfig_plan([], { acs: { url: 'http://acs.example.net/' }, connreq: {} });
+	ok(r.mode == 'provision', 'preconfig: an unset mode is off');
+}
+
 print(`g2425g-cwmp: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

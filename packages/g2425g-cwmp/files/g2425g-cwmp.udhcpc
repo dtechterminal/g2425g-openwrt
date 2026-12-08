@@ -15,11 +15,13 @@ bound|renew) ;;
 *) exit 0 ;;
 esac
 
+# STATE, DHCP_ACS_URL, cwmp_running
+. /usr/share/g2425g-cwmp/paths.sh
+
 [ "$(uci -q get g2425g-cwmp.acs.discovery)" = dhcp ] || exit 0
 [ "$INTERFACE" = "$(uci -q get g2425g-cwmp.main.interface || echo wan)" ] || exit 0
 [ -n "$opt43" ] || exit 0
 
-STATE=/var/run/g2425g-cwmp
 url=""
 
 # busybox passes unknown options as hex; plain text is accepted too
@@ -59,8 +61,8 @@ case "$url" in
 esac
 
 mkdir -p "$STATE"
-[ "$(cat "$STATE/dhcp_acs_url" 2>/dev/null)" = "$url" ] && exit 0
-printf '%s\n' "$url" > "$STATE/dhcp_acs_url"
+[ "$(cat "$DHCP_ACS_URL" 2>/dev/null)" = "$url" ] && exit 0
+printf '%s\n' "$url" > "$DHCP_ACS_URL"
 logger -t g2425g-cwmp "ACS URL received by DHCP option 43 on $INTERFACE"
-[ "$(uci -q get g2425g-cwmp.main.mode)" = off ] || /etc/init.d/g2425g-cwmp reload
+cwmp_running "$(uci -q get g2425g-cwmp.main.mode)" && /etc/init.d/g2425g-cwmp reload
 exit 0
