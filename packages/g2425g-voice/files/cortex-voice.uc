@@ -436,6 +436,28 @@ function status() {
 			lan_source: r.lan_source ?? ''
 		};
 		out.cwmp.identity = { source: i.source ?? 'ri' };
+
+		/* one-shot provisioning of a fresh router (cwmp.preconfig_plan):
+		 * the ISP's pre-configuration set up the fibre WAN with its
+		 * bootstrap login and switched TR-069 on until the ISP sends the
+		 * customer's own login (main.auto_mode 'provision'); 'done' once
+		 * it came. provider: whose file the fibre network pushed. */
+		let names = [];
+
+		if (c.load('g2425g-omci'))
+			c.foreach('g2425g-omci', 'image', (s) => {
+				if (+(s.instance ?? 0) >= 2 && (s.version ?? '') != '') push(names, s.version);
+			});
+
+		let prov = voice.preconfig_provider(names);
+
+		out.cwmp.provisioning = {
+			waiting: m.auto_mode == 'provision' && out.cwmp.mode == 'provision',
+			done: m.auto_mode == 'done',
+			provider: prov,
+			provider_label: prov ? voice.PROVIDERS[prov].label : null,
+			interval: voice.CWMP_WAIT_INTERVAL
+		};
 	}
 
 	out.cwmp.running = pid_running('easycwmpd');

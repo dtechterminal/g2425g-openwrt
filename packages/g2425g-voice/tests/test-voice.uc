@@ -176,6 +176,11 @@ ok(index(bas.files['extensions.conf'], '[from-sip0]\nexten => _[0-9a-zA-Z*#+].,1
 		'amrwb maps to the amr-wb format');
 }
 
+/* the provider of the configuration file the fibre network pushed */
+ok(voice.preconfig_provider([ 'EXAMPLE01', 'PRETSKY005' ]) == 'tataplay' && voice.preconfig_provider([ 'PRETSKY' ]) == null &&
+   voice.preconfig_provider([]) == null && voice.preconfig_provider(null) == null && voice.preconfig_provider([ 1, null ]) == null,
+	'preconfig_provider: by the pushed file name');
+
 /* the call trace: on by default; the SIP logger only, never the dialplan */
 {
 	ok(index(bas.files['logger.conf'], 'calltrace.log => verbose\n') >= 0 &&

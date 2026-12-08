@@ -67,8 +67,21 @@ export const PROVIDERS = {
 	airtel: { label: 'Airtel', codecs: [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ],
 		hosts: /(^|\.)airtel\.(in|com)$/, asns: [ 9498, 24560, 45609 ], name: /airtel|bharti/i },
 	tataplay: { label: 'Tata Play Fiber', codecs: [ 'ulaw', 'alaw' ],
-		hosts: null, asns: [ 134674 ], name: /tata ?(play|sky)/i }
+		hosts: null, asns: [ 134674 ], name: /tata ?(play|sky)/i, preconfig: /^PRETSKY[0-9]/ }
 };
+
+/* the provider whose configuration file the fibre network pushed (names:
+ * the versions of g2425g-omci images 2..5, e.g. a Nokia OLT's
+ * pre-configuration), or null. Known before the Internet is up, unlike
+ * the ISP lookup. */
+export function preconfig_provider(names) {
+	for (let n in names ?? [])
+		for (let p, d in PROVIDERS)
+			if (d.preconfig && type(n) == 'string' && match(n, d.preconfig))
+				return p;
+
+	return null;
+}
 export const AUTO_CODECS = [ 'amrwb', 'amr', 'alaw', 'ulaw' ];
 
 /* the provider of an account: by its server names first, then by the ISP
@@ -151,6 +164,9 @@ export const CALL_LOG_FORMAT = '1,' + join(',', map(CALL_LOG_FIELDS, (f) =>
  * gets no tight loops. */
 export const CWMP_PERIODIC_MIN = 30;
 export const CWMP_PERIODIC_MAX = 604800;
+/* the periodic inform while a fresh router waits for the customer's
+ * PPPoE login (g2425g-cwmp inform_interval) */
+export const CWMP_WAIT_INTERVAL = 300;
 export const CWMP_VOICE_ONLY_MIN = 300;
 
 export function cwmp_periodic_min(mode) {

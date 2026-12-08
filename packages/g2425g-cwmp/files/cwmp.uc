@@ -49,7 +49,7 @@ export const PERIODIC_MAX = voice.CWMP_PERIODIC_MAX;
  * pre-configuration): the ISP's backend hands the login to the next
  * session once its installer or support asks for it, and the
  * pre-configuration's own interval is hours (Tata Play: 4 h) */
-export const WAIT_INTERVAL = 300;
+export const WAIT_INTERVAL = voice.CWMP_WAIT_INTERVAL;
 
 /* the interval easycwmpd gets: the configured one, at most WAIT_INTERVAL
  * while waiting for the login; anything invalid is 3600 */

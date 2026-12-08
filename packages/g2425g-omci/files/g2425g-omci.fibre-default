@@ -1,0 +1,25 @@
+#!/bin/sh
+# One-shot provisioning of a fresh router: the fibre is the Internet by
+# default. With a WAN on the fibre port the ONU registers at boot, the
+# ISP's OLT pushes its configuration files, and the TR-069 client takes
+# the WAN, the voice VLAN and the ACS from the pre-configuration (Tata
+# Play: a bootstrap login that reaches only the ACS), then waits for the
+# customer's own login from the ACS (g2425g-cwmp, check-in every 5 min).
+#
+# Only on a router that was never set up: no network.wan yet and the
+# setup wizard not done (82_luci-cortex-setup decides that first: a dev
+# image, a set password or a customised configuration counts as set
+# up). The setup wizard can still move the Internet to a LAN port.
+[ "$(uci -q get cortex.setup.done)" = 1 ] && exit 0
+uci -q get network.wan >/dev/null && exit 0
+# R: a fixture root for the host test (tests/test-fibre-default.sh)
+R=${G2425G_TEST_ROOT:-}
+[ -x "$R/etc/init.d/g2425g-fibre" ] || exit 0
+
+uci set network.wan=interface
+uci set network.wan.device=pon0
+uci set network.wan.proto=dhcp
+uci commit network
+uci set g2425g-omci.main.enabled=1
+uci commit g2425g-omci
+exit 0

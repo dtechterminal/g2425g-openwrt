@@ -73,3 +73,6 @@ if [ -x "$U/bin/ucode" ]; then
 else
 	echo "apply: SKIPPED (no host ucode in $U)"
 fi
+
+# ---- 5. the first-boot fibre default (one-shot provisioning) ---------
+sh "$here/test-fibre-default.sh"
