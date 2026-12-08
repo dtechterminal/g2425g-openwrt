@@ -373,7 +373,7 @@ struct dp *dp_build(struct omci_ctx *ctx)
 	/* the first configured router UNI the OLT built a bridge on; failing
 	 * that, any UNI with a bridge port (an OLT that puts the router behind
 	 * the VEIP, e.g. 0x0e01, instead of PPTP 0x0101) */
-	dp->uni = ctx->cfg.nrouter_uni ? ctx->cfg.router_uni[0] : 0x0101;
+	dp->uni = ctx->cfg.nrouter_uni ? ctx->cfg.router_uni[0] : OMCI_ROUTER_UNI_DEFAULT;
 	for (unsigned i = 0; i < ctx->cfg.nrouter_uni && !bp; i++)
 		if ((bp = bridge_port_of(ctx, ctx->cfg.router_uni[i])))
 			dp->uni = ctx->cfg.router_uni[i];
@@ -463,7 +463,7 @@ void dp_json(const struct dp *dp, FILE *f)
 	static const char *const dir[] = { "?", "upstream", "downstream", "bidirectional" };
 	static const char *const role[] = { "unicast", "broadcast", "multicast" };
 
-	fprintf(f, "{\"version\":1,\"device\":\"pon0\",\"provisioned\":%s,\"mib_data_sync\":%u,"
+	fprintf(f, "{\"version\":1,\"device\":\"" G2425G_PON_NETDEV "\",\"provisioned\":%s,\"mib_data_sync\":%u,"
 		"\"uni\":%u,\"bridge\":%u,", dp->bridge && dp->ngem ? "true" : "false", dp->mib_sync, dp->uni,
 		dp->bridge);
 	fputs("\"tconts\":[", f);
@@ -519,7 +519,7 @@ void dp_json(const struct dp *dp, FILE *f)
 		fprintf(f, "%d", dp->inet_vid);
 	else
 		fputs("null", f);
-	fprintf(f, ",\"device\":\"pon0%s", dp->inet_vid >= 0 ? "." : "");
+	fprintf(f, ",\"device\":\"" G2425G_PON_NETDEV "%s", dp->inet_vid >= 0 ? "." : "");
 	if (dp->inet_vid >= 0)
 		fprintf(f, "%d", dp->inet_vid);
 	fprintf(f, "\",\"proto\":\"%s\",\"omci\":%s,\"network_vid\":", dp->inet_proto,
@@ -530,7 +530,7 @@ void dp_json(const struct dp *dp, FILE *f)
 		fputs("null", f);
 	fputc('}', f);
 	if (dp->wan2_vid > 0)
-		fprintf(f, ",{\"name\":\"wan2\",\"vid\":%d,\"device\":\"pon0.%d\",\"proto\":\"%s\","
+		fprintf(f, ",{\"name\":\"wan2\",\"vid\":%d,\"device\":\"" G2425G_PON_NETDEV ".%d\",\"proto\":\"%s\","
 			"\"service\":\"%s\",\"omci\":%s%s}",
 			dp->wan2_vid, dp->wan2_vid, dp->wan2_proto, dp->wan2_service, dp->wan2_omci ? "true" : "false",
 			dp->wan2_omci ? "" : ",\"note\":\"no OLT rule passes this VLAN (local setting)\"");

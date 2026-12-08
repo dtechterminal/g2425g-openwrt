@@ -47,6 +47,10 @@ typedef uint32_t __u32;
 #endif
 
 #define G2425G_OMCI_DEV			"/dev/g2425g-omci"
+/* the router side of the GEM ports: the netdev gpon-onu creates and the
+ * device omcid's datapath.json names (shell and ucode: g2425g-gpon's
+ * gpon.sh GPON_NETDEV, g2425g.cwmp PON; ci/ssot.d/hw-fibre.sh) */
+#define G2425G_PON_NETDEV		"pon0"
 #define G2425G_OMCI_API_VERSION		1
 #define G2425G_OMCI_BASELINE_LEN	48
 #define G2425G_OMCI_MAX_FRAME		1980

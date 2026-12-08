@@ -132,6 +132,13 @@ struct override {
 #define MAX_ROUTER_UNI	4
 #define MAX_OVERRIDE	32
 #define NLAN		4
+/* the defaults config_defaults() starts from (config.c): omcid's state
+ * directory, where it keeps the configuration images the OLT pushed
+ * (g2425g.cwmp OLT_IMAGE_DIR = OMCI_STATE_DIR "/" OMCI_CONFIG_IMAGES), and
+ * the UNI the OLT builds the router's service on (stock: PPTP 0x0101) */
+#define OMCI_STATE_DIR		"/var/run/g2425g-omci"
+#define OMCI_CONFIG_IMAGES	"config-images"
+#define OMCI_ROUTER_UNI_DEFAULT	0x0101
 
 struct config {
 	char root[200];			/* path prefix for tests ("" on the box) */
