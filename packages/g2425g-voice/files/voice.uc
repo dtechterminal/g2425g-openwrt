@@ -260,6 +260,9 @@ export const IP_VERSIONS = [ 'auto', '4', '6' ];
 export const DTMF_MODES = [ 'rfc4733', 'inband', 'info', 'auto' ];
 export const SOURCES = [ 'manual', 'tr069' ];
 export const MAX_ACCOUNTS = 4;
+/* accounts kept in the config, enabled or not: the most the web UI
+ * (cortex.voice) or the ISP (TR-069 AddObject) can add */
+export const MAX_ACCOUNT_SECTIONS = MAX_ACCOUNTS * 2;
 /* the echo test and the test tone (main.test_extensions), in this order */
 export const TEST_EXTENSIONS = [ '600', '601' ];
 

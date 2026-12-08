@@ -83,9 +83,11 @@ change to one copy must be made to every copy, and tested on a router**:
   `05_wait_lan`, `81_g2425g_ppe_latch`, the PPE watchdog, `96-g2425g-ppe`.
 - FXS device-tree nodes, driver binding and DXS firmware names: the fxs
   dtsi, patch 0009, `g2425g-fxs.init`, `extract-dxs-firmware.sh`.
-- Owner decisions:
-  - the SIP account cap (10 sections in cortex.voice, 8 via TR-069 AddObject)
-  - the upstream ISP lookup (Cloudflare in the UI, Team Cymru in g2425g-ims)
+- The upstream ISP lookups stay separate (owner, 2026-12-08): Cloudflare in
+  the UI's `cortex-isp`, Team Cymru in g2425g-ims.
+
+The SIP account limit is one value: `voice.MAX_ACCOUNT_SECTIONS` (8, twice
+`MAX_ACCOUNTS`), for both the web UI (cortex.voice) and TR-069 AddObject.
 
 ## 2. Safety on real hardware
 

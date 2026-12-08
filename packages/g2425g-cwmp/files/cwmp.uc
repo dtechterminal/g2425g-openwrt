@@ -1341,7 +1341,7 @@ export function add_object(m, path, sys) {
 
 	let accs = sys.store.accounts();
 
-	if (length(keys(accs)) >= voice.MAX_ACCOUNTS * 2)
+	if (length(keys(accs)) >= voice.MAX_ACCOUNT_SECTIONS)
 		return { fault: '9004' };
 
 	let max = 0, name = null;
