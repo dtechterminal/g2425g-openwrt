@@ -434,6 +434,22 @@ for (let f in [ `${ROOT}/syslog.log`, `${ROOT}/var/run/g2425g-cwmp/pushed.log` ]
 	ok(sprintf('%J', uci()) == before, 'preconfig: main.preconfig 0: nothing changed');
 }
 
+/* identity: a hand-set SoftwareVersion is what the ACS sees (it was
+ * ignored, so a "stock identity" still reported the OpenWrt revision) */
+{
+	const SV = `${IGD}DeviceInfo.SoftwareVersion`;
+
+	reset(false);
+	let r = dm([ { command: 'get', class: 'value', parameter: SV } ]);
+	let rev = r[0]?.value;
+
+	let fx = uci();
+	fx['g2425g-cwmp'].identity.software_version = 'EXAMPLE-SW-1';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	r = dm([ { command: 'get', class: 'value', parameter: SV } ]);
+	ok(r[0]?.value == 'EXAMPLE-SW-1' && rev != 'EXAMPLE-SW-1', `identity: manual SoftwareVersion reported (${sprintf('%J', r)})`);
+}
+
 system(`rm -rf '${ROOT}'`);
 print(`g2425g-cwmp data model: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

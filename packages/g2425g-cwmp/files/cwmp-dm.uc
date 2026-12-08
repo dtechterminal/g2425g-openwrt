@@ -299,7 +299,15 @@ function read_ri() {
 	for (let i = 0x58; i < 0x5c; i++)
 		hex += sprintf('%02X', ord(b, i));
 
+	/* the base MAC (ri+0x3e): its first three bytes are the OUI the stock
+	 * firmware reports (Nokia's), not the "ALCL" vendor id */
+	let oui = '';
+
+	for (let i = 0x3e; i < 0x41; i++)
+		oui += sprintf('%02X', ord(b, i));
+
 	return {
+		oui: (oui == '000000' || oui == 'FFFFFF') ? '' : oui,
 		vendor: ascii(0x02, 4),
 		hardware: ascii(0x08, 12),
 		model: ascii(0x30, 8) + ascii(0x4a, 4),
@@ -317,6 +325,20 @@ function openwrt_release() {
 	}
 
 	return o;
+}
+
+/* the stock firmware version of the active bank, as the ONU reports it to
+ * the OLT (g2425g-omci image 0/1), or null */
+function stock_version() {
+	let c = cursor();
+	let v = null;
+
+	c.foreach('g2425g-omci', 'image', (s) => {
+		if (+(s.instance ?? -1) <= 1 && s.active == '1' && match(s.version ?? '', /^[A-Za-z0-9._-]{1,32}$/))
+			v = s.version;
+	});
+
+	return v;
 }
 
 function lan_mac() {
@@ -338,10 +360,14 @@ function deviceinfo() {
 		software_version: rel.DISTRIB_REVISION ?? 'unknown'
 	};
 
+	/* "Factory record": what the stock firmware reports, so the ISP's ACS
+	 * knows the unit (Tata Play's keys its subscriber on these): OUI from
+	 * the base MAC, ProductClass HGU_EPON, the stock bank's version */
 	if (src == 'ri' && ri) {
 		d.manufacturer = pick(id.manufacturer, ri.vendor);
-		d.oui = pick(id.oui, ri.vendor);
-		d.product_class = pick(id.product_class, ri.model);
+		d.oui = pick(id.oui, ri.oui != '' ? ri.oui : ri.vendor);
+		d.product_class = pick(id.product_class, 'HGU_EPON');
+		d.software_version = pick(id.software_version, stock_version() ?? d.software_version);
 		d.model_name = pick(id.model_name, ri.model);
 		d.serial_number = pick(id.serial_number, ri.serial);
 		d.hardware_version = ri.hardware;
@@ -353,6 +379,7 @@ function deviceinfo() {
 		d.model_name = pick(id.model_name, 'G-2425G');
 		d.serial_number = pick(id.serial_number, lan_mac());
 		d.hardware_version = 'G-2425G';
+		d.software_version = pick(id.software_version, d.software_version);
 	}
 
 	return (devinfo_cache = d);
