@@ -27,19 +27,23 @@ START=96
 STOP=10
 USE_PROCD=1
 
+# what the shell scripts share with the ucode side (STATE, FW_WAN,
+# FW_LAN, OLT_IMAGE_DIR, PRECONFIG_DIR, MODE_DEFAULT, CONNREQ_PORT,
+# cwmp_running); IPKG_INSTROOT: an image build enables the service with
+# this file sourced on the build host
+PATHS=/usr/share/g2425g-cwmp/paths.sh
+[ -r "$IPKG_INSTROOT$PATHS" ] && . "$IPKG_INSTROOT$PATHS"
+
 PROG=/usr/sbin/easycwmpd
 DM=/usr/sbin/easycwmp
 RENDER=/usr/libexec/g2425g-cwmp/render
-STATE=/var/run/g2425g-cwmp
-FW_WAN=/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft
-FW_LAN=/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft
 # the ACS name as the ACS interface's DNS servers resolve it (dnsmasq
 # hostsdir, RAM only); see acs_dns
 ACS_HOSTS=/tmp/hosts/g2425g-cwmp-acs
 # the ISP's pre-configuration file: received from the OLT by omcid (RAM,
 # first: the newest), else the copy kept from it or one the owner placed
 # (persistent)
-PRECONFIG="/var/run/g2425g-omci/config-images/* /etc/g2425g-cwmp/preconfig/*"
+PRECONFIG="$OLT_IMAGE_DIR/* $PRECONFIG_DIR/*"
 
 EXTRA_COMMANDS="render show"
 EXTRA_HELP="	render	Regenerate the client configuration only
@@ -238,19 +242,21 @@ service_triggers() {
 
 	procd_add_reload_trigger g2425g-cwmp
 	iface="$(uci -q get g2425g-cwmp.main.interface)"
-	[ "$(uci -q get g2425g-cwmp.main.mode)" = off ] || \
+	# an unset or unknown mode is off (cwmp_running, as the ucode side)
+	if cwmp_running "$(uci -q get g2425g-cwmp.main.mode)"; then
 		procd_add_interface_trigger "interface.*.up" "${iface:-wan}" /etc/init.d/g2425g-cwmp reload
+	fi
 }
 
 show() {
 	local mode pid
 	mode="$(uci -q get g2425g-cwmp.main.mode)"
 	pid="$(pidof easycwmpd)"
-	echo "mode: ${mode:-off}"
+	echo "mode: ${mode:-$MODE_DEFAULT}"
 	echo "easycwmpd: ${pid:-not running}"
 	echo "firewall: $( [ -e "$FW_WAN" ] || [ -e "$FW_LAN" ] && echo installed || echo none)"
 	echo "listening:"
-	netstat -ltn 2>/dev/null | awk -v p=":$(uci -q get g2425g-cwmp.connreq.port || echo 7547)\$" '$4 ~ p'
+	netstat -ltn 2>/dev/null | awk -v p=":$(uci -q get g2425g-cwmp.connreq.port || echo "$CONNREQ_PORT")\$" '$4 ~ p'
 	[ -f "$STATE/inform.json" ] && echo "last session: $(cat "$STATE/inform.json")"
 	[ -f "$STATE/rejected" ] && echo "rejected RPCs: $(cat "$STATE/rejected")"
 	return 0

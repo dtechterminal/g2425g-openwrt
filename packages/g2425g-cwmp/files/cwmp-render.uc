@@ -4,7 +4,7 @@
 // /usr/libexec/g2425g-cwmp/render
 //
 // Turns /etc/config/g2425g-cwmp into the configuration easycwmpd reads
-// (UCI package "easycwmp" in /var/run/g2425g-cwmp/uci, mode 0600, read
+// (UCI package "easycwmp" in uci/ of the state dir, mode 0600, read
 // through $EASYCWMP_UCI_CONFDIR) and the firewall snippets the init
 // script installs. Generates the connection-request credentials once if
 // they are empty. Prints a JSON summary without any secret:
@@ -14,10 +14,14 @@
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import * as ubusmod from 'ubus';
+import * as voice from 'g2425g.voice';
 import * as cwmp from 'g2425g.cwmp';
 
 const CCONF = 'g2425g-cwmp';
-const STATE = '/var/run/g2425g-cwmp';
+/* host tests (tests/test-render.sh) run this file under a scratch root */
+const ROOT = getenv('G2425G_CWMP_TEST_ROOT') ?? '';
+const PATHS = voice.cwmp_paths(ROOT);
+const STATE = PATHS.state;
 const CONFDIR = `${STATE}/uci`;
 
 function random_token(n) {
@@ -33,20 +37,16 @@ function random_token(n) {
 	return s;
 }
 
-function cidr_ok(v) {
-	return v == '' || match(v, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/) != null;
-}
-
 let c = cursor();
 
 c.load(CCONF);
 
 let g = (s, o, d) => c.get(CCONF, s, o) ?? d;
-let mode = g('main', 'mode', 'off');
+let mode = cwmp.mode_of(g('main', 'mode'));
 let summary = { mode, run: false, reason: null, port: null, wan_rule: null, lan_rule: null };
 
-if (!(mode in [ 'voice-only', 'provision', 'full' ])) {
-	summary.mode = 'off';
+if (!cwmp.running(mode)) {
+	summary.mode = cwmp.MODE_DEFAULT;
 	summary.reason = 'mode off';
 	print(summary, '\n');
 	exit(0);
@@ -61,31 +61,32 @@ if (g('connreq', 'username', '') == '' || g('connreq', 'password', '') == '') {
 	if (g('connreq', 'password', '') == '')
 		c.set(CCONF, 'connreq', 'password', random_token(20));
 	c.commit(CCONF);
-	fs.chmod(`/etc/config/${CCONF}`, 0600);
-	system([ 'logger', '-t', 'g2425g-cwmp', 'generated connection-request credentials' ]);
+	fs.chmod(`${ROOT}/etc/config/${CCONF}`, 0600);
+	if (ROOT == '')
+		system([ 'logger', '-t', 'g2425g-cwmp', 'generated connection-request credentials' ]);
 }
 
+/* datamodel, interface, discovery, periodic_enable, verify_tls: the
+ * values as the client runs with them (defaults for unset ones) */
+let cfg = voice.cwmp_settings(c.get_all(CCONF, 'main'), c.get_all(CCONF, 'acs'));
 let url = g('acs', 'url', '');
 
-if (g('acs', 'discovery', 'manual') == 'dhcp') {
-	let d = trim(fs.readfile(`${STATE}/dhcp_acs_url`) ?? '');
+if (cfg.discovery == 'dhcp') {
+	let d = trim(fs.readfile(PATHS.dhcp_acs_url) ?? '');
 
 	if (d != '') url = d;
 }
 
-if (!match(url, /^https?:\/\/[^ \t\r\n"<>]+$/)) {
+if (!voice.valid_acs_url(url)) {
 	summary.reason = 'no ACS URL (set g2425g-cwmp.acs.url or use DHCP discovery)';
 	print(summary, '\n');
 	exit(0);
 }
 
-let port = g('connreq', 'port', '7547');
-
-if (!match(port, /^[0-9]+$/) || +port < 1 || +port > 65535)
-	port = '7547';
+let port = cwmp.cr_port(g('connreq', 'port'));
 
 /* the l3 device of the ACS interface, for easycwmpd's IP change watch */
-let iface = g('main', 'interface', 'wan');
+let iface = cfg.interface;
 let conn = ubusmod.connect();
 let st = conn?.call(`network.interface.${iface}`, 'status');
 let l3dev = st?.l3_device ?? st?.device ?? '';
@@ -93,9 +94,9 @@ let l3dev = st?.l3_device ?? st?.device ?? '';
 conn?.disconnect();
 
 let https = match(url, /^https:/);
-let verify = g('acs', 'verify_tls', '1') != '0';
+let verify = cfg.verify_tls;
 let ca = g('acs', 'ca_bundle', '');
-let interval = cwmp.inform_interval(g('acs', 'periodic_interval', '3600'), g('main', 'mode', 'off'), g('main', 'auto_mode', ''));
+let interval = cwmp.inform_interval(g('acs', 'periodic_interval'), mode, g('main', 'auto_mode', ''));
 
 /* write the easycwmp package: a fresh 0600 file, then fill it */
 fs.mkdir(STATE, 0700);
@@ -130,7 +131,7 @@ e.set('easycwmp', 'acs', 'acs');
 e.set('easycwmp', 'acs', 'url', url);
 if (g('acs', 'username', '') != '') e.set('easycwmp', 'acs', 'username', g('acs', 'username'));
 if (g('acs', 'password', '') != '') e.set('easycwmp', 'acs', 'password', g('acs', 'password'));
-e.set('easycwmp', 'acs', 'periodic_enable', g('acs', 'periodic_enable', '1') == '0' ? '0' : '1');
+e.set('easycwmp', 'acs', 'periodic_enable', cfg.periodic_enable ? '1' : '0');
 e.set('easycwmp', 'acs', 'periodic_interval', interval);
 if (g('acs', 'periodic_time', '') != '') e.set('easycwmp', 'acs', 'periodic_time', g('acs', 'periodic_time'));
 /* easycwmpd skips certificate checks unless ssl_verify is "enabled" */
@@ -146,8 +147,8 @@ fs.chmod(path, 0600);
 let wan_src = g('connreq', 'wan_source', '');
 let lan_src = g('connreq', 'lan_source', '');
 
-if (!cidr_ok(wan_src)) wan_src = '';
-if (!cidr_ok(lan_src)) lan_src = '';
+if (!voice.cidr4_ok(wan_src)) wan_src = '';
+if (!voice.cidr4_ok(lan_src)) lan_src = '';
 
 summary.run = true;
 summary.port = +port;
@@ -155,7 +156,7 @@ summary.port = +port;
  * interface's own DNS (an ISP's ACS name often exists only there, while
  * the router itself may resolve through DoH or other servers); null for
  * an address, or with acs.resolve_via_wan=0 */
-let acs_host = match(url, /^https?:\/\/([^\/?#@]*@)?([A-Za-z0-9.-]+)(:[0-9]+)?([\/?#]|$)/)?.[2];
+let acs_host = voice.url_host(url);
 
 if (g('acs', 'resolve_via_wan', '1') != '0' && acs_host != null && length(acs_host) <= 253 &&
     match(acs_host, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/) &&

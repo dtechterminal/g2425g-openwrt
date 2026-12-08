@@ -40,7 +40,28 @@ elif v is False: print("false")
 elif v is not None: print(v)' "$2"
 }
 
+# the init sources /usr/share/g2425g-cwmp/paths.sh under $IPKG_INSTROOT:
+# give it the package's own file
+command mkdir -p "$tmp/inst/usr/share/g2425g-cwmp"
+ln -s "$here/../files/cwmp-paths.sh" "$tmp/inst/usr/share/g2425g-cwmp/paths.sh"
+IPKG_INSTROOT=$tmp/inst
 . "$here/../files/g2425g-cwmp.init"
+IPKG_INSTROOT=
+ok '[ "$PRECONFIG" = "/var/run/g2425g-omci/config-images/* /etc/g2425g-cwmp/preconfig/*" ]' "pre-configuration search list from paths.sh ($PRECONFIG)"
+ok '[ "$STATE" = /var/run/g2425g-cwmp ] && [ "$MODE_DEFAULT" = off ]' "paths.sh sourced"
+
+# service_triggers: the WAN-up reload only in a mode that runs the client
+# (an unset or unknown mode is off, as for the ucode side)
+procd_add_reload_trigger() { :; }
+procd_add_interface_trigger() { echo "$2" >> "$tmp/triggers"; }
+uci() { case "$3" in g2425g-cwmp.main.mode) [ -n "$MODE" ] && echo "$MODE" || return 1 ;; *) return 1 ;; esac; }
+for m in '' off bogus 'off full' provision voice-only full; do
+	rm -f "$tmp/triggers"
+	MODE=$m service_triggers
+	case $m in provision|voice-only|full) want=wan ;; *) want= ;; esac
+	ok '[ "$(cat "$tmp/triggers" 2>/dev/null)" = "$want" ]' "mode '$m': interface trigger '$want' ($(cat "$tmp/triggers" 2>/dev/null))"
+done
+unset -f uci
 
 STATE=$tmp/state
 FW_WAN=$tmp/nft/input_wan/30-g2425g-cwmp.nft

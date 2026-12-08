@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-cwmp
 PKG_VERSION:=1.0
-PKG_RELEASE:=13
+PKG_RELEASE:=14
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -56,7 +56,8 @@ endef
 
 define Package/g2425g-cwmp/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/udhcpc.user.d \
-		$(1)/usr/sbin $(1)/usr/libexec/g2425g-cwmp $(1)/usr/share/ucode/g2425g
+		$(1)/usr/sbin $(1)/usr/libexec/g2425g-cwmp $(1)/usr/share/ucode/g2425g \
+		$(1)/usr/share/g2425g-cwmp
 	$(INSTALL_CONF) ./files/g2425g-cwmp.config $(1)/etc/config/g2425g-cwmp
 	$(INSTALL_BIN) ./files/g2425g-cwmp.init $(1)/etc/init.d/g2425g-cwmp
 	$(INSTALL_DATA) ./files/g2425g-cwmp.udhcpc $(1)/etc/udhcpc.user.d/50-g2425g-cwmp
@@ -64,6 +65,7 @@ define Package/g2425g-cwmp/install
 	$(INSTALL_BIN) ./files/cwmp-render.uc $(1)/usr/libexec/g2425g-cwmp/render
 	$(INSTALL_BIN) ./files/cwmp-diag.uc $(1)/usr/libexec/g2425g-cwmp/diag
 	$(INSTALL_DATA) ./files/cwmp.uc $(1)/usr/share/ucode/g2425g/cwmp.uc
+	$(INSTALL_DATA) ./files/cwmp-paths.sh $(1)/usr/share/g2425g-cwmp/paths.sh
 endef
 
 define Package/g2425g-cwmp/postinst
@@ -77,9 +79,11 @@ define Package/g2425g-cwmp/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 /etc/init.d/g2425g-cwmp stop
-rm -f /usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft \
-	/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft
-rm -rf /etc/easycwmp /var/run/g2425g-cwmp
+# STATE, FW_WAN, FW_LAN (the stop removes the firewall includes already)
+. /usr/share/g2425g-cwmp/paths.sh
+[ -n "$$FW_WAN" ] && rm -f "$$FW_WAN" "$$FW_LAN"
+rm -rf /etc/easycwmp
+[ -n "$$STATE" ] && rm -rf "$$STATE"
 exit 0
 endef
 

@@ -30,3 +30,11 @@ G2425G_DM_LIBARGS="-L $U/lib/ucode -L $mods" LD_LIBRARY_PATH="$U/lib" \
 	"$U/bin/ucode" -L "$U/lib/ucode" "$here/test-dm.uc" "$U/bin/ucode" "$U/lib" "$here/../files/cwmp-dm.uc" "$mods/root"
 # init script: firewall include and status.json across start/reload/stop
 sh "$here/test-init.sh"
+# paths.sh and the shipped config against the ucode sources
+shvals=$(sh -c '. "$1"; for n in STATE DHCP_ACS_URL FW_WAN FW_LAN OLT_IMAGE_DIR PRECONFIG_DIR MODES MODE_DEFAULT \
+	CONNREQ_PORT; do eval "printf \"%s=%s\\n\" \$n \"\$$n\""; done' _ "$here/../files/cwmp-paths.sh")
+LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" "$here/test-shared.uc" \
+	"$shvals" "$here/../files/g2425g-cwmp.config" "$here/../files/g2425g-cwmp.init"
+# the renderer (easycwmp config, firewall rule) under a scratch root
+G2425G_CWMP_TEST_ROOT="$mods/render" LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" "$here/test-render.uc" \
+	"$U/bin/ucode" "-L $U/lib/ucode -L $mods" "$here/../files/cwmp-render.uc" "$mods/render"

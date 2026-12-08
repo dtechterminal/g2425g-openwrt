@@ -7,18 +7,18 @@
 //
 // The data model and the RPC policy live in g2425g.cwmp (pure, host
 // tested); this file binds them to UCI, the ri partition, ubus and
-// Asterisk, applies changes, and keeps the status files the web UI reads:
-//   /var/run/g2425g-cwmp/provisioning.json  last accepted change
-//   /var/run/g2425g-cwmp/rejected(.json)    refused RPC counter and last
+// Asterisk, applies changes, and keeps the status files the web UI reads
+// (paths: g2425g.voice cwmp_paths(); $STATE is its state dir, tmpfs):
+//   $STATE/provisioning.json   last accepted change
+//   $STATE/rejected(.json)     refused RPC counter and last
 // Provision mode (main.mode=provision) also keeps the record of what the
 // ISP pushed and what became of it:
-//   /var/run/g2425g-cwmp/pushed.log         one JSON line per pushed item
-//                                           (tmpfs; values only of
-//                                           non-secret parameters)
-//   /var/run/g2425g-cwmp/shadow.json        recorded values, read back to
-//                                           the ACS (secrets empty)
-//   /etc/g2425g-cwmp/pushed-summary.json    small persistent summary:
-//                                           counts and names, no values
+//   $STATE/pushed.log          one JSON line per pushed item (values only
+//                              of non-secret parameters)
+//   $STATE/shadow.json         recorded values, read back to the ACS
+//                              (secrets empty)
+//   summary (in /etc)          small persistent summary: counts and
+//                              names, no values
 // Values never go to syslog; parameter names and RPC names do.
 'use strict';
 
@@ -33,19 +33,21 @@ const CCONF = 'g2425g-cwmp';
 /* host tests (tests/test-dm.sh) run this file under a scratch root:
  * every path below moves into it and commands are logged, not run */
 const ROOT = getenv('G2425G_CWMP_TEST_ROOT') ?? '';
-const STATE = `${ROOT}/var/run/g2425g-cwmp`;
+/* the files other processes read too (init, render, cortex.voice) */
+const PATHS = voice.cwmp_paths(ROOT);
+const STATE = PATHS.state;
 const DELTA = `${STATE}/uci-delta`;
 const DLDIR = `${ROOT}/tmp/g2425g-cwmp-dl`;
-const ETCDIR = `${ROOT}/etc/g2425g-cwmp`;
+const ETCDIR = PATHS.etc;
 const ATTR_FILE = `${ETCDIR}/attributes.json`;
 const VALUES_FILE = `${STATE}/notify-values.json`;
-const PUSHED_LOG = `${STATE}/pushed.log`;
+const PUSHED_LOG = PATHS.pushed_log;
 const SHADOW_FILE = `${STATE}/shadow.json`;
-const SUMMARY_FILE = `${ETCDIR}/pushed-summary.json`;
+const SUMMARY_FILE = PATHS.summary;
 const UNDO_FILE = `${STATE}/isp-undo.json`;
 /* the pre-configuration file kept from the OLT's (RAM) copy, so the next
  * boot still has it (the OLT pushes it only once) */
-const PRECONFIG_DIR = `${ETCDIR}/preconfig`;
+const PRECONFIG_DIR = cwmp.preconfig_dir(ROOT);
 const PRECONFIG_KEPT = `${PRECONFIG_DIR}/from-olt`;
 const PROMPT = 'easycwmp>';
 /* runs a requested IPPing/TraceRoute (cwmp.diag_params) in the background */
@@ -56,7 +58,10 @@ const FW_FAKED = `${STATE}/firmware-faked`;
 /* a repeat inside this window gets the definitive refusal (9001): the
  * version did not change, so a version-driven upgrade policy would
  * otherwise push again after every emulated boot, without end */
-const FW_FAKE_WINDOW = 6 * 3600;
+const FW_FAKE_HOURS = voice.CWMP_PUSH_WINDOW_H;
+const FW_FAKE_WINDOW = FW_FAKE_HOURS * 3600;
+/* capture_firmware's directory when main.capture_dir is empty (RAM) */
+const CAPTURE_DIR = '/tmp/g2425g-cwmp-captured';
 
 fs.mkdir(STATE, 0700);
 fs.mkdir(DELTA, 0700);
@@ -342,7 +347,7 @@ function stock_version() {
 }
 
 function lan_mac() {
-	return uc(replace(trim(fs.readfile('/sys/class/net/br-lan/address') ?? fs.readfile('/sys/class/net/eth0/address') ?? ''), /:/g, ''));
+	return uc(replace(trim(fs.readfile(`/sys/class/net/${cwmp.LAN_BRIDGE}/address`) ?? fs.readfile('/sys/class/net/eth0/address') ?? ''), /:/g, ''));
 }
 
 let devinfo_cache = null;
@@ -351,7 +356,7 @@ function deviceinfo() {
 	if (devinfo_cache) return devinfo_cache;
 
 	let id = sect(CCONF, 'identity') ?? {};
-	let src = id.source ?? 'ri';
+	let src = id.source ?? voice.CWMP_IDENTITY_DEFAULT;
 	let rel = openwrt_release();
 	let ri = (src == 'ri') ? read_ri() : null;
 	let pick = (manual, auto) => (manual ?? '') != '' ? manual : (auto ?? '');
@@ -393,7 +398,7 @@ function acs_url() {
 	let a = sect(CCONF, 'acs') ?? {};
 
 	if (a.discovery == 'dhcp') {
-		let d = trim(fs.readfile(`${STATE}/dhcp_acs_url`) ?? '');
+		let d = trim(fs.readfile(PATHS.dhcp_acs_url) ?? '');
 
 		if (d != '') return d;
 	}
@@ -436,8 +441,8 @@ function wan_info() {
 }
 
 function cr_url() {
-	let iface = uci.get(CCONF, 'main', 'interface') ?? 'wan';
-	let port = uci.get(CCONF, 'connreq', 'port') ?? '7547';
+	let iface = voice.cwmp_settings(sect(CCONF, 'main'), null).interface;
+	let port = cwmp.cr_port(uci.get(CCONF, 'connreq', 'port'));
 	let ip = null;
 	let conn = ubusmod.connect();
 	let st = conn?.call(`network.interface.${iface}`, 'status');
@@ -454,14 +459,10 @@ function registration(name) {
 	if (reg_cache == null) {
 		reg_cache = {};
 
-		if (fs.access('/var/run/asterisk/asterisk.ctl')) {
-			let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
-			let text = p?.read('all');
-
-			p?.close();
-			for (let id, r in voice.parse_registrations(text))
-				reg_cache[id] = r.state;
-		}
+		/* once per session: a GetParameterValues over every line asks
+		 * Asterisk once */
+		for (let id, r in voice.registrations() ?? {})
+			reg_cache[id] = r.state;
 	}
 
 	return reg_cache[name];
@@ -471,14 +472,14 @@ function context() {
 	let m = sect(CCONF, 'main') ?? {};
 
 	return {
-		mode: (m.mode in cwmp.MODES) ? m.mode : 'off',
-		datamodel: m.datamodel == 'device' ? 'device' : 'igd',
+		mode: cwmp.mode_of(m.mode),
+		datamodel: voice.cwmp_settings(m, null).datamodel,
 		allow_firmware_download: m.allow_firmware_download == '1',
 		allow_config_transfer: m.allow_config_transfer == '1',
 		voice_only_mgmt: m.voice_only_mgmt == '1',
 		apply_all: m.apply_all == '1',
 		capture_firmware: m.capture_firmware == '1',
-		capture_dir: (m.capture_dir ?? '') != '' ? m.capture_dir : '/tmp/g2425g-cwmp-captured'
+		capture_dir: (m.capture_dir ?? '') != '' ? m.capture_dir : CAPTURE_DIR
 	};
 }
 
@@ -490,10 +491,6 @@ function download_allowed(c2, file_type) {
 		return false;
 
 	return (file_type == cwmp.FIRMWARE) ? c2.allow_firmware_download : c2.allow_config_transfer;
-}
-
-function asterisk_running() {
-	return fs.access('/var/run/asterisk/asterisk.ctl') ? true : false;
 }
 
 /* ------------------------------------------- provision: the record */
@@ -600,8 +597,9 @@ function record_pushed(rpc, entries) {
 	fs.chmod(SUMMARY_FILE, 0600);
 }
 
+/* the host of a transfer URL for the record ('' for none) */
 function url_host(u) {
-	return match(u ?? '', /^[a-z]+:\/\/([^\/:@?#]+@)?([^\/:?#]+)/)?.[2] ?? '';
+	return voice.url_host(u) ?? '';
 }
 
 /* the fibre's health for the ACS (cwmp.optical_params): cortex.gpon
@@ -621,7 +619,7 @@ function optical() {
 
 let ctx = context();
 let sys = {
-	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running, optical, wan: wan_info,
+	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running: voice.asterisk_running, optical, wan: wan_info,
 	diag_requested: {},
 	mode: ctx.mode, datamodel: ctx.datamodel, voice_only_mgmt: ctx.voice_only_mgmt,
 	apply_all: ctx.apply_all,
@@ -646,7 +644,7 @@ let obj_events = [];
 function record_provisioning(event, names) {
 	let m = M();
 
-	write_json(`${STATE}/provisioning.json`, {
+	write_json(PATHS.provisioning, {
 		time: now(),
 		event,
 		parameters: slice(names, 0, 20),
@@ -656,11 +654,11 @@ function record_provisioning(event, names) {
 }
 
 function record_rejected(req, verdict) {
-	let n = +(trim(fs.readfile(`${STATE}/rejected`) ?? '0')) || 0;
+	let n = +(trim(fs.readfile(PATHS.rejected) ?? '0')) || 0;
 	let names = slice(req.parameters ?? [], 0, 5);
 
-	fs.writefile(`${STATE}/rejected`, `${n + 1}\n`);
-	write_json(`${STATE}/rejected.json`, {
+	fs.writefile(PATHS.rejected, `${n + 1}\n`);
+	write_json(PATHS.rejected_json, {
 		time: now(), method: req.method, fault: verdict.fault, reason: verdict.reason,
 		parameters: names, count: length(req.parameters ?? [])
 	});
@@ -757,7 +755,7 @@ function curl_args(url, user, pass) {
 	let a = [ 'curl', '-fsS', '--max-time', '600', '--connect-timeout', '30', '--proto', '=http,https' ];
 	let ca = uci.get(CCONF, 'acs', 'ca_bundle');
 
-	if (uci.get(CCONF, 'acs', 'verify_tls') == '0') push(a, '-k');
+	if (!voice.cwmp_settings(null, sect(CCONF, 'acs')).verify_tls) push(a, '-k');
 	else if (ca && fs.access(ca)) push(a, '--cacert', ca);
 
 	if ((user ?? '') != '' || (pass ?? '') != '') {
@@ -894,7 +892,7 @@ function apply_isp() {
 
 	for (let iface in plan.zone_join) {
 		uci.foreach('firewall', 'zone', function(z) {
-			if (z.name != 'wan') return;
+			if (!cwmp.wan_zone(z)) return;
 
 			let l = type(z.network) == 'array' ? z.network : (z.network ? split(z.network, ' ') : []);
 
@@ -907,16 +905,17 @@ function apply_isp() {
 
 	if (plan.snooping != null) {
 		let done = false;
+		let br = cwmp.lan_bridge(uci.get('network', 'lan', 'device'));
 
 		uci.foreach('network', 'device', function(d) {
-			if (d.name != 'br-lan' || done) return;
+			if (d.name != br || done) return;
 			done = true;
 			if (d.igmp_snooping == plan.snooping) return;
 			push(undo, [ 'set', 'network', d['.name'], 'igmp_snooping', d.igmp_snooping ]);
 			uci.set('network', d['.name'], 'igmp_snooping', plan.snooping);
 			changed.network = true;
 		});
-		if (!done) push(plan.notes, 'IGMP snooping: no br-lan device section, not applied');
+		if (!done) push(plan.notes, `IGMP snooping: no ${br} device section, not applied`);
 	}
 
 	let igmp = false;
@@ -941,7 +940,7 @@ function apply_isp() {
 				uci.set('igmpproxy', upsec, 'altnet', [ '0.0.0.0/0' ]);
 				igmp = true;
 			}
-			for (let kv in [ [ 'network', plan.igmpproxy.upstream ], [ 'zone', 'wan' ] ])
+			for (let kv in [ [ 'network', plan.igmpproxy.upstream ], [ 'zone', cwmp.WAN_ZONE ] ])
 				if (uci.get('igmpproxy', upsec, kv[0]) != kv[1]) {
 					uci.set('igmpproxy', upsec, kv[0], kv[1]);
 					igmp = true;
@@ -1107,10 +1106,9 @@ function preconfig(files, reload) {
 	/* the file describes the fibre service: only for a router whose WAN
 	 * is on the fibre port (as for omci-apply and g2425g-fibre) */
 	let w = sect('network', 'wan') ?? {};
-	let port = (w.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
 
-	if (port != 'pon0') {
-		logmsg('ISP pre-configuration: network.wan is not on the fibre port (pon0): not used');
+	if (cwmp.wan_port(w) != cwmp.PON) {
+		logmsg(`ISP pre-configuration: network.wan is not on the fibre port (${cwmp.PON}): not used`);
 		return 0;
 	}
 
@@ -1130,7 +1128,7 @@ function preconfig(files, reload) {
 	let r = cwmp.preconfig_plan(pairs, {
 		wan_username: (w.proto == 'pppoe') ? (w.username ?? '') : '',
 		wan_up: up,
-		mode: uci.get(CCONF, 'main', 'mode') ?? 'off',
+		mode: uci.get(CCONF, 'main', 'mode') ?? cwmp.MODE_DEFAULT,
 		auto_provision: uci.get(CCONF, 'main', 'auto_provision') ?? '1',
 		auto_mode: uci.get(CCONF, 'main', 'auto_mode') ?? '',
 		acs: sect(CCONF, 'acs') ?? {},
@@ -1138,7 +1136,7 @@ function preconfig(files, reload) {
 	});
 	let m = M();
 	let entries = [];
-	let mode_was = uci.get(CCONF, 'main', 'mode') ?? 'off';
+	let mode_was = uci.get(CCONF, 'main', 'mode') ?? cwmp.MODE_DEFAULT;
 
 	for (let x in r.wan) {
 		let p = cwmp.isp_parse(x[0]);
@@ -1547,8 +1545,8 @@ function handle(cmd) {
 			if (now() - last < FW_FAKE_WINDOW) {
 				record_pushed('Download', [ { cat: cmd.file_type == cwmp.FIRMWARE ? 'firmware' : 'other', action: 'refused',
 					file_type: cmd.file_type, size: cmd.file_size, host: url_host(cmd.url),
-					note: 'repeated within 6 hours of the last one answered as installed: TransferComplete fault 9001 (Request denied), so an upgrade policy cannot loop' } ]);
-				logmsg(`Download of "${cmd.file_type}" from the ACS again within 6 hours: refused (9001)`);
+					note: `repeated within ${FW_FAKE_HOURS} hours of the last one answered as installed: TransferComplete fault 9001 (Request denied), so an upgrade policy cannot loop` } ]);
+				logmsg(`Download of "${cmd.file_type}" from the ACS again within ${FW_FAKE_HOURS} hours: refused (9001)`);
 				out({ fault_code: '9001' });
 				return;
 			}
@@ -1601,9 +1599,9 @@ function handle(cmd) {
 		let file = `${STATE}/upload.bin`;
 		let rc;
 
-		if (index(cmd.file_type ?? '', 'Vendor Log File') >= 0)
+		if (cmd.file_type == cwmp.LOG_UPLOAD)
 			rc = system(`logread > ${file}`);
-		else if (index(cmd.file_type ?? '', 'Vendor Configuration File') >= 0) {
+		else if (cmd.file_type == cwmp.CONFIG_UPLOAD) {
 			/* a full backup: shadow, dropbear keys, PSKs, SIP passwords */
 			if (!c2.allow_config_transfer) {
 				out({ fault_code: '9001' });
