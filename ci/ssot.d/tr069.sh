@@ -9,7 +9,7 @@
 set -e
 V=packages/g2425g-voice/files/voice.uc
 C=packages/g2425g-cwmp/files
-NAMES="STATE DHCP_ACS_URL FW_WAN FW_LAN OLT_IMAGE_DIR PRECONFIG_DIR MODES MODE_DEFAULT CONNREQ_PORT"
+NAMES="STATE DHCP_ACS_URL FW_WAN FW_LAN OLT_IMAGE_DIR PRECONFIG_DIR MODES MODE_DEFAULT CONNREQ_PORT ACS_URL_MAX"
 bad=0
 
 # NAME=value of cwmp-paths.sh, as the shell sees it
@@ -31,8 +31,9 @@ uc_vals() {
 	modes=$(sed -n "s/^export const CWMP_MODES = \[\(.*\)\];$/\1/p" "$V" | tr -d "'," | sed 's/^ *//; s/ *$//; s/  */ /g')
 	mdef=$(sed -n "s/^export const CWMP_MODE_DEFAULT = '\([^']*\)';$/\1/p" "$V")
 	port=$(sed -n 's/^export const CWMP_CONNREQ_PORT = { default: \([0-9]*\),.*$/\1/p' "$V")
-	printf 'STATE=%s\nDHCP_ACS_URL=%s\nFW_WAN=%s\nFW_LAN=%s\nOLT_IMAGE_DIR=%s\nPRECONFIG_DIR=%s\nMODES=%s\nMODE_DEFAULT=%s\nCONNREQ_PORT=%s\n' \
-		"$state" "$state$dhcp" "$(echo "$fw" | sed -n 1p)" "$(echo "$fw" | sed -n 2p)" "$olt" "$etc$pre" "$modes" "$mdef" "$port"
+	amax=$(sed -n 's/^export const ACS_URL_MAX = \([0-9]*\);$/\1/p' "$V")
+	printf 'STATE=%s\nDHCP_ACS_URL=%s\nFW_WAN=%s\nFW_LAN=%s\nOLT_IMAGE_DIR=%s\nPRECONFIG_DIR=%s\nMODES=%s\nMODE_DEFAULT=%s\nCONNREQ_PORT=%s\nACS_URL_MAX=%s\n' \
+		"$state" "$state$dhcp" "$(echo "$fw" | sed -n 1p)" "$(echo "$fw" | sed -n 2p)" "$olt" "$etc$pre" "$modes" "$mdef" "$port" "$amax"
 }
 
 a=$(sh_vals)
@@ -43,6 +44,19 @@ if [ "$a" != "$b" ]; then
 	printf '%s\n' "$b" > "${TMPDIR:-/tmp}/tr069-ssot.$$.b"
 	diff "${TMPDIR:-/tmp}/tr069-ssot.$$.a" "${TMPDIR:-/tmp}/tr069-ssot.$$.b" || true
 	rm -f "${TMPDIR:-/tmp}/tr069-ssot.$$.a" "${TMPDIR:-/tmp}/tr069-ssot.$$.b"
+	bad=1
+fi
+
+# paths.sh acs_url_ok() spells out voice.ACS_URL_RE as shell patterns
+# (http:// or https://, then no blank, " < or >); a changed regex must
+# change it too (tests/run.sh runs both on fixtures/acs-urls.txt)
+re=$(sed -n "s/^export const ACS_URL_RE = '\(.*\)';$/\1/p" "$V")
+if [ "$re" != '^https?://[^ \t\r\n"<>]+$' ]; then
+	echo "voice.uc ACS_URL_RE is now '$re': update cwmp-paths.sh acs_url_ok() and this check"
+	bad=1
+fi
+if [ "$(grep -c 'acs_url_ok' "$C/g2425g-cwmp.udhcpc")" = 0 ] || grep -qF '[[:space:]' "$C/g2425g-cwmp.udhcpc"; then
+	echo "g2425g-cwmp.udhcpc: check the ACS URL with paths.sh acs_url_ok, not its own patterns"
 	bad=1
 fi
 

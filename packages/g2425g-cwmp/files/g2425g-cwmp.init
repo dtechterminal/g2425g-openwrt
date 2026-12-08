@@ -32,7 +32,14 @@ USE_PROCD=1
 # cwmp_running); IPKG_INSTROOT: an image build enables the service with
 # this file sourced on the build host
 PATHS=/usr/share/g2425g-cwmp/paths.sh
-[ -r "$IPKG_INSTROOT$PATHS" ] && . "$IPKG_INSTROOT$PATHS"
+if [ -r "$IPKG_INSTROOT$PATHS" ]; then
+	. "$IPKG_INSTROOT$PATHS"
+elif [ -z "$IPKG_INSTROOT" ]; then
+	# without it STATE and the preconfig dirs are empty and the cleanup
+	# would act on /: refuse (e.g. an init copied without its paths.sh)
+	echo "g2425g-cwmp: $PATHS is missing" >&2
+	exit 1
+fi
 
 PROG=/usr/sbin/easycwmpd
 DM=/usr/sbin/easycwmp

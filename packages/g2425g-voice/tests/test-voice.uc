@@ -630,6 +630,9 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 		!voice.valid_acs_url('http://' + sprintf('%0600d', 0)), 'valid_acs_url');
 	ok(voice.url_host('https://u:p@acs.example.net:7547/x') == 'acs.example.net' && voice.url_host('http://[2001:db8::1]/') == '[2001:db8::1]' &&
 		voice.url_host('nope') == null, 'url_host');
+	ok(voice.url_host('http://acs.example.net?x=a@evil.example.net') == 'acs.example.net' &&
+		voice.url_host('http://h.example.net#f@x.example.net') == 'h.example.net' &&
+		voice.url_host('http://u@h.example.net?q=1') == 'h.example.net', 'url_host: an @ after ? or # is not user info');
 	ok(voice.cwmp_field_ok('acs_username', 'a b', true) && !voice.cwmp_field_ok('acs_username', 'a\x01', true) &&
 		voice.cwmp_field_ok('cr_username', '', true) && !voice.cwmp_field_ok('cr_username', '', false) && !voice.cwmp_field_ok('cr_username', 'a b', false) &&
 		voice.cwmp_field_ok('provisioning_code', 'A.1,b_c-d', false) && !voice.cwmp_field_ok('provisioning_code', 'a b', false), 'cwmp_field_ok');

@@ -25,6 +25,18 @@ MODES="off voice-only provision full"
 MODE_DEFAULT=off
 # connreq.port when unset (voice.CWMP_CONNREQ_PORT.default)
 CONNREQ_PORT=7547
+# the longest ACS URL (voice.ACS_URL_MAX)
+ACS_URL_MAX=500
+
+# acs_url_ok URL: an ACS URL we may hand on (voice.valid_acs_url():
+# ACS_URL_RE http(s)://, no blanks, " < or >, at most ACS_URL_MAX
+# characters); the shell also refuses ' and every other blank, as the URL
+# may meet a shell. ci/ssot.d/tr069.sh and tests/run.sh check this.
+acs_url_ok() {
+	case $1 in http://?*|https://?*) ;; *) return 1 ;; esac
+	case $1 in *[[:space:]\"\<\>\']*) return 1 ;; esac
+	[ ${#1} -le "$ACS_URL_MAX" ]
+}
 
 # cwmp_running MODE: the client runs in this mode (voice.cwmp_running():
 # not for off, an unset or an unknown mode)
