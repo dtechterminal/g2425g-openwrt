@@ -19,7 +19,8 @@ function ok(cond, what) {
 
 /* the files of a running phone service (fs.writefile: under the fake root) */
 for (let d in [ '/usr/sbin', '/etc/init.d', '/var/run/asterisk', '/var/run/g2425g-voice',
-		'/usr/lib/asterisk/modules', '/var/etc/g2425g-voice/asterisk', '/dev' ]) {
+		'/usr/lib/asterisk/modules', '/var/etc/g2425g-voice/asterisk', '/dev',
+		'/proc/1', '/proc/1234', '/proc/self' ]) {
 	let p = '';
 
 	for (let c in split(substr(d, 1), '/'))
@@ -34,6 +35,10 @@ fs.writefile('/var/run/g2425g-voice/render.json', sprintf('%J', {
 	state: 'generated', lan_ip: '192.0.2.1', webphone: true,
 	codecs: { sip0: { codecs: [ 'amrwb', 'amr', 'alaw', 'ulaw' ], auto: true, provider: 'jio' } }
 }));
+/* the processes: init and Asterisk (no easycwmpd) */
+fs.writefile('/proc/1/comm', 'procd\n');
+fs.writefile('/proc/1234/comm', 'asterisk\n');
+fs.writefile('/proc/self/comm', 'ucode\n');
 fs.writefile('/var/run/g2425g-voice/state.json', sprintf('%J', { state: 'running', time: 1 }));
 
 global.UCI = {
@@ -49,7 +54,6 @@ global.UBUS = {
 	'service list': { 'g2425g-voice': { instances: { asterisk: { running: true, pid: 1234 } } } }
 };
 global.POPEN = {
-	'pidof asterisk 2>/dev/null': '1234\n',
 	'/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null':
 		' sip0/sip:sip.example.net:5060                        sip0                        Registered        (exp. 3500s)\n',
 	'/usr/sbin/asterisk -rx "http show status" 2>/dev/null': '/ws => Asterisk HTTP WebSocket\n'
@@ -72,8 +76,13 @@ ok(st.accounts?.[0]?.registration?.state == 'registered', 'status: registration 
 ok(st.webphone?.websocket === true && st.webphone?.srtp === true, 'status: web phone websocket and SRTP');
 ok(st.voice?.asterisk?.running === true && st.service?.running === true, 'status: Asterisk running');
 ok(st.voice?.interfaces?.[0]?.name == 'wan', 'status: SIP interfaces');
+ok(st.cwmp?.running === false, 'status: CWMP client not running');
 
 const n = length(global.SPAWNS);
+
+/* Asterisk's own answers need its CLI (4); the process checks do not */
+ok(length(filter(global.SPAWNS, (c) => match(c, /^pidof /))) == 0, 'status: no pidof (processes from /proc)');
+ok(n <= 4, `status: at most 4 commands (${n})`);
 
 print(`status: ${n} commands: ${join(' | ', global.SPAWNS)}\n`);
 print(`status: ${length(global.UBUS_CALLS)} ubus calls: ${join(', ', global.UBUS_CALLS)}\n`);

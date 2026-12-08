@@ -146,13 +146,21 @@ function fxs_lines() {
 	return out;
 }
 
-function pid_running(name) {
-	let p = popen(`pidof ${name} 2>/dev/null`);
-	let r = p ? trim(p.read('all') ?? '') : '';
+/* { <name>: true } of the running processes (/proc/<pid>/comm, as
+ * busybox pidof matches them), read once per call: a pidof per name was a
+ * fork and exec each, three per status */
+function procs() {
+	let out = {};
 
-	p?.close();
+	for (let d in lsdir('/proc') ?? []) {
+		if (!match(d, /^[0-9]+$/)) continue;
 
-	return r != '';
+		let n = trim(readfile(`/proc/${d}/comm`) ?? '');
+
+		if (n != '') out[n] = true;
+	}
+
+	return out;
 }
 
 /* the add-on installer holds this lock while it runs */
@@ -235,8 +243,8 @@ function call_log_state(m) {
 /* whether the running Asterisk serves the web phone's websocket (/ws):
  * true/false, or null when Asterisk is not running. A /ws that is not
  * served is a missing module (res_http_websocket), not the certificate */
-function websocket_served() {
-	if (!pid_running('asterisk'))
+function websocket_served(running) {
+	if (!running.asterisk)
 		return null;
 
 	let p = popen('/usr/sbin/asterisk -rx "http show status" 2>/dev/null');
@@ -248,6 +256,7 @@ function websocket_served() {
 
 function status() {
 	let c = cursor();
+	let running = procs();
 	let out = { voice: {}, cwmp: {}, accounts: [], lines: [] };
 
 	out.voice.installed = c.load(VCONF) ? true : false;
@@ -305,7 +314,7 @@ function status() {
 		line_extension: wpv.line_extension,
 		port: +wpv.port,
 		srtp: access(`${voice.MODULE_DIR}/res_srtp.so`) ? true : false,
-		websocket: (wpv.enabled == '1' && (rj?.webphone ?? false)) ? websocket_served() : null
+		websocket: (wpv.enabled == '1' && (rj?.webphone ?? false)) ? websocket_served(running) : null
 	};
 
 	/* codecs the installed voice add-on can transcode (Settings > Phone
@@ -349,7 +358,7 @@ function status() {
 		out.voice.asterisk.enabled = c.get('asterisk', 'general', 'enabled') == '1';
 	out.voice.asterisk.uses_generated = out.service.running && rj?.state == 'generated';
 
-	out.voice.asterisk.running = access('/var/run/asterisk/asterisk.ctl') && pid_running('asterisk') ? true : false;
+	out.voice.asterisk.running = access('/var/run/asterisk/asterisk.ctl') && running.asterisk ? true : false;
 
 	/* the voice add-on (Asterisk is not in release images; a sysupgrade
 	 * removes it, so voice enabled + no asterisk asks for it again) */
@@ -460,7 +469,7 @@ function status() {
 		};
 	}
 
-	out.cwmp.running = pid_running('easycwmpd');
+	out.cwmp.running = running.easycwmpd ?? false;
 	out.cwmp.firewall = fw_on;
 	out.cwmp.firewall_port = fw_on ? (fwst?.port ?? null) : null;
 	out.cwmp.last_inform = read_json(`${STATE}/inform.json`);
@@ -1112,7 +1121,7 @@ const methods = {
 
 	inform: {
 		call: function(req) {
-			if (!pid_running('easycwmpd'))
+			if (!procs().easycwmpd)
 				return err('the CWMP client is not running (mode off or no ACS URL)');
 
 			return ubus.defer('tr069', 'inform', { event: '6 CONNECTION REQUEST' }, (rc) => req.reply({ ok: rc == 0 }));
