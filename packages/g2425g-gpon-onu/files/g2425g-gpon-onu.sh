@@ -19,19 +19,17 @@
 # The serial number and password are never printed by this script.
 
 MODDIR=${MODDIR:-/lib/modules/$(uname -r)}
-ONU=/sys/bus/platform/drivers/gpon-onu
-UX=/sys/bus/i2c/drivers/ux3320-onu
+# the drivers' paths, module names, the TX_DISABLE GPIO and
+# txdis_gpio_ok(): package g2425g-gpon's include
+GPON_SH=/lib/g2425g/gpon.sh
+[ -r "$GPON_SH" ] || { echo "g2425g-gpon-onu: $GPON_SH is missing (package g2425g-gpon): nothing done" >&2; exit 1; }
+. "$GPON_SH"
+ONU=$GPON_ONU
+UX=$GPON_UX_ONU
 
 die() { echo "g2425g-gpon-onu: $*" >&2; mark "failed: $*"; exit 1; }
 mark() { echo "gpon-onu-step: $*" > /dev/kmsg 2>/dev/null; }
 loaded() { grep -q "^$1 " /proc/modules; }
-
-# GPIO21 must be an output driven high: CTRL1 bit 10 (pin 21 output), OE and DATA bit 21.
-txdis_gpio_ok() {
-	local ctrl1 oe data
-	ctrl1=$(devmem 0x1fbf0220 32) && oe=$(devmem 0x1fbf0214 32) && data=$(devmem 0x1fbf0204 32) || return 1
-	[ $(( ctrl1 & 0x400 )) -ne 0 ] && [ $(( oe & 0x200000 )) -ne 0 ] && [ $(( data & 0x200000 )) -ne 0 ]
-}
 
 onu_dir() {
 	local d
@@ -146,11 +144,11 @@ halt() {
 }
 
 unload() {
+	local m
 	disarm
-	rm_mod gpon_onu
-	rm_mod phy_airoha_xpon_en7528_onu
-	rm_mod phy_airoha_xpon_onu
-	rm_mod ux3320_onu
+	for m in $(gpon_unload_order $GPON_ONU_MODULES); do
+		rm_mod "$m"
+	done
 	if txdis_gpio_ok; then
 		echo "GPIO21 TX_DISABLE: driven high (laser off)"
 	else

@@ -171,6 +171,15 @@ RXINIT_DIR=$tmp/rxinit MAX_SLEEPS=6 run fibre-cold g2425g-fibre
 RXINIT_DIR=$tmp/rxinit ONU_HALTED=1 run fibre-halted g2425g-fibre
 RXINIT_DIR=$tmp/rxinit ONU_SYNCED=0 MAX_SLEEPS=6 run fibre-no-signal g2425g-fibre
 
+# without the include every tool stops before it touches anything
+if [ -f "$B/lib/gpon.sh" ]; then
+	mv "$B/lib/gpon.sh" "$B/lib/gpon.sh.away"
+	run no-include-gpon g2425g-gpon load mac
+	run no-include-onu g2425g-gpon-onu load
+	RXINIT_DIR=$tmp/rxinit run no-include-fibre g2425g-fibre
+	mv "$B/lib/gpon.sh.away" "$B/lib/gpon.sh"
+fi
+
 [ -n "$record" ] && exit 0
 echo "g2425g-gpon scripts: $passed passed, $failed failed"
 [ "$failed" = 0 ]

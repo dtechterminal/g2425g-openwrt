@@ -12,6 +12,7 @@
 //     loaded:       { i2c, optics, phy, mac },              // booleans
 //     drivers:      { ux3320: "0.1-rx" | null, "gpon-rxmon": "0.1-rx" | null },
 //     rx_power_dbm: number | null,  rx_power_uw: number | null,
+//     tx_power_dbm: number | null,  // the laser's output, with gpon-onu bound
 //     temperature_c: number | null, voltage_v: number | null,
 //     ddm_calibrated: false,        // DDM values are raw until the optics
 //                                   // calibration is loaded (never, in RX-only)
@@ -31,7 +32,13 @@
 //       omci: { rx, tx }, data: { rx, tx, tx_drop }, alloc_ids,
 //       laser_on_total_ms, tx_window_remaining_s, deactivations
 //     } | null,
-//     provider_wan: { provisioned, vid, proto, omci } | null  // omcid's Internet service
+//     provider_wan: { provisioned, vid, proto, omci } | null, // omcid's Internet service
+//     netdev:       "pon0",          // the router side of the fibre
+//     modules:      { name: loaded },  // every GPON kernel module, load order
+//     fibre_service: bool,           // the g2425g-fibre service is installed
+//     service:      { phase, last } | null  // g2425g-fibre: phase is one of
+//                   // starting | registering | up | no-signal | no-rxinit |
+//                   // halted (written by g2425g-fibre.sh), last its message
 //   }
 // With gpon-onu bound, build is "onu-tx", laser and onu_state come from it
 // (O1..O7) and "upstream" is null: upstream bursts are expected there.
@@ -39,13 +46,42 @@
 // Only reads files: the status files of the ux3320 and gpon-rxmon drivers,
 // /proc/modules and /sys/kernel/debug/gpio. No register, I2C or GPIO
 // access, and no per-unit identity (serial, password, calibration, PON-ID).
+// The driver paths, module names, TX_DISABLE GPIO and netdev come from the
+// shell include the GPON tools source (files/gpon.sh).
 'use strict';
 
 import { readfile, glob, access } from 'fs';
 import { log } from 'math';
 
+const GPON_SH = '/lib/g2425g/gpon.sh';
+/* 802.1Q VLAN IDs a provider service can use */
+const VID_MIN = 1, VID_MAX = 4094;
+
 function round(x) {
 	return x < 0 ? -int(-x + 0.5) : int(x + 0.5);
+}
+
+/* optical power in nW -> dBm (10 log10 mW), to 0.01 dB; null for none */
+function dbm(nw) {
+	return nw > 0 ? round(100 * 10 * log(nw / 1e6) / log(10)) / 100.0 : null;
+}
+
+/* the include's NAME=value lines (GPON_*); lists split on spaces */
+function facts() {
+	const o = {};
+
+	for (let l in split(readfile(GPON_SH) ?? '', '\n')) {
+		const m = match(l, /^(GPON_[A-Z0-9_]+)=(.*)$/);
+
+		if (m)
+			o[m[1]] = replace(m[2], /^"(.*)"$/, '$1');
+	}
+
+	return o;
+}
+
+function words(v) {
+	return filter(split(v ?? '', ' '), (w) => w != '');
 }
 
 function kv(path_glob) {
@@ -87,14 +123,15 @@ function loaded(mods, name) {
 	return !!match(mods, regexp(`(^|\n)${name} `));
 }
 
-function gpio21() {
+/* the TX_DISABLE line (n: its GPIO) as the GPIO debug file shows it */
+function txdis(n) {
 	const s = readfile('/sys/kernel/debug/gpio');
 
-	if (s == null)
+	if (s == null || !match(n ?? '', /^[0-9]+$/))
 		return 'unknown';
 
 	for (let l in split(s, '\n'))
-		if (match(l, /^ *gpio-21 /))
+		if (match(l, regexp(`^ *gpio-${n} `)))
 			return match(l, / out hi/) ? 'asserted' : 'not-asserted';
 
 	return 'not-asserted';
@@ -103,15 +140,24 @@ function gpio21() {
 const methods = {
 	status: {
 		call: function() {
+			const g = facts();
+			const st = (dir) => dir ? kv(`${dir}/*/status`) : null;
 			const mods = readfile('/proc/modules') ?? '';
-			const ux = kv('/sys/bus/i2c/drivers/ux3320b1/*/status') ?? kv('/sys/bus/i2c/drivers/ux3320-onu/*/status');
-			const rx = kv('/sys/bus/platform/drivers/gpon-rxmon/*/status');
-			const onu = kv('/sys/bus/platform/drivers/gpon-onu/*/status');
+			const ux = st(g.GPON_UX_RX) ?? st(g.GPON_UX_ONU);
+			const rx = st(g.GPON_RXMON);
+			const onu = st(g.GPON_ONU);
+			const modules = {};
+
+			for (let m in [ ...words(g.GPON_RX_MODULES), ...words(g.GPON_ONU_MODULES) ])
+				modules[replace(m, /-/g, '_')] = loaded(mods, replace(m, /-/g, '_'));
+
 			const out = {
 				build: 'rx-only',
 				laser: 'off (RX-only build)',
+				netdev: g.GPON_NETDEV ?? null,
+				modules,
 				tx_disable: {
-					gpio21: gpio21(),
+					gpio21: txdis(g.GPON_TXDIS_GPIO),
 					optics_pin: ux ? bool(ux.tx_disable_pin) : null,
 					optics_soft: ux ? bool(ux.soft_tx_disable) : null,
 					optics_tx_enabled: ux ? bool(ux.tx_enabled) : null
@@ -126,7 +172,7 @@ const methods = {
 					ux3320: ux ? replace(ux.driver ?? '', /^ux3320 /, '') : null,
 					'gpon-rxmon': rx ? replace(rx.driver ?? '', /^gpon-rxmon /, '') : null
 				},
-				rx_power_dbm: null, rx_power_uw: null,
+				rx_power_dbm: null, rx_power_uw: null, tx_power_dbm: null,
 				temperature_c: null, voltage_v: null,
 				ddm_calibrated: false,
 				los: ux ? bool(ux.rx_los) : null,
@@ -143,8 +189,8 @@ const methods = {
 				const nw = num(ux.rx_power_nw), mc = num(ux.temperature_mc), uv = num(ux.voltage_uv);
 
 				if (nw != null) {
-					out.rx_power_uw = nw / 1000;
-					out.rx_power_dbm = nw > 0 ? round(100 * 10 * log(nw / 1e6) / log(10)) / 100.0 : null;
+					out.rx_power_uw = nw / 1000.0;
+					out.rx_power_dbm = dbm(nw);
 				}
 				out.temperature_c = mc != null ? mc / 1000 : null;
 				out.voltage_v = uv != null ? uv / 1e6 : null;
@@ -185,20 +231,20 @@ const methods = {
 
 			out.onu = null;
 			if (onu) {
-				const st = onu.state;
+				const os = onu.state;
 
 				out.build = 'onu-tx';
 				out.laser = onu.laser == 'on' ? 'on' : 'off';
 				out.loaded.mac = true;
 				out.drivers['gpon-onu'] = replace(onu.driver ?? '', /^gpon-onu /, '');
-				out.onu_state = st;
-				out.mac_state = st;
+				out.onu_state = os;
+				out.mac_state = os;
 				out.sync = onu.synced == '1' ? 'locked' : 'searching';
 				out.upstream = null;
 				out.halted = onu.halted == '1';
 				out.halt_reason = out.halted ? onu.halt_reason : null;
 				out.onu = {
-					state: st, onu_id: st == 'O5' || st == 'O4' ? num(onu.onu_id) : null,
+					state: os, onu_id: os == 'O5' || os == 'O4' ? num(onu.onu_id) : null,
 					armed: onu.armed == '1', laser: onu.laser == 'on',
 					tx_power_uw: ux ? num(ux.tx_power_uw) : null, bias_ua: ux ? num(ux.bias_ua) : null,
 					omci: { rx: num(onu.dp_rx_omci), tx: num(onu.dp_tx) },
@@ -210,6 +256,7 @@ const methods = {
 					// ri, uci (the owner's override), mixed or none
 					identity_source: onu.identity_source ?? null
 				};
+				out.tx_power_dbm = out.onu.tx_power_uw != null ? dbm(out.onu.tx_power_uw * 1000) : null;
 			}
 
 			// the Internet service the provider set up over OMCI (omcid's
@@ -221,7 +268,7 @@ const methods = {
 			if (w)
 				out.provider_wan = {
 					provisioned: dp.provisioned === true,
-					vid: type(w.vid) == 'int' && w.vid >= 1 && w.vid <= 4094 ? w.vid : null,
+					vid: type(w.vid) == 'int' && w.vid >= VID_MIN && w.vid <= VID_MAX ? w.vid : null,
 					proto: w.proto in [ 'pppoe', 'dhcp', 'static' ] ? w.proto : null,
 					omci: w.omci === true
 				};
