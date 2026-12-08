@@ -557,6 +557,130 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(voice.validate_account({ dtmf_mode: 'x' }).errors.dtmf_mode == 'must be rfc4733, inband, info or auto', 'dtmf message from DTMF_MODES');
 }
 
+/* the single sources the other packages and the web UI read */
+{
+	/* India's numbers */
+	ok(voice.in_national('+910000012345') == '0000012345', 'in_national: +91 and 10 digits');
+	ok(voice.in_national('910000012345') == '0000012345', 'in_national: 91 and 10 digits');
+	ok(voice.in_national('0000012345') == '0000012345', 'in_national: 10 digits stay');
+	ok(voice.in_national('+10000012345') == '+10000012345' && voice.in_national('91987') == '91987', 'in_national: others stay');
+	ok(voice.display_number('tataplay', '500000012345') == '+91-0000012345', 'display_number: Tata Play user');
+	ok(voice.display_number('tataplay', '0000012345') == null && voice.display_number('jio', '500000012345') == null, 'display_number: only the Tata Play format');
+
+	/* SIP ports, expiry, lines, FXS names */
+	ok(voice.remote_port('udp') == '5060' && voice.remote_port('tcp') == '5060' && voice.remote_port('tls') == '5061' && voice.remote_port('x') == '5060',
+		'remote_port: by transport');
+	ok(voice.validate_account({}).value.expiry == voice.EXPIRY.default, 'ACCOUNT_SPEC expiry default from EXPIRY');
+	ok(voice.validate_account({ expiry: '59' }).errors.expiry == 'must be 60-86400 seconds' && !voice.validate_account({ expiry: '86400' }).errors.expiry,
+		'expiry range from EXPIRY');
+	ok(voice.valid_line('line0') && voice.valid_line('line9') && !voice.valid_line('line10') && !voice.valid_line('x'), 'valid_line');
+	ok(voice.account_line('') == 'line0' && voice.account_line(null) == 'line0' && voice.account_line('line3') == 'line3', 'account_line');
+	ok(voice.fxs_channel('line0') == 'EN75XX/0' && voice.fxs_channel(1) == 'EN75XX/1', 'fxs_channel');
+	ok(voice.fxs_dev('line0') == '/dev/en75xx-fxs0' && voice.fxs_dev(2) == '/dev/en75xx-fxs2', 'fxs_dev');
+	ok(voice.call_party('EN75XX/1-00000001')?.id == 'line1', 'call_party: line channel from LINE_TECH');
+	ok(voice.validate_main({}).value.region == voice.TONE_DEFAULT, 'region default from TONE_DEFAULT');
+	ok(voice.region_to_iso('us-old') == 'US' && voice.region_to_iso('uk') == 'GB', 'region_to_iso: aliases');
+	ok(voice.validate_webphone({ port: '8088' }).errors.port != null && voice.validate_webphone({ port: '8443' }).errors.port == null,
+		'web phone: reserved ports');
+	ok(voice.validate_softphone({ extension: '601' }).errors.extension == '601 is the test tone', 'softphone: test extension message');
+
+	/* the account field list and the rpcd argument template */
+	let args = voice.account_args();
+
+	ok(join(' ', sort(keys(args))) == join(' ', sort(voice.ACCOUNT_FIELDS)), 'account_args: every account field');
+	ok(args.enabled === false && args.registrar_port === 0 && args.expiry === 0 && type(args.codec) == 'array' && type(args.user) == 'string',
+		'account_args: types (bool, int, array, string)');
+	ok(!('qualify' in voice.ACCOUNT_FIELDS) && !('source' in voice.ACCOUNT_FIELDS) && ('ip_version' in voice.ACCOUNT_FIELDS),
+		'ACCOUNT_FIELDS: provisionable fields only');
+
+	/* the generated file list covers everything render() writes */
+	let all = voice.render(json(fs.readfile(`${dir}/fixtures/webphone.json`)), stock);
+
+	ok(length(filter(keys(all.files), (n) => !(n in voice.GENERATED))) == 0, 'GENERATED: every file render() writes');
+
+	/* DXS firmware list */
+	ok(join(' ', voice.dxs_firmware('A.bin\nB.bin\n')) == 'A.bin B.bin', 'dxs_firmware: the list');
+	ok(join(' ', voice.dxs_firmware('/lib/x/A.bin')) == 'A.bin', 'dxs_firmware: names of full paths');
+	ok(voice.dxs_firmware(null) == voice.DXS_FW_FALLBACK && voice.dxs_firmware(' \n') == voice.DXS_FW_FALLBACK, 'dxs_firmware: fallback');
+
+	/* ISP cache files */
+	ok(join(' ', voice.isp_cache_files('wan.100')) == '/tmp/cortex/isp-wan.100.json /tmp/cortex/isp.json', 'isp_cache_files: device, then uplink');
+	ok(join(' ', voice.isp_cache_files(null)) == '/tmp/cortex/isp.json', 'isp_cache_files: uplink only');
+
+	/* IMS */
+	ok(voice.ims_interval(null) == 3600 && voice.ims_interval('300') == 300 && voice.ims_interval('299') == 3600 &&
+		voice.ims_interval('86401') == 3600 && voice.ims_interval('0600') == 3600, 'ims_interval: the re-provision rule');
+	ok(length(voice.SIP_ENV_KEYS) == 9 && 'SIP_PASSWORD' in voice.SIP_ENV_KEYS && voice.SIP_ENV == '/var/run/g2425g-ims/sip.env', 'SIP_ENV and its keys');
+
+	/* the en75xx show lines parser */
+	let fl = voice.parse_fxs_lines('0  /dev/en75xx-fxs0  dxs  off  dialing  line0-out\n1 /dev/en75xx-fxs1 dxs on idle line1-out\njunk\n');
+
+	ok(fl['0']?.hook == 'off-hook' && fl['0']?.state == 'dialing' && fl['1']?.hook == 'on-hook' && length(fl) == 2, 'parse_fxs_lines');
+
+	/* TR-069 facts */
+	ok(voice.cwmp_running(null) === false && voice.cwmp_running('off') === false && voice.cwmp_running('bogus') === false &&
+		voice.cwmp_running('voice-only') === true && voice.cwmp_running('full') === true, 'cwmp_running: unset is off');
+	ok(voice.cwmp_mode(null) == 'off' && voice.cwmp_mode('provision') == 'provision' && voice.cwmp_mode('x') == 'off', 'cwmp_mode');
+	let cp = voice.cwmp_paths('/r');
+
+	ok(cp.state == '/r/var/run/g2425g-cwmp' && cp.status == '/r/var/run/g2425g-cwmp/status.json' && cp.summary == '/r/etc/g2425g-cwmp/pushed-summary.json',
+		'cwmp_paths: under the root');
+	ok(voice.cwmp_paths().dhcp_acs_url == '/var/run/g2425g-cwmp/dhcp_acs_url' && voice.cwmp_paths().fw_wan == voice.CWMP_FW_INCLUDES[0], 'cwmp_paths: no root');
+	ok(voice.valid_acs_url('https://acs.example.net:7547/x') && !voice.valid_acs_url('ftp://acs.example.net') && !voice.valid_acs_url('http://a b') &&
+		!voice.valid_acs_url('http://' + sprintf('%0600d', 0)), 'valid_acs_url');
+	ok(voice.url_host('https://u:p@acs.example.net:7547/x') == 'acs.example.net' && voice.url_host('http://[2001:db8::1]/') == '[2001:db8::1]' &&
+		voice.url_host('nope') == null, 'url_host');
+	ok(voice.cwmp_field_ok('acs_username', 'a b', true) && !voice.cwmp_field_ok('acs_username', 'a\x01', true) &&
+		voice.cwmp_field_ok('cr_username', '', true) && !voice.cwmp_field_ok('cr_username', '', false) && !voice.cwmp_field_ok('cr_username', 'a b', false) &&
+		voice.cwmp_field_ok('provisioning_code', 'A.1,b_c-d', false) && !voice.cwmp_field_ok('provisioning_code', 'a b', false), 'cwmp_field_ok');
+	ok(voice.cidr4_ok('') && voice.cidr4_ok('192.0.2.0/24') && voice.cidr4_ok('192.0.2.1') && !voice.cidr4_ok('x'), 'cidr4_ok');
+	let cs = voice.cwmp_settings({ datamodel: 'bogus' }, { discovery: 'dhcp', verify_tls: '0' });
+
+	ok(cs.datamodel == 'igd' && cs.interface == 'wan' && cs.discovery == 'dhcp' && cs.periodic_enable === true && cs.verify_tls === false,
+		'cwmp_settings: defaults and normalising');
+	ok(voice.cwmp_waiting('provision', 'provision') && !voice.cwmp_waiting('full', 'provision') && !voice.cwmp_waiting('provision', 'done'), 'cwmp_waiting');
+	ok(voice.one_of([ 'a', 'b', 'c' ]) == 'a, b or c', 'one_of');
+
+	/* the catalog keys the web UI reads */
+	let c = voice.catalog(null);
+
+	ok(c.webphone?.defaults?.port == '8089' && c.webphone.defaults.extension == '101' && c.webphone.defaults.line_extension == '200', 'catalog.webphone.defaults');
+	ok(join(' ', c.webphone.port_reserved) == '80 443 8088' && c.webphone.user == 'webphone' && c.webphone.ws_path == '/ws', 'catalog.webphone rules');
+	ok(c.number_re == '^[0-9+*#]{1,32}$' && c.callerid_re == c.number_re && c.line_re == '^line[0-9]$' && c.tataplay_user_re == '^50([0-9]{10})$',
+		'catalog: regex sources');
+	ok(c.sip_port?.tls == '5061' && c.expiry?.max == 86400 && c.call_log_max == 200 && c.default_line == 'line0' && c.tone_default == 'us',
+		'catalog: ports, expiry, call log, line, tones');
+	ok(length(filter(c.regions, (r) => r.alias != null)) == 1, 'catalog.regions: the one alias');
+	ok(json(sprintf('%J', c)) != null, 'catalog: plain JSON with the new keys');
+}
+
+/* the shipped config sets nothing but the spec defaults (instance, source
+ * and an account's line, '' meaning DEFAULT_LINE, aside) */
+{
+	let sec = null, conf = {}, types = {};
+
+	for (let l in split(fs.readfile(`${dir}/../files/g2425g-voice.config`), '\n')) {
+		let m = match(l, /^config ([a-z_]+) '([a-z0-9_]+)'/);
+
+		if (m) { sec = m[2]; types[sec] = m[1]; conf[sec] = {}; continue; }
+		m = match(l, /^[ \t]+(option|list) ([a-z_]+) '([^']*)'/);
+		if (m && sec) conf[sec][m[2]] = (m[1] == 'list') ? [ ...(conf[sec][m[2]] ?? []), m[3] ] : m[3];
+	}
+
+	let spec = { voice: voice.validate_main, line: voice.validate_line, account: voice.validate_account, softphone: voice.validate_softphone };
+
+	for (let s, o in conf) {
+		let d = spec[types[s]]?.({}).value;
+
+		ok(d != null, `config: section ${s} has a spec`);
+		for (let k, v in o) {
+			if ((types[s] == 'account' && k in [ 'instance', 'source', 'line' ]))
+				continue;
+			ok(sprintf('%J', v) == sprintf('%J', d?.[k]), `config: ${s}.${k} '${v}' is not the spec default '${d?.[k]}'`);
+		}
+	}
+}
+
 if (!update)
 	print(`g2425g-voice: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);
