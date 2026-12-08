@@ -68,7 +68,13 @@ if [ -z "${RELEASE:-}" ]; then
 		RELEASE=dev-$(git -C "$TOP" rev-parse --short=10 HEAD)
 	fi
 fi
-BASE_URL=https://github.com/$REPO/releases/download/$RELEASE
+# where the assets of release tag $1 are downloaded (cortex-update's
+# update.uc release_base() builds the same URL on the box)
+release_url() { printf 'https://github.com/%s/releases/download/%s' "$REPO" "$1"; }
+BASE_URL=$(release_url "$RELEASE")
+# the release notes' section the box's update popup shows: cortex/update.js
+# NOTES_HEADING in the cortex feed must start the same (check_updater_assets)
+NOTES_HEADING="## What's new"
 # The voice add-on: release images carry no Asterisk (flash budget); these
 # =m packages and the libraries they pull in that the image lacks are built
 # anyway and published as voice-addon.tar (Settings > Phone installs it)
@@ -282,6 +288,7 @@ stage_prepare() {
 	prepare_tree
 	prepare_feeds
 	check_updater_assets
+	check_release_tag
 	prepare_files
 	prepare_config
 }
@@ -391,9 +398,10 @@ stage_bundle() {
 	done
 	# the updater downloads $sup and finds its hash in SHA256SUMS
 	check_updater_assets
+	check_release_tag
 	grep -q "  $sup\$" "$DIST/SHA256SUMS" || die "SHA256SUMS does not list $sup"
 	write_notes "$fac" "$sup"
-	sed -n "/^## What's new/,/^## About/p" "$DIST/release-notes.md" | head -n 40
+	sed -n "/^$NOTES_HEADING/,/^## About/p" "$DIST/release-notes.md" | head -n 40
 	sed -n '/^## Install/,/^## Manual/p' "$DIST/release-notes.md" | head -n 20
 	ls -l "$DIST"
 }
@@ -458,8 +466,19 @@ bundle_voice_addon() {
 	rm -rf "$tmp"
 	kb=$(( $(stat -c %s "$DIST/$VOICE_ADDON") / 1024 ))
 	echo "voice add-on: $n packages, $kb KB"
-	# the box's installer wants twice ADDON_KB (8000) free in /tmp: tar + unpacked
-	[ "$kb" -lt 8000 ] || die "voice add-on is $kb KB; the box's installer (ADDON_KB 8000) expects less"
+	# the box's installer wants twice ADDON_KB free in /tmp: tar + unpacked
+	local max
+	max=$(addon_kb)
+	[ "$kb" -lt "$max" ] || die "voice add-on is $kb KB; the box's installer (ADDON_KB $max) expects less"
+}
+
+# ADDON_KB: the voice add-on's size budget, set once in g2425g-voice's
+# voice-paths.sh (the box's installer reads it from there)
+addon_kb() {
+	local n
+	n=$(sed -n 's/^ADDON_KB=\([0-9][0-9]*\)$/\1/p' "$TOP/packages/g2425g-voice/files/voice-paths.sh")
+	[ -n "$n" ] || die "packages/g2425g-voice/files/voice-paths.sh: no ADDON_KB=N line"
+	echo "$n"
 }
 
 # The release dead-man window in minutes. LIMIT in sbin/g2425g-deadman is
@@ -477,16 +496,45 @@ deadman_minutes() {
 
 # The updater (cortex-update, feed "cortex") looks for these asset names in
 # the release; its lib/cortex/update.uc owns them, this build has to produce
-# them. CORTEX_UPDATE_UC overrides the file (ci/test-lint.sh).
+# them. It also owns the board name it checks images against (the DTS
+# compatible, DEVICE with _ as ,) and the v-tag rule (parse_version), and
+# cortex/update.js owns the heading of the notes it shows. CORTEX_UPDATE_UC
+# and CORTEX_UPDATE_JS override the files (ci/test-lint.sh).
 CORTEX_UPDATE_UC=${CORTEX_UPDATE_UC:-$OPENWRT_DIR/feeds/cortex/packages/cortex-update/files/lib/cortex/update.uc}
+CORTEX_UPDATE_JS=${CORTEX_UPDATE_JS:-$OPENWRT_DIR/feeds/cortex/packages/luci-app-cortex/htdocs/luci-static/resources/cortex/update.js}
 check_updater_assets() {
-	local u=$CORTEX_UPDATE_UC asset sums
+	local u=$CORTEX_UPDATE_UC asset sums board re head
 	[ -f "$u" ] || die "no $u (cortex feed not checked out)"
 	asset=$(sed -n "s/^export const ASSET = '\([^']*\)';.*/\1/p" "$u")
 	sums=$(sed -n "s/^export const SUMS = '\([^']*\)';.*/\1/p" "$u")
+	board=$(sed -n "s/^export const BOARD = '\([^']*\)';.*/\1/p" "$u")
 	[ "$asset" = "$IMG_PREFIX-squashfs-sysupgrade.bin" ] ||
 		die "update.uc ASSET '$asset' is not the sysupgrade image this build makes ($IMG_PREFIX-squashfs-sysupgrade.bin)"
 	[ "$sums" = SHA256SUMS ] || die "update.uc SUMS '$sums' is not SHA256SUMS"
+	[ "$board" = "${DEVICE//_/,}" ] || die "update.uc BOARD '$board' is not this build's board (${DEVICE//_/,})"
+	re=$(release_tag_re)
+	[ -n "$re" ] || die "update.uc parse_version: no v-tag regex found"
+	if [ -f "$CORTEX_UPDATE_JS" ]; then
+		head=$(sed -n 's/^const NOTES_HEADING = "\([^"]*\)";.*/\1/p' "$CORTEX_UPDATE_JS")
+		[ "$head" = "$NOTES_HEADING" ] || die "update.js NOTES_HEADING '$head' is not this build's '$NOTES_HEADING'"
+	fi
+}
+
+# The v-tag rule, as cortex-update's parse_version has it (an ERE)
+release_tag_re() {
+	grep -m1 -F "const m = match(v ?? '', /^v" "$CORTEX_UPDATE_UC" | sed 's|^.*, /||; s|/);[[:space:]]*$||' || true
+}
+
+# A release tag (a tag build in CI, or any RELEASE starting with v) must be
+# one the updater takes as a version, else no router would ever offer it
+check_release_tag() {
+	local re
+	[ "${GITHUB_REF_TYPE:-}" = tag ] || case $RELEASE in v*) ;; *) return 0 ;; esac
+	[ -f "$CORTEX_UPDATE_UC" ] || die "no $CORTEX_UPDATE_UC: cannot check the release tag"
+	re=$(release_tag_re)
+	[ -n "$re" ] || die "update.uc parse_version: no v-tag regex found"
+	printf '%s' "$RELEASE" | grep -Eqx -- "$re" ||
+		die "release tag '$RELEASE' is not a v-tag the updater accepts ($re)"
 }
 
 # Names shared by the slot-B trial machinery: each must appear verbatim in
@@ -516,13 +564,18 @@ EOF
 stage_lint() {
 	local m f
 	m=$(deadman_minutes)
-	for f in installer/install.sh README.md; do
+	for f in installer/install.sh installer/install-from-pc.ps1 README.md notes/install-guide.md; do
 		grep -q "$m minutes" "$TOP/$f" || die "$f does not say \"$m minutes\" (release LIMIT in sbin/g2425g-deadman)"
 	done
+	grep -q "$m min dead-man" "$TOP/configs/files/lib/g2425g/flavour.sh" ||
+		die "lib/g2425g/flavour.sh does not say \"$m min dead-man\" (release LIMIT in sbin/g2425g-deadman)"
+	grep -q "dead-man $m min" "$TOP/notes/release-pipeline.md" ||
+		die "notes/release-pipeline.md does not say \"dead-man $m min\" (release LIMIT in sbin/g2425g-deadman)"
+	addon_kb >/dev/null
 	grep -Eq "^UBI_AT=$UBI_AT_HEX([[:space:]]|\$)" "$TOP/installer/install.sh" ||
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
 	local ua="updater assets after the feeds"
-	if [ -f "$CORTEX_UPDATE_UC" ]; then check_updater_assets; ua="updater assets"; fi
+	if [ -f "$CORTEX_UPDATE_UC" ]; then check_updater_assets; check_release_tag; ua="updater assets"; fi
 	lint_contract
 	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract"
 }
@@ -534,7 +587,7 @@ changelog() {
 	local prev range c subj files
 	prev=$(git -C "$TOP" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || true)
 	range=${prev:+$prev..}HEAD
-	echo "## What's new in $RELEASE"
+	echo "$NOTES_HEADING in $RELEASE"
 	echo
 	# Hand-written, plain-language notes win: notes/releases/<tag>.md
 	if [ -f "$TOP/notes/releases/$RELEASE.md" ]; then

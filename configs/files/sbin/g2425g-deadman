@@ -31,8 +31,10 @@
 
 # LIMIT is the only setting of the window. Text that repeats the release
 # value (900 s = "15 minutes") and must follow a change: installer/install.sh
-# (header and final notes), ci/build.sh (release notes), lib/g2425g/flavour.sh
-# (header), README.md and notes/install-guide.md.
+# (header and final notes), installer/install-from-pc.ps1, README.md and
+# notes/install-guide.md ("N minutes"), lib/g2425g/flavour.sh ("N min
+# dead-man"), notes/release-pipeline.md ("dead-man N min") and ci/build.sh
+# (release notes, from this value). ci/build.sh lint checks every one.
 LIMIT=600
 STEP=15
 KA=/tmp/keepalive

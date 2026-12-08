@@ -9,7 +9,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
 FILES="ci/build.sh tools/flash/common.h configs/files/sbin/g2425g-deadman
-installer/install.sh README.md
+installer/install.sh installer/install-from-pc.ps1 README.md notes/install-guide.md
+notes/release-pipeline.md configs/files/lib/g2425g/flavour.sh
+packages/g2425g-voice/files/voice-paths.sh
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run"
 
@@ -20,11 +22,18 @@ fresh() {
 	(cd "$TOP" && cp --parents $FILES openwrt-patches/*.patch "$tmp/t/")
 	# the updater's names as the cortex feed's lib/cortex/update.uc has them
 	cat >"$tmp/t/update.uc" <<'EOF'
+export const BOARD = 'nokia,g-2425g';
 export const ASSET = 'openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin';
 export const SUMS = 'SHA256SUMS';
-EOF
+export function parse_version(v) {
+	const m = match(v ?? '', /^v([0-9]{1,9}(\.[0-9]{1,9}){0,5})$/);
 }
-lint() { CORTEX_UPDATE_UC=$tmp/t/update.uc RELEASE=test "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
+EOF
+	# and the notes heading as the feed's cortex/update.js has it
+	printf '%s\n' "const NOTES_HEADING = \"## What's new\";" >"$tmp/t/update.js"
+}
+REL=test
+lint() { CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; sed 's/^/     /' "$tmp/out"; }
 expect_pass() { if lint; then ok "$1"; else bad "$1"; fi; }
@@ -56,6 +65,34 @@ expect_fail "HDR2_MAX_KERNEL missing" 'no HDR2_MAX_KERNEL'
 fresh; sed -i "s/^export const ASSET = '.*';/export const ASSET = 'other.bin';/" \
 	"$tmp/t/update.uc"
 expect_fail "updater ASSET renamed" "ASSET 'other.bin'"
+
+fresh; sed -i "s/^export const BOARD = '.*';/export const BOARD = 'other,board';/" "$tmp/t/update.uc"
+expect_fail "updater BOARD is not DEVICE" "BOARD 'other,board'"
+
+fresh; sed -i "s/What's new/Changes/" "$tmp/t/update.js"
+expect_fail "update.js notes heading drifted" "NOTES_HEADING '## Changes'"
+
+fresh; REL=v2026.12.29; expect_pass "a v-tag release"
+fresh; REL=v2026.12.29-rc1; expect_fail "a tag the updater refuses" "not a v-tag the updater accepts"
+fresh; REL=vfoo; expect_fail "a tag without a version" "not a v-tag the updater accepts"
+fresh; REL=v2026.12.29; sed -i 's|const m = match|const n = match|' "$tmp/t/update.uc"
+expect_fail "parse_version regex not found" "no v-tag regex"
+REL=test
+
+fresh; sed -i 's/15 minutes/20 minutes/g' "$tmp/t/installer/install-from-pc.ps1"
+expect_fail "dead-man text drifted in install-from-pc.ps1" 'install-from-pc.ps1 does not say "15 minutes"'
+
+fresh; sed -i 's/15 minutes/20 minutes/g' "$tmp/t/notes/install-guide.md"
+expect_fail "dead-man text drifted in install-guide.md" 'install-guide.md does not say "15 minutes"'
+
+fresh; sed -i 's/15 min dead-man/20 min dead-man/' "$tmp/t/configs/files/lib/g2425g/flavour.sh"
+expect_fail "dead-man text drifted in flavour.sh" 'flavour.sh does not say "15 min dead-man"'
+
+fresh; sed -i 's/dead-man 15 min/dead-man 20 min/' "$tmp/t/notes/release-pipeline.md"
+expect_fail "dead-man text drifted in release-pipeline.md" 'release-pipeline.md does not say "dead-man 15 min"'
+
+fresh; sed -i 's/^ADDON_KB=.*/ADDON_KB=lots/' "$tmp/t/packages/g2425g-voice/files/voice-paths.sh"
+expect_fail "ADDON_KB not a number" 'no ADDON_KB=N line'
 
 fresh; rm "$tmp/t/update.uc"
 expect_pass "no cortex feed yet: lint leaves the updater names to prepare"
