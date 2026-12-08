@@ -20,7 +20,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=en75xx-voip
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 
 include $(CURDIR)/airoha-voip.mk
 

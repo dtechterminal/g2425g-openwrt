@@ -23,7 +23,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-dxs-firmware
 PKG_VERSION:=2.1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=Proprietary
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
