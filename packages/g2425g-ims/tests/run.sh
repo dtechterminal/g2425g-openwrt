@@ -51,18 +51,54 @@ if [ "$tok" != '<urn:uuid:098F6BCD-4621-D373-CADE-4E832627B4F6>' ]; then
 fi
 echo "identity helper token matches ims.device_token"
 
-# The init script's interval rule must match cortex.ims reprovision_interval()
-# (the supervisor sleep and the cortex.ims 'stale' threshold use one value).
-init_fn=$(sed -n '/^ims_interval_norm() {/,/^}/p' "$here/../files/g2425g-ims.init")
-[ -n "$init_fn" ] || { echo "NOT OK  ims_interval_norm missing from g2425g-ims.init" >&2; exit 1; }
+run_uc() {
+	LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" "$@"
+}
+
+# The init script's shell copy of cortex.ims's values (its RUN_DIR= ..
+# IMS_INTERVAL_DEFAULT= block) must hold them.
+vars=$(sed -n '/^RUN_DIR=/,/^IMS_INTERVAL_DEFAULT=/p' "$here/../files/g2425g-ims.init")
+printf '%s\n' "$vars" >"$mods/vars.sh"
+# shellcheck disable=SC2016
+sh_vals=$(sh -c '. "$1"; for n in RUN_DIR SIP_ENV LAST_ERROR PROVISION_ERR IMS_MODE_OFF IMS_MODE_DEFAULT IMS_WAN_DEFAULT IMS_INTERVAL_DEFAULT; do
+	eval "printf \"%s=%s\\n\" $n \"\$$n\""; done' _ "$mods/vars.sh")
+uc_vals=$(run_uc -e "import * as i from 'cortex.ims';
+for (let n, v in { RUN_DIR: i.RUN.dir, SIP_ENV: i.RUN.env, LAST_ERROR: i.RUN.error, PROVISION_ERR: i.RUN.err,
+	IMS_MODE_OFF: i.MODE_OFF, IMS_MODE_DEFAULT: i.DEFAULT_MODE, IMS_WAN_DEFAULT: i.MAIN_DEFAULTS.wan_interface,
+	IMS_INTERVAL_DEFAULT: i.DEFAULT_INTERVAL }) printf('%s=%s\n', n, v);")
+if [ "$sh_vals" != "$uc_vals" ]; then
+	echo "NOT OK  g2425g-ims.init values differ from cortex.ims:" >&2
+	printf '%s\n' "$sh_vals" >"$mods/sh"
+	printf '%s\n' "$uc_vals" >"$mods/uc"
+	diff "$mods/sh" "$mods/uc" >&2
+	exit 1
+fi
+echo "g2425g-ims.init: $(printf '%s\n' "$sh_vals" | wc -l) values match cortex.ims"
+
+# The init script asks cortex.ims for the re-provision period (one rule for
+# the supervisor loop and the 'stale' threshold), and falls back to the
+# default only when ucode cannot answer. Stub uci, ucode -> the host ucode.
+init_fn=$(sed -n '/^ims_interval() {/,/^}/p' "$here/../files/g2425g-ims.init")
+[ -n "$init_fn" ] || { echo "NOT OK  ims_interval missing from g2425g-ims.init" >&2; exit 1; }
 for v in '' 0 1 299 300 301 600 0600 -600 1e4 3600 7200 86400 86401 99999 999999 abc '6 00' 12x; do
-	sh_v=$(sh -c "$init_fn
-ims_interval_norm \"\$1\"" sh "$v")
-	uc_v=$(LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" \
-		-e "import { reprovision_interval } from 'cortex.ims'; print(reprovision_interval(ARGV[0]))" -- "$v" 2>&1)
+	# shellcheck disable=SC2016
+	sh_v=$(V=$v U=$U mods=$mods sh -c '. "$1"
+uci() { printf "%s\n" "$V"; }
+ucode() { LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" "$@"; }
+'"$init_fn"'
+ims_interval' sh "$mods/vars.sh" 2>&1)
+	uc_v=$(run_uc -e "import { reprovision_interval } from 'cortex.ims'; print(reprovision_interval(ARGV[0]))" -- "$v" 2>&1)
 	if [ "$sh_v" != "$uc_v" ]; then
 		echo "NOT OK  interval '$v': init=$sh_v cortex.ims=$uc_v" >&2
 		exit 1
 	fi
 done
-echo "init interval rule matches cortex.ims reprovision_interval"
+# shellcheck disable=SC2016
+fb=$(sh -c '. "$1"
+uci() { echo 600; }
+ucode() { return 1; }
+'"$init_fn"'
+ims_interval' sh "$mods/vars.sh")
+[ "$fb" = "$(run_uc -e "import { DEFAULT_INTERVAL } from 'cortex.ims'; print(DEFAULT_INTERVAL)")" ] ||
+	{ echo "NOT OK  init interval without ucode: $fb" >&2; exit 1; }
+echo "init interval comes from cortex.ims reprovision_interval (default without ucode)"
