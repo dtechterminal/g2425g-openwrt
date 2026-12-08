@@ -3,6 +3,7 @@
 # Each rule in ci/ssot.d/<topic>.tsv is a pattern that marks a copy of a
 # fact that has one home; a hit anywhere else fails. ci/ssot.d/<topic>.plant
 # holds planted copies (one per line) that the rules must catch.
+# ci/ssot.d/<topic>.sh are equality checks (see below).
 #
 # <topic>.tsv: <pattern (ERE)> TAB <where the fact lives> [TAB <the one file
 # allowed to hold it, a path suffix; several separated by |>]
@@ -50,6 +51,15 @@ ship=$(ls -d packages/*/files packages/*/src packages/*/Makefile configs/files i
 # shellcheck disable=SC2086
 if check $ship >"$tmp/out"; then pass=$((pass + 1)); echo "ok   no copies in the shipped tree"
 else fail=$((fail + 1)); echo "FAIL the shipped tree has copies"; cat "$tmp/out"; fi
+
+# ci/ssot.d/<topic>.sh: equality checks for facts that must stay literal
+# in several files (patches, device tree, preinit shell). Each runs from
+# the top of the tree and exits non-zero, saying what differs, on drift.
+for f in "$D"/*.sh; do
+	[ -f "$f" ] || continue
+	if sh "$f" >"$tmp/out" 2>&1; then pass=$((pass + 1)); echo "ok   check $(basename "$f")"
+	else fail=$((fail + 1)); echo "FAIL check $(basename "$f")"; sed 's/^/    /' "$tmp/out"; fi
+done
 
 n=0
 for f in "$D"/*.plant; do
