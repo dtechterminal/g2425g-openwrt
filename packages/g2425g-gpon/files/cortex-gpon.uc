@@ -33,7 +33,7 @@
 //       laser_on_total_ms, tx_window_remaining_s, deactivations
 //     } | null,
 //     provider_wan: { provisioned, vid, proto, omci } | null, // omcid's Internet service
-//     netdev:       "pon0",          // the router side of the fibre
+//     netdev:       string | null,   // the router side of the fibre (gpon.sh)
 //     modules:      { name: loaded },  // every GPON kernel module, load order
 //     fibre_service: bool,           // the g2425g-fibre service is installed
 //     service:      { phase, last } | null  // g2425g-fibre: phase is one of

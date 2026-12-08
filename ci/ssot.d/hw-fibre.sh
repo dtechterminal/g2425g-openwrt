@@ -1,0 +1,111 @@
+#!/bin/sh
+# ci/ssot.d/hw-fibre.sh: the FXS, GPON/OMCI and LED facts that have to stay
+# literal in more than one place (C, Makefiles, kernel patches, first-boot
+# shell) must agree with their one source:
+#   packages/g2425g-fxs/files/fxs.env and firmware.list (the FXS stack),
+#   packages/g2425g-gpon/files/gpon.sh (the GPON drivers, GPIO, pon0),
+#   packages/g2425g-omci/src/omci.h and config.c (omcid's defaults),
+#   openwrt-patches 0002/0046 (board name, LAN ports, WLAN LEDs).
+# Runs from the top of the tree; plain sh/sed, no ucode.
+set -e
+FXS=packages/g2425g-fxs/files
+GPON=packages/g2425g-gpon
+ONU=packages/g2425g-gpon-onu
+OMCI=packages/g2425g-omci
+VOICE=packages/g2425g-voice/files/voice.uc
+CWMP=packages/g2425g-cwmp/files/cwmp.uc
+P0002=$(ls openwrt-patches/0002-*.patch)
+P0046=$(ls openwrt-patches/0046-*.patch)
+bad=0
+
+# same WHAT GOT WANT
+same() {
+	if [ "$2" = "$3" ]; then :; else echo "$1: '$2', want '$3'"; bad=1; fi
+}
+
+# NAME's value in a NAME=value file (quotes dropped), as the shell sees it
+val() {
+	# shellcheck disable=SC2016
+	sh -c '. "$1"; eval "printf %s \"\$$2\""' _ "$1" "$2"
+}
+
+# a ucode `export const NAME = 'value';`
+uc_const() {
+	sed -n "s/^export const $2 = '\([^']*\)';$/\1/p" "$1"
+}
+
+# --- FXS ---------------------------------------------------------------
+fw_dir=$(val "$FXS/fxs.env" FW_DIR)
+names=$(echo $(cat "$FXS/firmware.list"))
+same "firmware.list: two blobs (the DXS firmware, the BBD coefficients)" "$(grep -c . "$FXS/firmware.list")" 2
+same "g2425g-voice FXS_DEVICE = fxs.env LINE_DEV" "$(uc_const "$VOICE" FXS_DEVICE)" "$(val "$FXS/fxs.env" LINE_DEV)"
+same "g2425g-voice LINE_TECH = fxs.env LINE_TECH" "$(uc_const "$VOICE" LINE_TECH)" "$(val "$FXS/fxs.env" LINE_TECH)"
+same "g2425g-fxs.keep keeps FW_DIR" "$(cat "$FXS/g2425g-fxs.keep")" "$fw_dir/"
+C=packages/g2425g-dxs-extract/src/dxs-extract.c
+same "dxs-extract.c DEFAULT_OUT = FW_DIR" "$(sed -n 's/^#define DEFAULT_OUT[[:space:]]*"\([^"]*\)"$/\1/p' "$C")" "$fw_dir"
+# WANT[]: { "<stock path>", "<name>", then the SHA-256 on the next line
+same "dxs-extract.c WANT names = firmware.list" \
+	"$(echo $(sed -n 's/^[[:space:]]*{ "[^"]*", "\([^"]*\)",$/\1/p' "$C"))" "$names"
+M=packages/g2425g-dxs-firmware/Makefile
+same "SHA-256 pins: dxs-extract.c = g2425g-dxs-firmware" \
+	"$(echo $(sed -n 's/^[[:space:]]*"\([0-9a-f]\{64\}\)" },$/\1/p' "$C"))" \
+	"$(echo $(sed -n 's/^DXS_FW_SHA256:=//p; s/^DXS_BBD_SHA256:=//p' "$M"))"
+
+# --- GPON --------------------------------------------------------------
+G=$GPON/files/gpon.sh
+kbuild() { echo $(sed -n 's/^obj-m += \(.*\)\.o$/\1/p' "$1"); }
+same "gpon.sh GPON_RX_MODULES = g2425g-gpon src/Kbuild" "$(val "$G" GPON_RX_MODULES)" "$(kbuild $GPON/src/Kbuild)"
+same "gpon.sh GPON_ONU_MODULES = g2425g-gpon-onu src/Kbuild" "$(val "$G" GPON_ONU_MODULES)" "$(kbuild $ONU/src/Kbuild)"
+# the load sequences keep one call per module (the laser checks sit
+# between them): their order is the list's
+ins_order() { echo $(sed -n 's/^[[:space:]]*ins \([^ $]*\).*$/\1/p' "$1" | uniq); }
+same "g2425g-gpon load order = GPON_RX_MODULES" "$(ins_order $GPON/files/g2425g-gpon.sh)" "$(val "$G" GPON_RX_MODULES)"
+same "g2425g-gpon-onu load order = GPON_ONU_MODULES" "$(ins_order $ONU/files/g2425g-gpon-onu.sh)" "$(val "$G" GPON_ONU_MODULES)"
+all=" $(echo "$(val "$G" GPON_RX_MODULES) $(val "$G" GPON_ONU_MODULES)" | tr - _) "
+for m in $(sed -n 's/^[[:space:]]*rm_mod \([a-z0-9_]*\)$/\1/p' $ONU/files/g2425g-gpon-onu.sh) \
+	$(grep -o "loaded(mods, '[a-z0-9_]*')" $GPON/files/cortex-gpon.uc | sed "s/.*'\(.*\)')/\1/"); do
+	case $all in *" $m "*) ;; *) echo "module $m (g2425g-gpon-onu.sh rm_mod / cortex-gpon.uc loaded) is not in gpon.sh"; bad=1 ;; esac
+done
+# txdis_gpio_ok(): DATA/OE bit = the GPIO, CTRL1 (pins 16..31) bit 2 * (GPIO - 16)
+gpio=$(val "$G" GPON_TXDIS_GPIO)
+same "txdis_gpio_ok OE/DATA mask = 1 << GPON_TXDIS_GPIO" \
+	"$(grep -c "\$(( oe & $(printf '0x%x' $((1 << gpio))) ))" "$G")" 1
+same "txdis_gpio_ok CTRL1 mask = bit 2 * (GPON_TXDIS_GPIO - 16)" \
+	"$(grep -c "\$(( ctrl1 & $(printf '0x%x' $((1 << (2 * (gpio - 16))))) ))" "$G")" 1
+
+# pon0: gpon.sh, the C header, g2425g.cwmp and the first-boot shell steps
+pon=$(val "$G" GPON_NETDEV)
+same "g2425g_omci_uapi.h G2425G_PON_NETDEV = gpon.sh GPON_NETDEV" \
+	"$(sed -n 's/^#define G2425G_PON_NETDEV[[:space:]]*"\([^"]*\)"$/\1/p' $OMCI/src/include/g2425g_omci_uapi.h)" "$pon"
+same "g2425g.cwmp PON = gpon.sh GPON_NETDEV" "$(uc_const "$CWMP" PON)" "$pon"
+same "89-g2425g-fibre-wan device" "$(sed -n 's/^uci set network.wan.device=//p' $OMCI/files/g2425g-omci.fibre-default)" "$pon"
+same "90-g2425g-omci-voip device" \
+	"$(sed -n 's/^\[ "$(uci -q get network.iptv.device)" = "\([a-z0-9]*\)\.$vid" \].*$/\1/p' $OMCI/files/g2425g-omci.uci-defaults)" "$pon"
+
+# --- OMCI --------------------------------------------------------------
+h() { sed -n "s/^#define $1[[:space:]]*\"\([^\"]*\)\"\$/\1/p" $OMCI/src/omci.h; }
+same "omci.h OMCI_STATE_DIR/OMCI_CONFIG_IMAGES = g2425g.cwmp OLT_IMAGE_DIR" \
+	"$(h OMCI_STATE_DIR)/$(h OMCI_CONFIG_IMAGES)" "$(uc_const "$CWMP" OLT_IMAGE_DIR)"
+# the LAN ports omcid reports (lan1..lanNLAN, config.c) are the board's (patch 0002)
+nlan=$(sed -n 's/^#define NLAN[[:space:]]*\([0-9]*\)$/\1/p' $OMCI/src/omci.h)
+grep -q '"lan%u", i + 1' $OMCI/src/config.c || { echo "config.c no longer names the LAN ports lan1..lanN"; bad=1; }
+lans=$(i=1; while [ "$i" -le "$nlan" ]; do printf 'lan%s ' "$i"; i=$((i + 1)); done)
+same "omcid LAN ports = patch 0002 02_network" "$(echo $lans)" \
+	"$(sed -n '/nokia,g-2425g)$/,/;;/s/^.*ucidef_set_interface_lan "\([^"]*\)".*$/\1/p' "$P0002" | head -1)"
+same "g2425g-omci.config lan_ifnames example" \
+	"$(sed -n "s/^[[:space:]]*#option lan_ifnames '\([^']*\)'$/\1/p" $OMCI/files/g2425g-omci.config)" "$(echo $lans)"
+
+# --- LEDs --------------------------------------------------------------
+L=packages/g2425g-leds/files/g2425g-leds.defaults
+board=$(sed -n 's/^+[[:space:]]*compatible = "\([^"]*\)", "econet,en7528";$/\1/p' "$P0002" | head -1)
+same "g2425g-leds.defaults board = the DTS compatible (patch 0002)" \
+	"$(sed -n 's|^\[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "\([^"]*\)" \] .*$|\1|p' "$L")" "$board"
+# the radios' own LEDs board.d gives the WLAN panel LEDs (patch 0046)
+for b in 2g:2ghz 5g:5ghz; do
+	want=$(sed -n "s/^+[[:space:]]*ucidef_set_led_wlan \"wlan${b%%:*}\" \"[^\"]*\" \"\([^\"]*\)\".*$/\1/p" "$P0046")
+	same "g2425g-leds.defaults wlan-${b#*:} target = patch 0046 wlan${b%%:*}" \
+		"$(sed -n "s/^[[:space:]]*green:wlan-${b#*:}) uci set \"system.\$1.sysfs=\([^\"]*\)\" ;;$/\1/p" "$L")" "$want"
+done
+
+[ "$bad" = 0 ] && echo "hw-fibre: FXS, GPON, OMCI and LED copies agree"
+exit $bad
