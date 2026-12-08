@@ -40,6 +40,17 @@ names=$(echo $(cat "$FXS/firmware.list"))
 same "firmware.list: two blobs (the DXS firmware, the BBD coefficients)" "$(grep -c . "$FXS/firmware.list")" 2
 same "g2425g-voice FXS_DEVICE = fxs.env LINE_DEV" "$(uc_const "$VOICE" FXS_DEVICE)" "$(val "$FXS/fxs.env" LINE_DEV)"
 same "g2425g-voice LINE_TECH = fxs.env LINE_TECH" "$(uc_const "$VOICE" LINE_TECH)" "$(val "$FXS/fxs.env" LINE_TECH)"
+# g2425g-voice keeps its own copies (it must start without ucode tricks
+# and works with a g2425g-fxs from before fxs.env): they must agree
+VP=packages/g2425g-voice/files/voice-paths.sh
+same "g2425g-voice voice.uc DXS_FW_DIR = fxs.env FW_DIR" "$(uc_const "$VOICE" DXS_FW_DIR)" "$fw_dir"
+same "g2425g-voice voice.uc DXS_FW_LIST = fxs.env FW_LIST" "$(uc_const "$VOICE" DXS_FW_LIST)" "$(val "$FXS/fxs.env" FW_LIST)"
+same "g2425g-voice voice.uc DXS_FW_FALLBACK = firmware.list" \
+	"$(echo $(sed -n "s/^export const DXS_FW_FALLBACK = \[\(.*\)\];$/\1/p" "$VOICE" | tr -d "',"))" "$names"
+for n in DXS_FW_DIR:FW_DIR DXS_FW_LIST:FW_LIST FXS_DEVICE:LINE_DEV; do
+	same "g2425g-voice voice-paths.sh ${n%%:*} = fxs.env ${n#*:}" "$(val "$VP" "${n%%:*}")" "$(val "$FXS/fxs.env" "${n#*:}")"
+done
+same "g2425g-voice voice-paths.sh DXS_FW_FALLBACK = firmware.list" "$(val "$VP" DXS_FW_FALLBACK)" "$names"
 same "g2425g-fxs.keep keeps FW_DIR" "$(cat "$FXS/g2425g-fxs.keep")" "$fw_dir/"
 C=packages/g2425g-dxs-extract/src/dxs-extract.c
 same "dxs-extract.c DEFAULT_OUT = FW_DIR" "$(sed -n 's/^#define DEFAULT_OUT[[:space:]]*"\([^"]*\)"$/\1/p' "$C")" "$fw_dir"
