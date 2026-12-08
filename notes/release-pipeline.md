@@ -12,7 +12,7 @@ The owner was away when this was built (2026-12-01), so the choices are recorded
 | stamping | `ci/stamp.py` | writes release name, base URL, factory size and every SHA-256 into the two scripts; refuses if a placeholder is left |
 | build | `ci/build.sh` | prepare / toolchain / image / bundle / readme, plus lint, check, base, tckey, notes; same script in Actions and locally |
 | drift checks | `ci/build.sh lint`, `ci/test-lint.sh` | lint runs at the start of prepare and on its own; `ci/test-lint.sh` (CI host tests) breaks one thing at a time in a scratch tree and expects lint, the dev-key check or the image check (`check` stage, on fixture images) to fail |
-| CI | `.github/workflows/release.yml` | two jobs. **build** (`contents: read`, checkout with `persist-credentials: false`): host tests, prepare, toolchain, image, bundle; uploads the checked `dist/` as an artifact. **publish** (`v*` tags only, `needs: build`, `contents: write`): downloads that artifact, `sha256sum -c SHA256SUMS`, refuses any listed name that is not a plain file name, uploads exactly those files plus SHA256SUMS, then commits the README one-liner to main. push to `main` (except README/`notes/`-only pushes): build only (artifact), which keeps the caches in main's scope where every tag run can restore them (caches saved on a tag ref are invisible to the next tag); `workflow_dispatch`: build only (artifact); with `promote=TAG`: mark that release latest. Only `GITHUB_TOKEN` |
+| CI | `.github/workflows/release.yml` | two jobs. **build** (`contents: read`, checkout with `persist-credentials: false`): host tests, prepare, toolchain, image, bundle; uploads the checked `dist/` as an artifact. **publish** (`v*` tags only, `needs: build`, `contents: write`): downloads that artifact, `sha256sum -c SHA256SUMS`, refuses any listed name that is not a plain file name, uploads exactly those files plus SHA256SUMS, then opens a pull request with the README one-liner (`readme/<tag>`). push to `main` (except README/`notes/`-only pushes): build only (artifact), which keeps the caches in main's scope where every tag run can restore them (caches saved on a tag ref are invisible to the next tag); `workflow_dispatch`: build only (artifact); with `promote=TAG`: mark that release latest. Only `GITHUB_TOKEN` |
 | Keep / Return | `configs/files/usr/share/rpcd/ucode/g2425g-slot.uc` + ACL; `luci-app-cortex` `cortex/slot.js` | rpcd object `g2425g.slot` (status, keep, revert, keepalive), dry run unless `dry_run: false`; Firmware tab in Settings > System and a dashboard banner during a trial boot |
 
 ## Decisions
@@ -53,7 +53,8 @@ The owner was away when this was built (2026-12-01), so the choices are recorded
 - **README one-liners.** The hash changes with every release, so the README block
   between the `one-liner` markers shows the shape; `ci/build.sh readme` stamps the
   real lines for a release. The workflow's publish job runs it after the release is
-  out and pushes the README commit to main (the only step with a push token; a
+  out, pushes the README commit to a `readme/<tag>` branch and opens a pull
+  request for it (main is protected; the only step with a push token; a
   failure there does not fail the release). The release notes always carry the
   real lines.
 - **Derived values, not literals.** The slot geometry (kernel maximum

@@ -212,7 +212,8 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write   # gh release create, README commit on main
+      contents: write        # gh release create, the README branch
+      pull-requests: write   # the README pull request
     steps:
       # main, for the README update; the only checkout with a push token
       - uses: actions/checkout@v4
@@ -253,9 +254,12 @@ jobs:
 
       # Point the README's install one-liner at the release just published.
       # It must be the install.sh that was uploaded, so the pinned SHA-256 matches.
-      - name: Update the README one-liner on main
+      # main is protected (pull requests only), so this pushes a branch and
+      # opens a pull request for the owner to merge.
+      - name: README one-liner pull request
         continue-on-error: true   # the release is already out; don't mark it failed
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           ci/build.sh readme
@@ -263,4 +267,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "README: install one-liner for $TAG" README.md
-          git push origin HEAD:main
+          branch="readme/$TAG"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "README: install one-liner for $TAG" \
+            --body "Points the README's install one-liner at $TAG (install.sh as uploaded). Merge after the release is checked." ||
+            echo "open it by hand: https://github.com/$GITHUB_REPOSITORY/compare/main...$branch"
