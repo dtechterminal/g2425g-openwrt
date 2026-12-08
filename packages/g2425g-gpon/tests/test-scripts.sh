@@ -180,6 +180,28 @@ if [ -f "$B/lib/gpon.sh" ]; then
 	mv "$B/lib/gpon.sh.away" "$B/lib/gpon.sh"
 fi
 
+# g2425g-fibre.init wan_on_pon: an interface on gpon.sh's GPON_NETDEV
+# (pon0) or a VLAN on it, against a fake "uci show network"
+sed -n '/^wan_on_pon() {/,/^}/p' "$onu/files/g2425g-fibre.init" > "$tmp/wan_on_pon"
+wop() { # name, want (0 on the fibre, 1 not), uci show lines...
+	local name=$1 want=$2 got
+	shift 2
+	printf '%s\n' "$@" > "$tmp/uci-network"
+	got=$(uci() { cat "$tmp/uci-network"; }; . "$pkg/files/gpon.sh"; . "$tmp/wan_on_pon"; wan_on_pon; echo $?)
+	if [ "$got" = "$want" ]; then
+		passed=$((passed + 1))
+	else
+		echo "FAIL wan_on_pon $name: $got, want $want"
+		failed=$((failed + 1))
+	fi
+}
+if [ -z "$record" ]; then
+	wop pon0 0 "network.wan=interface" "network.wan.device='pon0'"
+	wop vlan 0 "network.lan.device='br-lan'" "network.internet.device='pon0.100'"
+	wop eth 1 "network.wan.device='eth0'" "network.wan6.device='@wan'"
+	wop other-vlan 1 "network.wan.device='eth0.100'" "network.x.device='pon00'"
+fi
+
 [ -n "$record" ] && exit 0
 echo "g2425g-gpon scripts: $passed passed, $failed failed"
 [ "$failed" = 0 ]

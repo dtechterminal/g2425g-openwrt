@@ -61,7 +61,7 @@ eq(s.modules, { i2c_en7528_sif: true, optical_frontend: true, ux3320: true, phy_
 eq(s.loaded, { i2c: true, optics: true, phy: false, mac: false }, 'loaded');
 eq(s.tx_disable, { gpio21: 'asserted', optics_pin: true, optics_soft: true, optics_tx_enabled: false }, 'tx_disable');
 eq(s.drivers, { ux3320: '0.1-rx', 'gpon-rxmon': null }, 'drivers');
-eq(s.rx_power_uw, 1.234, 'rx_power_uw keeps its decimals');
+eq(s.rx_power_uw, 1, 'rx_power_uw in whole microwatts');
 eq(s.rx_power_dbm, -29.09, 'rx_power_dbm');
 eq(s.tx_power_dbm, null, 'no tx power without the ONU driver');
 eq([ s.build, s.onu, s.service, s.provider_wan ], [ 'rx-only', null, null, null ], 'rx-only build');
@@ -71,7 +71,7 @@ put('/sys/kernel/debug/gpio', ' gpio-21  (   |tx-disable   ) out lo\n');
 put(RX, 'driver=ux3320 0.1-rx\nrx_power_nw=0\n');
 s = status();
 eq(s.tx_disable.gpio21, 'not-asserted', 'gpio low');
-eq([ s.rx_power_uw, s.rx_power_dbm ], [ 0.0, null ], 'no light');
+eq([ s.rx_power_uw, s.rx_power_dbm ], [ 0, null ], 'no light');
 
 /* the ONU driver bound: tx power in dBm, the fibre service's phase */
 clean();
