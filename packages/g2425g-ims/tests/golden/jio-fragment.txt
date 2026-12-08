@@ -1,0 +1,112 @@
+=== full
+--- transport
+[transport-ims-tls]
+type=transport
+protocol=tlsv1_2
+bind=[2001:db8::2]
+cipher=AES128-SHA256
+method=tlsv1_2
+--- endpoint
+[ims-jio]
+type=endpoint
+transport=transport-ims-tls
+context=ims-in
+disallow=all
+allow=evs
+allow=amr-wb
+allow=amr
+allow=alaw
+allow=ulaw
+100rel=require
+rtp_symmetric=yes
+force_rport=yes
+sdp_owner=JioCall
+from_user=fakeuser
+outbound_proxy=sip:[2001:db8::1]:5061;lr
+aors=ims-jio
+outbound_auth=ims-jio-auth
+--- aor
+[ims-jio]
+type=aor
+contact=sip:fakeuser@ims.example.net
+--- auth
+[ims-jio-auth]
+type=auth
+auth_type=userpass
+username=FAKESERIAL0001
+password=FAKEPW
+--- registration
+[ims-jio]
+type=registration
+transport=transport-ims-tls
+outbound_proxy=sip:[2001:db8::1]:5061;lr
+server_uri=sip:pcscf.example.net:5061
+client_uri=sip:fakeuser@ims.example.net
+outbound_auth=ims-jio-auth
+contact_user=fakeuser
+contact_header_params=+sip.instance="<urn:uuid:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE>";+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"
+100rel=require
+--- dialplan
+[ims-out]
+exten => _X.,1,Set(NUM=${EXTEN})
+ same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?+91${NUM}:${NUM})})
+ same => n,Set(PJSIP_HEADER(add,P-Access-Network-Info)=GPON)
+ same => n,Set(PJSIP_HEADER(add,P-Preferred-Identity)=<sip:fakeuser@ims.example.net>)
+ same => n,Dial(PJSIP/${NUM}@ims-jio)
+--- summary
+{ "registrar": "pcscf.example.net:5061", "proxy": "[2001:db8::1]:5061", "public_id_masked": "+*******00", "token_present": true, "cipher": "AES128-SHA256" }
+=== no-token
+--- transport
+[transport-ims-tls]
+type=transport
+protocol=tlsv1_2
+bind=::
+cipher=AES128-SHA256
+method=tlsv1_2
+--- endpoint
+[ims-jio]
+type=endpoint
+transport=transport-ims-tls
+context=ims-in
+disallow=all
+allow=amr
+allow=alaw
+allow=ulaw
+100rel=require
+rtp_symmetric=yes
+force_rport=yes
+sdp_owner=JioCall
+from_user=fakeuser
+outbound_proxy=sip:pcscf.example.net:5068;lr
+aors=ims-jio
+outbound_auth=ims-jio-auth
+--- aor
+[ims-jio]
+type=aor
+contact=sip:fakeuser@ims.example.net
+--- auth
+[ims-jio-auth]
+type=auth
+auth_type=userpass
+username=fakeuser
+password=FAKEPW
+--- registration
+[ims-jio]
+type=registration
+transport=transport-ims-tls
+outbound_proxy=sip:pcscf.example.net:5068;lr
+server_uri=sip:pcscf.example.net:5061
+client_uri=sip:fakeuser@ims.example.net
+outbound_auth=ims-jio-auth
+contact_user=fakeuser
+contact_header_params=+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"
+100rel=require
+--- dialplan
+[ims-out]
+exten => _X.,1,Set(NUM=${EXTEN})
+ same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?+91${NUM}:${NUM})})
+ same => n,Set(PJSIP_HEADER(add,P-Access-Network-Info)=GPON)
+ same => n,Set(PJSIP_HEADER(add,P-Preferred-Identity)=<sip:fakeuser@ims.example.net>)
+ same => n,Dial(PJSIP/${NUM}@ims-jio)
+--- summary
+{ "registrar": "pcscf.example.net:5061", "proxy": "pcscf.example.net:5068", "public_id_masked": "**********************et", "token_present": false, "cipher": "AES128-SHA256" }

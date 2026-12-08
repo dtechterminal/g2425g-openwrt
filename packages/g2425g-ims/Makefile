@@ -29,19 +29,24 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-ims
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 PKG_MAINTAINER:=G-2425G OpenWrt port
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
 
+# The project's GitHub repository: the one ci/build.sh releases to
+# (GITHUB_REPOSITORY in CI, the same default otherwise; ci/ssot.d/ims.sh
+# checks the defaults agree)
+G2425G_REPO:=$(or $(GITHUB_REPOSITORY),dtechterminal/g2425g-openwrt)
+
 define Package/g2425g-ims
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=Telephony
   TITLE:=Native IMS/VoLTE (Jio provisioner + profile) for the G-2425G
-  URL:=https://github.com/dtechterminal/g2425g-openwrt
+  URL:=https://github.com/$(G2425G_REPO)
   DEPENDS:=@TARGET_econet +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +ucode-mod-digest +curl +g2425g-voice
 endef
 
@@ -68,7 +73,8 @@ define Package/g2425g-ims/install
 	# ucode library (pure logic, shared with host tests).
 	$(INSTALL_DIR) $(1)/usr/share/ucode/cortex
 	$(INSTALL_DATA) ./files/ims.uc $(1)/usr/share/ucode/cortex/ims.uc
-	$(INSTALL_DATA) ./files/profiles.json $(1)/usr/share/ucode/cortex/ims-profiles.json
+	# next to ims.uc: load_profiles() looks there
+	$(INSTALL_DATA) ./files/ims-profiles.json $(1)/usr/share/ucode/cortex/ims-profiles.json
 
 	# runtime helpers.
 	$(INSTALL_DIR) $(1)/usr/libexec/g2425g-ims

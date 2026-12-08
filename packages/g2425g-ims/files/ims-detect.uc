@@ -7,8 +7,9 @@
 // public IP to a third party. This NEVER happens by default.
 //   - mode=off     -> standard, nothing runs.
 //   - mode=manual  -> the owner's forced pick (g2425g-ims.main.profile). No net.
-//   - mode=auto    -> map the upstream ASN to jio|standard. The ASN is obtained
-//                     ONLY by the method the owner opted into:
+//   - mode=auto    -> map the upstream ASN to a profile (ims.select_profile).
+//                     The ASN is obtained ONLY by the method the owner
+//                     opted into:
 //        asn_source=none   (default): no lookup; unknown => standard.
 //        asn_source=cymru  : Team Cymru IP->ASN over DNS TXT (reveals the WAN
 //                            IP to Cymru's resolver only; no HTTP, no PII body).
@@ -46,20 +47,17 @@ function cymru_asn(ip) {
 	return m ? m[1] : null;
 }
 
-function wan_ip(uci) {
+function wan_ip(iface) {
 	// Read the WAN interface address from netifd over ubus (no shell); returns
 	// null while GPON is dark or when the UCI name is not a valid ifname.
-	let iface = uci.get('g2425g-ims', 'main', 'wan_interface') ?? 'wan';
 	if (!ims.valid_ifname(iface)) return null;
 	let j = connect()?.call(`network.interface.${iface}`, 'status');
 	return j?.['ipv4-address']?.[0]?.address;
 }
 
 function detect() {
-	let uci = cursor();
-	let mode = uci.get('g2425g-ims', 'main', 'mode') ?? 'off';
-	let forced = uci.get('g2425g-ims', 'main', 'profile') ?? 'standard';
-	let src = uci.get('g2425g-ims', 'main', 'asn_source') ?? 'none';
+	let s = ims.settings(cursor().get_all('g2425g-ims', 'main'));
+	let mode = s.mode, forced = s.profile, src = s.asn_source;
 
 	// The Jio ASN list is g2425g-voice's (PROVIDERS.jio.asns, the codec
 	// choice uses it too); auto mode cannot decide without it, so a missing
@@ -69,21 +67,21 @@ function detect() {
 		asns = voice.PROVIDERS?.jio?.asns;
 		if (!length(asns)) {
 			warn('g2425g-ims: no Jio ASN list in g2425g-voice\n');
-			return { mode, profile: 'standard', is_jio: false, detection: src,
+			return { mode, profile: ims.DEFAULT_PROFILE, is_jio: false, detection: src,
 				asn_masked: '(not detected)', error: 'no Jio ASN list in g2425g-voice' };
 		}
 	}
 
 	let asn = null;
 	if (mode == 'auto' && src == 'cymru') {
-		let ip = wan_ip(uci);
+		let ip = wan_ip(s.wan_interface);
 		if (ip) asn = cymru_asn(ip);
 	}
 	let profile = ims.select_profile(mode, asn, forced, asns);
 	return {
 		mode, profile,
 		asn_masked: asn ? `AS${substr(asn, 0, 2)}***` : (mode == 'auto' ? '(not detected)' : '(n/a)'),
-		is_jio: profile == 'jio',
+		is_jio: profile == ims.JIO_PROFILE,
 		detection: (mode == 'auto') ? src : 'manual',
 	};
 }
