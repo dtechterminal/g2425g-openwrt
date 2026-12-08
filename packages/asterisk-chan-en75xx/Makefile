@@ -11,7 +11,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=asterisk-chan-en75xx
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 # Share the en75xx-voip source tarball (same commit, same file in dl/).
 # CURDIR is the real directory (packages/asterisk-chan-en75xx, not the
