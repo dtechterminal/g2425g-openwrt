@@ -9,7 +9,8 @@
 # - the release LAN address: 99-g2425g-slotb-test (the box's only writer,
 #   not touched here) against the installers, README, the install guide and
 #   ci/build.sh's release notes;
-# - the airoha_voip source pin of asterisk-chan-en75xx and en75xx-voip;
+# - the airoha_voip source pin: only in packages/en75xx-voip/airoha-voip.mk,
+#   which asterisk-chan-en75xx and en75xx-voip include;
 # - the Asterisk version of the codec modules against the telephony feed's
 #   asterisk (when $OPENWRT_DIR/feeds/telephony is checked out).
 set -e
@@ -55,10 +56,21 @@ grep -q "^[[:space:]]*\$OpenWrtIP = '$re'" installer/install-from-pc.ps1 ||
 	no "installer/install-from-pc.ps1 \$OpenWrtIP is not '$ip' ($d)"
 
 # ---- airoha_voip source pin -----------------------------------------------
-pin() { grep -E "^PKG_SOURCE_(URL|DATE|VERSION):=|^PKG_MIRROR_HASH:=" "$1"; }
-a=packages/asterisk-chan-en75xx/Makefile b=packages/en75xx-voip/Makefile
-[ "$(pin "$a")" = "$(pin "$b")" ] || { no "the airoha_voip pin differs between $a and $b:"; pin "$a"; pin "$b"; }
-[ -n "$(pin "$a")" ] || no "$a: no airoha_voip pin found"
+# set once in packages/en75xx-voip/airoha-voip.mk; both packages include it
+# and set no pin of their own; the channel names the same dl/ tarball
+mk=packages/en75xx-voip/airoha-voip.mk
+for v in URL DATE VERSION; do
+	grep -q "^PKG_SOURCE_$v:=." "$mk" || no "$mk has no PKG_SOURCE_$v"
+done
+grep -q '^PKG_MIRROR_HASH:=[0-9a-f]\{64\}$' "$mk" || no "$mk has no PKG_MIRROR_HASH"
+grep -q '^AIROHA_VOIP_SUBDIR:=' "$mk" || no "$mk has no AIROHA_VOIP_SUBDIR"
+for f in packages/en75xx-voip/Makefile packages/asterisk-chan-en75xx/Makefile; do
+	grep -Eq '^include \$\(CURDIR\)/(\.\./en75xx-voip/)?airoha-voip\.mk$' "$f" || no "$f does not include airoha-voip.mk"
+	! grep -Eq '^PKG_(SOURCE_(PROTO|URL|DATE|VERSION)|MIRROR_HASH)[[:space:]]*[:?]?=' "$f" ||
+		no "$f sets its own airoha_voip pin (it lives in $mk)"
+done
+grep -q '^PKG_SOURCE_SUBDIR:=$(AIROHA_VOIP_SUBDIR)$' packages/asterisk-chan-en75xx/Makefile ||
+	no "packages/asterisk-chan-en75xx/Makefile does not take PKG_SOURCE_SUBDIR from AIROHA_VOIP_SUBDIR ($mk)"
 
 # ---- Asterisk version -----------------------------------------------------
 vers=$(sed -n 's/^PKG_VERSION:=//p' packages/asterisk-codec-amr/Makefile packages/asterisk-codec-amrwb/Makefile \

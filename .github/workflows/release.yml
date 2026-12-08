@@ -116,7 +116,7 @@ jobs:
             echo "base=$base"
             echo "run=${{ github.run_id }}"
             # the cache keys, written once: the restore and save steps use them
-            echo "dl_key=dl-$base-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile') }}-$config"
+            echo "dl_key=dl-$base-${{ hashFiles('configs/feeds.conf', 'packages/*/Makefile', 'packages/*/*.mk') }}-$config"
             echo "tc_key=tc2-$tc"
           } >> "$GITHUB_OUTPUT"
 

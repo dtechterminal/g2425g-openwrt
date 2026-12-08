@@ -2,7 +2,8 @@
 # chan_en75xx: Asterisk channel driver for the EN75xx FXS line
 # (/dev/en75xx-fxsN, created by kmod-en75xx-pcm once the DXS bridge runs
 # in voice mode). Built out of tree against the feeds/telephony asterisk
-# headers, from the same pinned airoha_voip commit as package en75xx-voip.
+# headers, from the same pinned airoha_voip commit as package en75xx-voip
+# (the pin is en75xx-voip/airoha-voip.mk, included below).
 #
 # Asterisk itself ships with its UCI switch off (asterisk.general.enabled
 # = 0), so installing this package does not start anything at boot.
@@ -13,13 +14,11 @@ PKG_NAME:=asterisk-chan-en75xx
 PKG_RELEASE:=1
 
 # Share the en75xx-voip source tarball (same commit, same file in dl/).
-PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL:=https://github.com/Sirherobrine23/airoha_voip.git
-PKG_SOURCE_DATE:=2026-11-27
-PKG_SOURCE_VERSION:=01cb43c19f3fd3b4b49d9e8fe03cb282b77eac15
-PKG_SOURCE_SUBDIR:=en75xx-voip-2026.11.27~01cb43c1
+# CURDIR is the real directory (packages/asterisk-chan-en75xx, not the
+# openwrt/package link), so en75xx-voip is its sibling.
+include $(CURDIR)/../en75xx-voip/airoha-voip.mk
+PKG_SOURCE_SUBDIR:=$(AIROHA_VOIP_SUBDIR)
 PKG_SOURCE:=$(PKG_SOURCE_SUBDIR).tar.zst
-PKG_MIRROR_HASH:=09c9365963137de39353956c3f5543a74cc1da28815c029b4ace564260ab4834
 # The tarball's top directory is $(PKG_SOURCE_SUBDIR); unpack it below our own dir.
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)/$(PKG_SOURCE_SUBDIR)
 
