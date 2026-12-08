@@ -73,10 +73,12 @@ chmod 755 "$T/stub/curl" "$T/stub/reboot"
 D=$T/dist
 FACT=openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
 mkdir -p "$D"
-for t in slotcompose slotwrite bootflag; do cp "$TOP/tools/flash/build/host/$t" "$D/"; done
+# the release tools (ci/build.sh TOOLS)
+TOOLS="slotcompose slotwrite bootflag"
+for t in $TOOLS; do cp "$TOP/tools/flash/build/host/$t" "$D/"; done
 $FX factory "$D/$FACT" --ubi-size 0x400000
 BASE=https://example.invalid/releases/download/vTEST
-ISHA=$(python3 -I "$TOP/ci/stamp.py" "$D" vTEST "$BASE" "$FACT") || { echo "stamp failed"; exit 1; }
+ISHA=$(python3 -I "$TOP/ci/stamp.py" "$D" vTEST "$BASE" "$FACT" $TOOLS) || { echo "stamp failed"; exit 1; }
 cp "$D"/* "$T/remote/"
 $FX devset "$T/devmaster"
 python3 -I "$TOP/tools/compose-slot.py" "$D/$FACT" "$T/devmaster/mtd2" "$T/expected-slotb.bin" >/dev/null ||
@@ -266,7 +268,7 @@ echo "slotwrite \$*" >> "$T/sw.log"
 exec "$T/real/slotwrite" "\$@"
 EOF
 	chmod 755 "$d/slotcompose" "$d/slotwrite"
-	python3 -I "$TOP/ci/stamp.py" "$d" vTEST "$BASE" "$FACT" >/dev/null || { echo "stamp failed ($2)"; exit 1; }
+	python3 -I "$TOP/ci/stamp.py" "$d" vTEST "$BASE" "$FACT" $TOOLS >/dev/null || { echo "stamp failed ($2)"; exit 1; }
 }
 for mode in old malformed; do
 	layout_release "$T/lay-$mode" $mode run
