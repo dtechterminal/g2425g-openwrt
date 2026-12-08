@@ -32,7 +32,7 @@
 // --check validates and prints the summary without writing anything.
 //
 // IMS (package g2425g-ims, optional): with g2425g-ims.main.mode != off and
-// a provisioned /var/run/g2425g-ims/sip.env, the Jio profile from
+// a provisioned sip.env (voice.SIP_ENV), the Jio profile from
 // cortex.ims (loaded at run time, not a package dependency) takes the
 // place of account handoff.voice_account and serves handoff.line. With
 // IMS off the output is the same as without g2425g-ims.
@@ -43,15 +43,12 @@ import { cursor } from 'uci';
 import * as ubusmod from 'ubus';
 import * as voice from 'g2425g.voice';
 
-const ETCDIR = '/var/etc/g2425g-voice/asterisk';
+const ETCDIR = voice.ETC_DIR;
 const STOCK = '/etc/asterisk';
-const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'cdr.conf', 'cdr_custom.conf',
-	'logger.conf', 'cli.conf', 'indications.conf', 'asterisk.conf' ];
-const MODDIR = voice.MODULE_DIR;
-const SRTP_MODULE = `${MODDIR}/res_srtp.so`;
+const GENERATED = voice.GENERATED;
+const SRTP_MODULE = `${voice.MODULE_DIR}/${voice.SRTP_MODULE}`;
 const CONF = 'g2425g-voice';
-const DELTA = '/var/run/g2425g-voice/uci-delta';
-const IMS_ENV = '/var/run/g2425g-ims/sip.env';
+const DELTA = voice.UCI_DELTA;
 
 function load() {
 	let c = cursor();
@@ -95,8 +92,8 @@ function isps(conn, iface) {
 	let out = [];
 	let dev = (iface && iface != 'wan') ? conn?.call(`network.interface.${iface}`, 'status')?.l3_device : null;
 
-	for (let f in [ dev ? `/tmp/cortex/isp-${dev}.json` : null, '/tmp/cortex/isp.json' ]) {
-		if (!f || !match(f, /^[A-Za-z0-9_.\/-]+$/)) continue;
+	for (let f in voice.isp_cache_files(dev)) {
+		if (!match(f, /^[A-Za-z0-9_.\/-]+$/)) continue;
 
 		let j = null;
 
@@ -125,7 +122,7 @@ function ims_opts(warnings) {
 	if (mode == 'off')
 		return null;
 
-	let env = fs.readfile(IMS_ENV);
+	let env = fs.readfile(voice.SIP_ENV);
 
 	if (env == null)
 		return null;
@@ -140,11 +137,11 @@ function ims_opts(warnings) {
 		return null;
 	}
 
-	/* the IMS offer: EVS, AMR-WB, AMR-NB, then G.711, minus codecs whose
-	 * module is missing (an older add-on has no amr-wb format at all) */
+	/* the IMS offer: Jio's codecs (voice.PROVIDERS.jio), minus codecs
+	 * whose module is missing (an older add-on has no amr-wb format) */
 	let jio = fn;
 	let ok = codecs_installed();
-	let offer = filter([ 'evs', 'amrwb', 'amr', 'ulaw', 'alaw' ], (c) => ok?.[c] !== false);
+	let offer = filter(voice.PROVIDERS.jio.codecs, (c) => ok?.[c] !== false);
 
 	fn = (p) => jio({ ...p, codecs: map(offer, (c) => voice.ASTERISK_CODEC[c] ?? c) });
 
@@ -401,7 +398,7 @@ for (let ph in [ [ 'softphone', 'lan_softphone', 'LAN softphone' ], [ 'webphone'
 	if (check || !sec || !voice.bool(sec.enabled) || (sec.password ?? '') != '')
 		continue;
 
-	fs.mkdir('/var/run/g2425g-voice', 0700);
+	fs.mkdir(voice.STATE_DIR, voice.STATE_DIR_MODE);
 	fs.mkdir(DELTA, 0700);
 
 	let c = cursor(null, DELTA);
@@ -482,11 +479,11 @@ if (check) {
 let ids = asterisk_ids();
 
 fs.mkdir('/var/etc', 0755);
-fs.mkdir('/var/etc/g2425g-voice', 0750);
+fs.mkdir(voice.ETC_DIR_ROOT, 0750);
 fs.mkdir(ETCDIR, 0750);
 fs.chmod(ETCDIR, 0750);
 if (ids) {
-	fs.chown('/var/etc/g2425g-voice', 0, ids[1]);
+	fs.chown(voice.ETC_DIR_ROOT, 0, ids[1]);
 	fs.chown(ETCDIR, 0, ids[1]);
 }
 
