@@ -189,7 +189,7 @@ const methods = {
 				const nw = num(ux.rx_power_nw), mc = num(ux.temperature_mc), uv = num(ux.voltage_uv);
 
 				if (nw != null) {
-					out.rx_power_uw = nw / 1000.0;
+					out.rx_power_uw = nw / 1000;	/* whole microwatts (g2425g.cwmp) */
 					out.rx_power_dbm = dbm(nw);
 				}
 				out.temperature_c = mc != null ? mc / 1000 : null;

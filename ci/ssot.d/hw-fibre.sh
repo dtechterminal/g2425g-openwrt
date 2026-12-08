@@ -51,6 +51,10 @@ for n in DXS_FW_DIR:FW_DIR DXS_FW_LIST:FW_LIST FXS_DEVICE:LINE_DEV; do
 	same "g2425g-voice voice-paths.sh ${n%%:*} = fxs.env ${n#*:}" "$(val "$VP" "${n%%:*}")" "$(val "$FXS/fxs.env" "${n#*:}")"
 done
 same "g2425g-voice voice-paths.sh DXS_FW_FALLBACK = firmware.list" "$(val "$VP" DXS_FW_FALLBACK)" "$names"
+# luci-cortex's cortex.hw (cortex-hw.uc ASTERISK_BIN) keeps this path
+# literal: the feed ships separately and the phone service need not be
+# installed, so cortex.hw cannot import the g2425g.voice ES module
+same "g2425g-voice voice.uc ASTERISK_BIN = luci-cortex cortex-hw.uc ASTERISK_BIN" "$(uc_const "$VOICE" ASTERISK_BIN)" /usr/sbin/asterisk
 same "g2425g-fxs.keep keeps FW_DIR" "$(cat "$FXS/g2425g-fxs.keep")" "$fw_dir/"
 C=packages/g2425g-dxs-extract/src/dxs-extract.c
 same "dxs-extract.c DEFAULT_OUT = FW_DIR" "$(sed -n 's/^#define DEFAULT_OUT[[:space:]]*"\([^"]*\)"$/\1/p' "$C")" "$fw_dir"
@@ -92,6 +96,10 @@ same "g2425g.cwmp PON = gpon.sh GPON_NETDEV" "$(uc_const "$CWMP" PON)" "$pon"
 same "89-g2425g-fibre-wan device" "$(sed -n 's/^uci set network.wan.device=//p' $OMCI/files/g2425g-omci.fibre-default)" "$pon"
 same "90-g2425g-omci-voip device" \
 	"$(sed -n 's/^\[ "$(uci -q get network.iptv.device)" = "\([a-z0-9]*\)\.$vid" \].*$/\1/p' $OMCI/files/g2425g-omci.uci-defaults)" "$pon"
+
+# optical power in dBm: cortex-gpon.uc's dbm() is the one conversion (rx
+# and tx); the UI has one fallback for firmware without tx_power_dbm
+same "cortex-gpon.uc: one nW -> dBm conversion (dbm())" "$(grep -c 'log(10)' $GPON/files/cortex-gpon.uc)" 1
 
 # --- OMCI --------------------------------------------------------------
 h() { sed -n "s/^#define $1[[:space:]]*\"\([^\"]*\)\"\$/\1/p" $OMCI/src/omci.h; }
