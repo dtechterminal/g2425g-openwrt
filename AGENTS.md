@@ -156,8 +156,11 @@ ucode notes:
   update.
 - After luci-cortex pull requests merge, bump the pin in
   `configs/feeds.conf` in its own pull request.
-- Releases (tags) are made by the owner only. CI adds a README commit after
-  each release, so rebase before you push.
+- `main` is protected on both repos: every change goes through a pull
+  request whose `test` check passes, merged by rebase. No force pushes.
+- Releases (tags) are made by the owner only. After a CI release the
+  workflow opens a pull request (branch `readme/<tag>`) with the README
+  one-liner; merge it after checking the release.
 
 ## 6. Wording
 
