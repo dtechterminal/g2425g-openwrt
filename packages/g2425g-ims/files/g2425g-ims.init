@@ -9,33 +9,46 @@ USE_PROCD=1
 
 PROG=/usr/libexec/g2425g-ims/provision
 
-ims_mode() { uci -q get g2425g-ims.main.mode || echo off; }
+# The shell copy of cortex.ims's values (tests/run.sh and ci/ssot.d/ims.sh
+# check that they agree): the run directory and the files this script
+# touches (ims.RUN dir, env, error, err; the directory and sip.env are
+# g2425g-voice's IMS_RUN_DIR and SIP_ENV), the UCI main defaults (ims.MODE_OFF,
+# DEFAULT_MODE, MAIN_DEFAULTS.wan_interface) and the re-provision period
+# when cortex.ims cannot be asked (ims.DEFAULT_INTERVAL).
+RUN_DIR=/var/run/g2425g-ims
+SIP_ENV=$RUN_DIR/sip.env
+LAST_ERROR=$RUN_DIR/last_error
+PROVISION_ERR=$RUN_DIR/provision.err
+IMS_MODE_OFF=off
+IMS_MODE_DEFAULT=$IMS_MODE_OFF
+IMS_WAN_DEFAULT=wan
+IMS_INTERVAL_DEFAULT=3600
 
-# Re-provision period (Jio's SIP password rotates). UCI g2425g-ims.main.interval,
-# normalised by the same rule as cortex.ims reprovision_interval() (cortex.ims
-# derives its 'stale' threshold from it): a plain decimal in 300..86400, else
-# 3600. tests/run.sh checks the two agree.
-ims_interval_norm() {
-	case "$1" in
-	[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9])
-		if [ "$1" -ge 300 ] && [ "$1" -le 86400 ]; then
-			echo "$1"
-			return 0
-		fi
-		;;
+ims_mode() { uci -q get g2425g-ims.main.mode || echo "$IMS_MODE_DEFAULT"; }
+
+# Re-provision period (Jio's SIP password rotates): UCI g2425g-ims.main.interval
+# through cortex.ims reprovision_interval(), the rule its 'stale' threshold
+# uses too. Only if ucode cannot answer: IMS_INTERVAL_DEFAULT (a bad value
+# would make the loop below spin).
+ims_interval() {
+	local v
+
+	v="$(ucode -e "import { reprovision_interval } from 'cortex.ims'; print(reprovision_interval(ARGV[0]))" \
+		-- "$(uci -q get g2425g-ims.main.interval)" 2>/dev/null)"
+	case "$v" in
+	''|*[!0-9]*) v=$IMS_INTERVAL_DEFAULT ;;
 	esac
-	echo 3600
+	echo "$v"
 }
-ims_interval() { ims_interval_norm "$(uci -q get g2425g-ims.main.interval)"; }
 
 start_service() {
 	local interval
 
-	[ "$(ims_mode)" = "off" ] && return 0
+	[ "$(ims_mode)" = "$IMS_MODE_OFF" ] && return 0
 	interval="$(ims_interval)"
 
-	mkdir -p /var/run/g2425g-ims
-	chmod 0700 /var/run/g2425g-ims
+	mkdir -p "$RUN_DIR"
+	chmod 0700 "$RUN_DIR"
 
 	# Supervisor loop: provision, then re-provision every interval. The helper
 	# itself never logs secrets; we discard its stdout to be safe. It owns
@@ -43,7 +56,7 @@ start_service() {
 	# without writing last_error (e.g. a ucode runtime error) still marks one.
 	procd_open_instance
 	procd_set_param command /bin/sh -c \
-		"umask 077; while true; do /usr/bin/ucode $PROG >/dev/null 2>/var/run/g2425g-ims/provision.err || touch /var/run/g2425g-ims/last_error; sleep $interval; done"
+		"umask 077; while true; do /usr/bin/ucode $PROG >/dev/null 2>$PROVISION_ERR || touch $LAST_ERROR; sleep $interval; done"
 	procd_set_param respawn 3600 5 0
 	procd_set_param stderr 1
 	procd_close_instance
@@ -56,7 +69,7 @@ service_triggers() {
 	# re-provision when the WAN comes up (GPON) - loose trigger. Same interface
 	# option the detector reads (g2425g-voice.init does the same for voice).
 	wan="$(uci -q get g2425g-ims.main.wan_interface)"
-	procd_add_interface_trigger "interface.*.up" "${wan:-wan}" /etc/init.d/g2425g-ims reload
+	procd_add_interface_trigger "interface.*.up" "${wan:-$IMS_WAN_DEFAULT}" /etc/init.d/g2425g-ims reload
 }
 
 reload_service() {
@@ -69,5 +82,5 @@ stop_service() {
 	# config a run killed mid-request left (they hold the serial, token and
 	# TR-069 password). last_env.sha256 stays on purpose: it is only a hash and
 	# lets the next run skip an unneeded g2425g-voice reload.
-	rm -f /var/run/g2425g-ims/sip.env /var/run/g2425g-ims/*.cfg 2>/dev/null
+	rm -f "$SIP_ENV" "$RUN_DIR"/*.cfg 2>/dev/null
 }
