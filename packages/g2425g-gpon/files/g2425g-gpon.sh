@@ -18,19 +18,17 @@
 # high and the optics report TX disabled.
 
 MODDIR=${MODDIR:-/lib/modules/$(uname -r)}
-UX=/sys/bus/i2c/drivers/ux3320b1
-RXMON=/sys/bus/platform/drivers/gpon-rxmon
+# the drivers' paths, module names, the TX_DISABLE GPIO and
+# txdis_gpio_ok(): package g2425g-gpon's include
+GPON_SH=/lib/g2425g/gpon.sh
+[ -r "$GPON_SH" ] || { echo "g2425g-gpon: $GPON_SH is missing (package g2425g-gpon): nothing done" >&2; exit 1; }
+. "$GPON_SH"
+UX=$GPON_UX_RX
+RXMON=$GPON_RXMON
 
 die() { echo "g2425g-gpon: $*" >&2; mark "failed: $*"; exit 1; }
 # Marker in the kernel log (and so in ramoops) before every step.
 mark() { echo "gpon-step: $*" > /dev/kmsg 2>/dev/null; }
-
-# GPIO21 must be an output driven high: CTRL1 bit 10 (pin 21 output), OE and DATA bit 21.
-txdis_gpio_ok() {
-	local ctrl1 oe data
-	ctrl1=$(devmem 0x1fbf0220 32) && oe=$(devmem 0x1fbf0214 32) && data=$(devmem 0x1fbf0204 32) || return 1
-	[ $(( ctrl1 & 0x400 )) -ne 0 ] && [ $(( oe & 0x200000 )) -ne 0 ] && [ $(( data & 0x200000 )) -ne 0 ]
-}
 
 ux_status() {
 	local f
@@ -52,7 +50,7 @@ laser() {
 		echo "GPIO21 TX_DISABLE: NOT driven high"
 		return 1
 	fi
-	grep -E "gpio-21 " /sys/kernel/debug/gpio 2>/dev/null
+	grep -E "gpio-$GPON_TXDIS_GPIO " /sys/kernel/debug/gpio 2>/dev/null
 	st=$(ux_status 2>/dev/null) || { echo "UX3320 not loaded: chip-side check unavailable"; return 0; }
 	pin=$(echo "$st" | sed -n 's/^tx_disable_pin=//p')
 	soft=$(echo "$st" | sed -n 's/^soft_tx_disable=//p')
@@ -147,7 +145,7 @@ load() {
 
 unload() {
 	local m
-	for m in gpon_rxmon phy_airoha_xpon_en7528 phy_airoha_xpon ux3320 optical_frontend i2c_en7528_sif; do
+	for m in $(gpon_unload_order $GPON_RX_MODULES); do
 		grep -q "^$m " /proc/modules && { mark "rmmod $m"; rmmod "$m"; }
 	done
 	laser

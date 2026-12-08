@@ -20,9 +20,15 @@ RXINIT_DEF=/usr/share/g2425g-fibre/rxinit
 STATE=/var/run/g2425g-fibre
 ONU=/usr/sbin/g2425g-gpon-onu
 GPON=/usr/sbin/g2425g-gpon
+# the drivers' paths, module names, the TX_DISABLE GPIO and
+# txdis_gpio_ok(): package g2425g-gpon's include
+GPON_SH=/lib/g2425g/gpon.sh
+[ -r "$GPON_SH" ] || { echo "g2425g-fibre: $GPON_SH is missing (package g2425g-gpon): nothing done" >&2; logger -t g2425g-fibre "$GPON_SH is missing: fibre not started"; exit 1; }
+. "$GPON_SH"
+
 
 log() { logger -t g2425g-fibre "$*"; echo "$*" > "$STATE/last"; }
-onu_dir() { ls -d /sys/bus/platform/drivers/gpon-onu/*/ 2>/dev/null | grep -v module | head -1; }
+onu_dir() { ls -d "$GPON_ONU"/*/ 2>/dev/null | grep -v module | head -1; }
 field() { sed -n "s/^$1=//p" "$(onu_dir)status" 2>/dev/null; }
 
 mkdir -p "$STATE"
@@ -43,7 +49,7 @@ bosa_loop_mode() {
 		}
 		if (c == (ord(d, 126) | (ord(d, 127) << 8))) print(ord(d, 42));'
 }
-chip_id() { sed -n 's/^chip_id=//p' /sys/bus/i2c/drivers/ux3320*/*/status 2>/dev/null | head -1; }
+chip_id() { sed -n 's/^chip_id=//p' "$GPON_UX_ONU"/*/status "$GPON_UX_RX"/*/status 2>/dev/null | head -1; }
 waitfor() { log "$2"; echo "$1" > "$STATE/phase"; exec sleep 2147483647; }
 
 # /root/gpon-rxinit (owner-supplied) wins; else the defaults, after the
@@ -86,7 +92,7 @@ fi
 { uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; } |
 	sha256sum | cut -d' ' -f1 > "$STATE/identity.sum"
 
-ip link set pon0 up 2>/dev/null
+ip link set "$GPON_NETDEV" up 2>/dev/null
 /etc/init.d/g2425g-omci running 2>/dev/null || /etc/init.d/g2425g-omci start
 
 fails=0

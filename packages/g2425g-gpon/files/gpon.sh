@@ -1,0 +1,43 @@
+# Nokia G-2425G GPON: the drivers' fixed facts and the laser-off GPIO
+# check, one place. Installed as /lib/g2425g/gpon.sh by g2425g-gpon and
+# sourced by g2425g-gpon, g2425g-gpon-onu and the g2425g-fibre service
+# (g2425g-gpon-onu depends on g2425g-gpon). The cortex.gpon rpcd plugin
+# (and luci-cortex's cortex.hw) read its NAME=value lines, so keep those
+# plain: one per line, no comment after the value, double quotes around
+# a value with spaces. ci/ssot.d/hw-fibre.sh checks them against the
+# kernel sources.
+
+# where the drivers publish their status (<dir>/<device>/status): the
+# receive-only and the transmit-capable optics driver, the receive-only
+# GPON MAC monitor and the ONU driver
+GPON_UX_RX=/sys/bus/i2c/drivers/ux3320b1
+GPON_UX_ONU=/sys/bus/i2c/drivers/ux3320-onu
+GPON_RXMON=/sys/bus/platform/drivers/gpon-rxmon
+GPON_ONU=/sys/bus/platform/drivers/gpon-onu
+
+# the laser's TX_DISABLE line: a GPIO driven high holds the laser off
+# (txdis_gpio_ok below has its register bits)
+GPON_TXDIS_GPIO=21
+
+# the router side of the fibre: the ONU driver's netdev
+GPON_NETDEV=pon0
+
+# the kernel modules, as src/Kbuild names them, in load order; unloaded
+# in reverse. The receive-only stack, then the transmit-capable one that
+# replaces all of it but the I2C master and the optical frontend.
+GPON_RX_MODULES="i2c-en7528-sif optical_frontend ux3320 phy-airoha-xpon phy-airoha-xpon-en7528 gpon-rxmon"
+GPON_ONU_MODULES="ux3320-onu phy-airoha-xpon-onu phy-airoha-xpon-en7528-onu gpon-onu"
+
+# GPIO21 must be an output driven high: CTRL1 bit 10 (pin 21 output), OE and DATA bit 21.
+txdis_gpio_ok() {
+	local ctrl1 oe data
+	ctrl1=$(devmem 0x1fbf0220 32) && oe=$(devmem 0x1fbf0214 32) && data=$(devmem 0x1fbf0204 32) || return 1
+	[ $(( ctrl1 & 0x400 )) -ne 0 ] && [ $(( oe & 0x200000 )) -ne 0 ] && [ $(( data & 0x200000 )) -ne 0 ]
+}
+
+# gpon_unload_order MODULES...: their /proc/modules names, last first
+gpon_unload_order() {
+	local m r=
+	for m in "$@"; do r="$(echo "$m" | tr - _) $r"; done
+	echo $r
+}
