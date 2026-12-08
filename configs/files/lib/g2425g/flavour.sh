@@ -1,6 +1,7 @@
 # G-2425G image flavour (sourced by preinit, rc.local, uci-defaults and the
-# dead-man switch; Cortex's /lib/cortex/update.uc also reads the flavour and
-# must follow any change to the rule below). It is fixed when the image is
+# dead-man switch; Cortex's cortex.update and rpcd cortex-setup run
+# g2425g_flavour rather than restate the rule, and cortex.update keeps one
+# fallback copy for a router without this file). It is fixed when the image is
 # built, by whether the files overlay holds an SSH key
 # (configs/files/etc/dropbear/authorized_keys):
 #
