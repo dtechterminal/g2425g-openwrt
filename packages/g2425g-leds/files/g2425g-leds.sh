@@ -18,6 +18,8 @@ FLAG=/var/run/leds-off
 # the LEDs this poller drives, the one list of them
 LEDS="green:pon green:auth green:wan-online green:voip green:tel-1"
 # the phone's state, by the phone service's own rules (g2425g-voice)
+# VOIP/TEL1 follow the phone service's own rules (g2425g-voice 1.0-r20 and
+# later ship phone-state); without it both stay off
 PHONE_STATE=/usr/libexec/g2425g-voice/phone-state
 CLAIMED=" $(uci -q show system | sed -n "s/.*\.sysfs='\(.*\)'$/\1/p" | tr '\n' ' ') "
 

@@ -51,3 +51,11 @@ jio\\\.com	Jio host names: voice.JIO_HOST_RE	g2425g-voice/files/voice.uc|g2425g-
 \+91	India numbers: voice.IN_NATIONAL / in_national()	g2425g-voice/files/voice.uc|g2425g-ims/files/ims.uc|g2425g-ims/files/profiles.json
 # pending: release (installer comments), ims (Makefile URL)
 dtechterminal/g2425g-openwrt	release repository: voice-addon.sh REPO_DEFAULT (fallback for cortex-update.settings.repo)	g2425g-voice/files/voice-addon.sh|installer/install-from-pc.ps1|installer/install-from-pc.sh|g2425g-ims/Makefile
+# pending: tr069 (cwmp-diag, cwmp-render, cwmp-dm, init, udhcpc, Makefile prerm)
+/var/run/g2425g-cwmp|pushed-summary\.json	TR-069 state files: voice.cwmp_paths()	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp-diag.uc|g2425g-cwmp/files/cwmp-render.uc|g2425g-cwmp/files/cwmp-dm.uc|g2425g-cwmp/files/g2425g-cwmp.init|g2425g-cwmp/files/g2425g-cwmp.udhcpc|g2425g-cwmp/Makefile
+CALLS_MAX|CALL_LOG_MAX *= *[0-9]	call log size: voice.CALL_LOG_MAX (shell: voice-paths.sh)	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh
+# pending: tr069 (cwmp.uc expiry_param)
+>= *60 *&& .*86400|[^0-9]60, *86400	registration expiry range: voice.EXPIRY	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp.uc
+# pending: tr069 (cwmp.uc FXS name and AddObject defaults); the shipped .config files name the line as data
+'line0'	default line: voice.DEFAULT_LINE	g2425g-voice/files/voice.uc|g2425g-voice/files/g2425g-voice.config|g2425g-ims/files/g2425g-ims.config|g2425g-cwmp/files/cwmp.uc
+'evs', 'amrwb', 'amr', 'alaw', 'ulaw'	provider codec order: voice.PROVIDERS / DEFAULT_CODECS	g2425g-voice/files/voice.uc

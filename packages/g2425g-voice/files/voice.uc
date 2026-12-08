@@ -2023,8 +2023,16 @@ export function registrations() {
 	if (upd) {
 		ans = upd;
 		fs.mkdir(STATE_DIR, STATE_DIR_MODE);
-		fs.writefile(`${path}.new`, sprintf('%J\n', ans));
-		fs.rename(`${path}.new`, path);
+		/* rpcd and the LED poller both get here: each writes its own
+		 * temporary (mkdtemp, same directory) and renames it in place */
+		let tmp = fs.mkdtemp(`${STATE_DIR}/.answered.XXXXXX`);
+
+		if (tmp) {
+			if (fs.writefile(`${tmp}/a`, sprintf('%J\n', ans)) != null)
+				fs.rename(`${tmp}/a`, path);
+			fs.unlink(`${tmp}/a`);
+			fs.rmdir(tmp);
+		}
 	}
 
 	return reachable(parse_registrations(t), cts, ans);
