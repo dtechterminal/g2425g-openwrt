@@ -2,9 +2,13 @@
 //
 // g2425g.voice: the voice configuration model of the Nokia G-2425G port.
 //
-// Pure functions only (no file, UCI or process access, except the one
-// helper registrations() at the end), so the same code runs in the
-// generator, the rpcd plugin, the TR-069 data model and the host tests:
+// Pure functions only (no file, UCI or process access, except the
+// helpers after "impure boundary" at the end: codecs_installed(),
+// asterisk_running(), asterisk_rx(), fxs_lines(), registrations()), so the
+// same code runs in the generator, the rpcd plugin, the TR-069 data model
+// and the host tests. It is also the one home of the voice facts other
+// packages and the web UI use (paths, ports, defaults, the TR-069 rules
+// cortex.voice checks; catalog() sends the UI's share):
 //
 //   validate_main(m), validate_line(l), validate_account(a), validate_softphone(s),
 //   validate_webphone(w)
@@ -87,14 +91,51 @@ export const DEFAULT_CODECS = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
  * CAIDA, 2026-12): AS55836 Reliance Jio Infocomm Ltd (India, the
  * fibre/fixed ASN), AS64049 Reliance Jio Infocomm Pte (Singapore),
  * AS132410 Reliance Jio Infocomm Ltd. */
+/* India's numbers: country code 91 and 10-digit national numbers. The
+ * one place of the rule: in_national(), the IMS line dialplan render()
+ * writes and the Tata Play user format (TATAPLAY_USER_RE) come from it */
+export const IN_NATIONAL = { cc: '91', digits: 10 };
+
+/* "+91" + 10 digits or "91" + 10 digits -> the 10 digits; anything else
+ * as it is (the IMS line dialplan does the same in Asterisk) */
+export function in_national(num) {
+	let n = '' + (num ?? '');
+	let cc = IN_NATIONAL.cc, d = IN_NATIONAL.digits;
+
+	if (substr(n, 0, 1 + length(cc)) == `+${cc}` && length(n) == 1 + length(cc) + d)
+		return substr(n, 1 + length(cc));
+	if (substr(n, 0, length(cc)) == cc && length(n) == length(cc) + d)
+		return substr(n, length(cc));
+
+	return n;
+}
+
+/* Jio's SIP/IMS servers (PROVIDERS.jio.hosts; g2425g-ims matches its
+ * P-CSCF names with it) */
+export const JIO_HOST_RE = /(^|\.)jio\.com$/;
+/* Tata Play Fiber's SIP user: "50" and the 10-digit number (regex source,
+ * for the web UI too: catalog().tataplay_user_re) */
+export const TATAPLAY_USER_RE = `^50([0-9]{${IN_NATIONAL.digits}})$`;
+
 export const PROVIDERS = {
 	jio: { label: 'Jio', codecs: [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ],
-		hosts: /(^|\.)jio\.com$/, asns: [ 55836, 64049, 132410 ], name: /jio/i },
+		hosts: JIO_HOST_RE, asns: [ 55836, 64049, 132410 ], name: /jio/i },
 	airtel: { label: 'Airtel', codecs: [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ],
 		hosts: /(^|\.)airtel\.(in|com)$/, asns: [ 9498, 24560, 45609 ], name: /airtel|bharti/i },
 	tataplay: { label: 'Tata Play Fiber', codecs: [ 'ulaw', 'alaw' ],
-		hosts: null, asns: [ 134674 ], name: /tata ?(play|sky)/i, preconfig: /^PRETSKY[0-9]/ }
+		hosts: null, asns: [ 134674 ], name: /tata ?(play|sky)/i, preconfig: /^PRETSKY[0-9]/,
+		user: regexp(TATAPLAY_USER_RE) }
 };
+
+/* an account's SIP user as the phone number it stands for ("+91-" and the
+ * 10 digits), for a provider whose user is not the number itself; null
+ * otherwise (the user is shown as it is) */
+export function display_number(prov, user) {
+	let re = PROVIDERS[prov]?.user;
+	let m = (re && type(user) == 'string') ? match(user, re) : null;
+
+	return m ? `+${IN_NATIONAL.cc}-${m[1]}` : null;
+}
 
 /* the provider whose configuration file the fibre network pushed (names:
  * the versions of g2425g-omci images 2..5, e.g. a Nokia OLT's
@@ -147,6 +188,62 @@ export const ASTERISK_CODEC = codec_map((k, d) => d.asterisk);
 export const CODEC_MODULES = codec_map((k) => `codec_${k}.so`);
 export const MODULE_DIR = '/usr/lib/asterisk/modules';
 
+/* Asterisk: the binary, its control socket (there while it runs) and the
+ * modules the web phone (SRTP) and the call log (CDR backend) need, in
+ * MODULE_DIR */
+export const ASTERISK_BIN = '/usr/sbin/asterisk';
+export const ASTERISK_CTL = '/var/run/asterisk/asterisk.ctl';
+export const SRTP_MODULE = 'res_srtp.so';
+export const CDR_MODULE = 'cdr_custom.so';
+
+/* where the generator writes the Asterisk config (tmpfs) and the service's
+ * runtime state: state.json (the service, /etc/init.d/g2425g-voice),
+ * render.json (the generator's summary), the voice add-on installer's
+ * progress and lock, the servers seen answering OPTIONS (reachable()),
+ * the call log's "seen up to" mark and the generated passwords' uci delta.
+ * The shell scripts take them from /usr/share/g2425g-voice/paths.sh
+ * (files/voice-paths.sh, checked against these by ci/ssot.d/voice.sh). */
+export const ETC_DIR_ROOT = '/var/etc/g2425g-voice';
+export const ETC_DIR = `${ETC_DIR_ROOT}/asterisk`;
+export const STATE_DIR = '/var/run/g2425g-voice';
+export const STATE_DIR_MODE = 0700;
+export const STATE_FILE = `${STATE_DIR}/state.json`;
+export const RENDER_FILE = `${STATE_DIR}/render.json`;
+export const ADDON_STATE = `${STATE_DIR}/addon.json`;
+export const ADDON_LOCK = `${STATE_DIR}/addon.lock`;
+export const ANSWERED = `${STATE_DIR}/answered.json`;
+export const CALLS_SEEN = `${STATE_DIR}/calls.seen`;
+export const UCI_DELTA = `${STATE_DIR}/uci-delta`;
+
+/* every file render() may write into ETC_DIR (the generator replaces
+ * these and symlinks the other stock files) */
+export const GENERATED = [ 'pjsip.conf', 'extensions.conf', 'en75xx.conf', 'rtp.conf', 'modules.conf', 'http.conf', 'cdr.conf', 'cdr_custom.conf',
+	'logger.conf', 'cli.conf', 'indications.conf', 'asterisk.conf' ];
+
+/* the phone port's DXS firmware: g2425g-fxs lists the files in DXS_FW_LIST
+ * (one name per line); DXS_FW_FALLBACK is for a g2425g-fxs without it */
+export const DXS_FW_DIR = '/lib/firmware/airoha-voice';
+export const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
+export const DXS_FW_FALLBACK = [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
+
+/* the names in a DXS_FW_LIST text (null: no list), else the fallback */
+export function dxs_firmware(text) {
+	let names = map(filter(split(trim(text ?? ''), /[ \t\r\n]+/), (n) => n != ''), (n) => replace(n, /^.*\//, ''));
+
+	return length(names) ? names : DXS_FW_FALLBACK;
+}
+
+/* the ISP lookup's cache (cortex.isp of the web UI, tmpfs): the uplink's
+ * answer and one per device, JSON { asn, name, ... } */
+export const ISP_CACHE = { dir: '/tmp/cortex', uplink: 'isp.json', device: 'isp-%s.json' };
+
+/* the cache files to read for codec "auto": the device's (when given),
+ * then the uplink's */
+export function isp_cache_files(dev) {
+	return filter([ dev ? `${ISP_CACHE.dir}/${sprintf(ISP_CACHE.device, dev)}` : null, `${ISP_CACHE.dir}/${ISP_CACHE.uplink}` ],
+		(f) => f != null);
+}
+
 /* the call trace (main.call_trace): Asterisk's SIP logger, limited to the
  * requests of a call and their responses (SDP included; responses need
  * the port's Asterisk patch 250), to CALL_TRACE in tmpfs; the calllog
@@ -163,14 +260,54 @@ export const IP_VERSIONS = [ 'auto', '4', '6' ];
 export const DTMF_MODES = [ 'rfc4733', 'inband', 'info', 'auto' ];
 export const SOURCES = [ 'manual', 'tr069' ];
 export const MAX_ACCOUNTS = 4;
+/* the echo test and the test tone (main.test_extensions), in this order */
 export const TEST_EXTENSIONS = [ '600', '601' ];
+
+/* "<ext> is the echo test" / "... the test tone" */
+function test_extension_name(ext) {
+	return ext == TEST_EXTENSIONS[0] ? 'echo test' : 'test tone';
+}
+
+/* the phone port: line N (UCI section lineN) is Asterisk channel
+ * EN75XX/N on the device FXS_DEVICE + N */
 export const FXS_DEVICE = '/dev/en75xx-fxs';
+export const LINE_TECH = 'EN75XX';
+/* the line sections, line0..line9 (regex source, for the web UI too) */
+export const LINE_RE = '^line[0-9]$';
+const LINE_REGEXP = regexp(LINE_RE);
+/* the single FXS line's section, and the line of an account, softphone or
+ * web phone that names none */
+export const DEFAULT_LINE = 'line0';
+
+export function valid_line(n) {
+	return type(n) == 'string' && match(n, LINE_REGEXP) != null;
+}
+
+/* the line an account (or the IMS handoff) rings and dials out on */
+export function account_line(line) {
+	return (line ?? '') != '' ? line : DEFAULT_LINE;
+}
+
+/* n: a line section name (line0) or its number */
+function line_no(n) {
+	return (type(n) == 'string' && substr(n, 0, 4) == 'line') ? substr(n, 4) : '' + n;
+}
+
+export function fxs_channel(n) {
+	return `${LINE_TECH}/${line_no(n)}`;
+}
+
+export function fxs_dev(n) {
+	return `${FXS_DEVICE}${line_no(n)}`;
+}
 
 /* the call log: cdr_custom appends one CSV line per CDR (format 1, see
  * CALL_LOG_FORMAT) to CALL_LOG in tmpfs; /usr/libexec/g2425g-voice/calllog
- * trims it and keeps a copy on flash */
+ * trims it and keeps a copy on flash. cortex.voice call_log returns up to
+ * CALL_LOG_MAX calls (the calllog keeper keeps lines for them). */
 export const CALL_LOG = '/var/log/g2425g-voice/calls.csv';
 export const CALL_LOG_KEEP = '/etc/g2425g-voice/calls.csv';
+export const CALL_LOG_MAX = 200;
 /* the fields of a format 1 line, after the leading "1" */
 export const CALL_LOG_FIELDS = [ 'start', 'answer', 'end', 'billsec', 'disposition', 'clid', 'src', 'dst', 'dcontext',
 	'channel', 'dstchannel', 'lastapp', 'uniqueid', 'linkedid', 'sequence' ];
@@ -195,13 +332,170 @@ export function cwmp_periodic_min(mode) {
 	return mode == 'full' ? CWMP_PERIODIC_MIN : CWMP_VOICE_ONLY_MIN;
 }
 
-/* Account fields whose provisioning source can be manual or tr069. */
-export const ACCOUNT_FIELDS = [
-	'enabled', 'registrar', 'registrar_port', 'proxy', 'proxy_port',
-	'outbound_proxy', 'outbound_proxy_port', 'domain', 'user', 'auth_user',
-	'password', 'display_name', 'transport', 'expiry', 'codec', 'dtmf_mode',
-	'line', 'ip_version'
-];
+/* The other g2425g-cwmp facts cortex.voice needs, here for the same
+ * reason (g2425g.cwmp re-exports them). */
+
+/* main.mode; unset or unknown is off. Every mode but off runs the client. */
+export const CWMP_MODES = [ 'off', 'voice-only', 'provision', 'full' ];
+export const CWMP_MODE_DEFAULT = 'off';
+
+export function cwmp_mode(v) {
+	return (v in CWMP_MODES) ? v : CWMP_MODE_DEFAULT;
+}
+
+export function cwmp_running(mode) {
+	return mode != null && mode != CWMP_MODE_DEFAULT && mode in CWMP_MODES;
+}
+
+/* ManagementServer.PeriodicInformInterval: bounds and default, seconds */
+export const CWMP_INFORM = { min: CWMP_PERIODIC_MIN, voice_only_min: CWMP_VOICE_ONLY_MIN, max: CWMP_PERIODIC_MAX, default: 3600 };
+/* the connection-request port (connreq.port) */
+export const CWMP_CONNREQ_PORT = { default: 7547, min: 1, max: 65535 };
+/* provision mode refuses a repeated firmware Download within this window */
+export const CWMP_PUSH_WINDOW_H = 6;
+/* identity.source: where the identity the ACS sees comes from; the first
+ * is the default */
+export const CWMP_IDENTITY_SOURCES = [ 'ri', 'manual', 'openwrt' ];
+export const CWMP_IDENTITY_DEFAULT = CWMP_IDENTITY_SOURCES[0];
+/* main.datamodel and acs.discovery values (the first is the default), and
+ * the defaults of the other main/acs options the client runs with */
+export const CWMP_DATAMODELS = [ 'igd', 'device' ];
+export const CWMP_DISCOVERY = [ 'manual', 'dhcp' ];
+export const CWMP_DEFAULTS = { datamodel: CWMP_DATAMODELS[0], interface: 'wan', discovery: CWMP_DISCOVERY[0], periodic_enable: '1', verify_tls: '1' };
+/* main.auto_mode: '' never switched by a pre-configuration, 'provision'
+ * waiting for the customer's PPPoE login, 'done' it came */
+export const CWMP_AUTO = { provision: 'provision', done: 'done' };
+
+export function cwmp_waiting(mode, auto_mode) {
+	return mode == 'provision' && auto_mode == CWMP_AUTO.provision;
+}
+
+/* main and acs sections -> the settings the client runs with: an unknown
+ * enum value is the default, a boolean is on unless '0' */
+export function cwmp_settings(main, acs) {
+	let D = CWMP_DEFAULTS;
+
+	return {
+		datamodel: (main?.datamodel in CWMP_DATAMODELS) ? main.datamodel : D.datamodel,
+		interface: (main?.interface ?? '') != '' ? main.interface : D.interface,
+		discovery: (acs?.discovery in CWMP_DISCOVERY) ? acs.discovery : D.discovery,
+		periodic_enable: (acs?.periodic_enable ?? D.periodic_enable) != '0',
+		verify_tls: (acs?.verify_tls ?? D.verify_tls) != '0'
+	};
+}
+
+/* the ACS URL: http or https, up to ACS_URL_MAX characters, no blanks,
+ * quotes or angle brackets (regex source, for the web UI too) */
+export const ACS_URL_MAX = 500;
+export const ACS_URL_RE = '^https?://[^ \t\r\n"<>]+$';
+const ACS_URL_REGEXP = regexp(ACS_URL_RE);
+
+export function valid_acs_url(v) {
+	return type(v) == 'string' && length(v) <= ACS_URL_MAX && match(v, ACS_URL_REGEXP) != null;
+}
+
+/* the host of a URL (an IPv6 literal with its brackets), or null */
+export function url_host(u) {
+	let m = match(u ?? '', /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^@\/]*@)?(\[[^]]+\]|[^]:\/?#[]+)/);
+
+	return m ? m[2] : null;
+}
+
+/* ManagementServer credentials and the provisioning code: what a
+ * non-empty value may be. cwmp_field_ok(): empty is allowed when the
+ * caller says so (the web UI clears a value with '') */
+export const CWMP_FIELD_CHECK = {
+	acs_url: valid_acs_url,
+	acs_username: (v) => length(v) <= 256 && match(v, /^[\x20-\x7e]+$/) != null,
+	acs_password: (v) => length(v) <= 256 && match(v, /^[\x20-\x7e]+$/) != null,
+	cr_username: (v) => length(v) <= 256 && match(v, /^[\x21-\x7e]+$/) != null,
+	cr_password: (v) => length(v) <= 256 && match(v, /^[\x20-\x7e]+$/) != null,
+	provisioning_code: (v) => length(v) <= 64 && match(v, /^[A-Za-z0-9.,_-]+$/) != null
+};
+
+export function cwmp_field_ok(name, v, allow_empty) {
+	if (type(v) != 'string') return false;
+	if (v == '') return !!allow_empty;
+
+	let f = CWMP_FIELD_CHECK[name];
+
+	return f ? f(v) : false;
+}
+
+/* connreq.lan_source / wan_source: an IPv4 address or CIDR, or '' (no
+ * source restriction) */
+export function cidr4_ok(v) {
+	return v == '' || match(v ?? '', /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/) != null;
+}
+
+/* the CWMP firewall includes g2425g-cwmp's init writes (its status.json
+ * names them too) */
+export const CWMP_FW_INCLUDES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
+	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
+
+/* g2425g-cwmp's runtime state (root: a test sandbox, else '') */
+export function cwmp_paths(root) {
+	let s = `${root ?? ''}/var/run/g2425g-cwmp`, e = `${root ?? ''}/etc/g2425g-cwmp`;
+
+	return {
+		state: s, etc: e,
+		dhcp_acs_url: `${s}/dhcp_acs_url`, inform: `${s}/inform.json`, provisioning: `${s}/provisioning.json`,
+		rejected: `${s}/rejected`, rejected_json: `${s}/rejected.json`, pushed_log: `${s}/pushed.log`,
+		status: `${s}/status.json`, summary: `${e}/pushed-summary.json`,
+		fw_wan: CWMP_FW_INCLUDES[0], fw_lan: CWMP_FW_INCLUDES[1]
+	};
+}
+
+/* the web phone: the endpoint and SIP user browsers log in with, the
+ * websocket path (res_http_websocket's) on Asterisk's HTTPS server, and
+ * Asterisk's own HTTP server (127.0.0.1), whose port and the web
+ * interface's the web phone cannot have */
+export const WEBPHONE_USER = 'webphone';
+export const WEBPHONE_WS_PATH = '/ws';
+export const WEBPHONE_HTTP_PORT = '8088';
+export const WEBPHONE_PORT_RESERVED = [ '80', '443', WEBPHONE_HTTP_PORT ];
+
+/* an extension, caller ID number or hot line: digits, + * # (regex
+ * source, for the web UI too) */
+export const NUMBER_RE = '^[0-9+*#]{1,32}$';
+export const CALLERID_RE = NUMBER_RE;
+const NUMBER_REGEXP = regexp(NUMBER_RE);
+
+/* the default port of a SIP server by transport (RFC 3261); the router's
+ * own listen port is main.sip_port */
+export const SIP_PORT_DEFAULT = { udp: '5060', tcp: '5060', tls: '5061' };
+
+export function remote_port(transport) {
+	return SIP_PORT_DEFAULT[transport] ?? SIP_PORT_DEFAULT.udp;
+}
+
+/* an account's registration expiry, seconds */
+export const EXPIRY = { min: 60, max: 86400, default: '3600' };
+
+/* the default tone region (indications zone), and zones that are another
+ * zone's older variant rather than a country */
+export const TONE_DEFAULT = 'us';
+export const REGION_ALIASES = { 'us-old': 'us' };
+
+/* g2425g-ims (optional; it depends on this package, never the other way):
+ * the names its Jio pjsip fragment and the dialplan share, the hand-off
+ * file it writes, the account and line its profile takes by default
+ * (section handoff) and its re-provision period (main.interval, seconds:
+ * a plain decimal in min..max, anything else is the default) */
+export const IMS_ENDPOINT = 'ims-jio';
+export const IMS_CONTEXT = { incoming: 'ims-in', outgoing: 'ims-out' };
+export const IMS_RUN_DIR = '/var/run/g2425g-ims';
+export const SIP_ENV = `${IMS_RUN_DIR}/sip.env`;
+export const IMS_HANDOFF = { account: 'sip0', line: DEFAULT_LINE };
+export const IMS_INTERVAL = { default: 3600, min: 300, max: 86400 };
+
+export function ims_interval(v) {
+	if (v == null || !match('' + v, /^[1-9][0-9]{2,4}$/)) return IMS_INTERVAL.default;
+
+	let n = +v;
+
+	return (n >= IMS_INTERVAL.min && n <= IMS_INTERVAL.max) ? n : IMS_INTERVAL.default;
+}
 
 /* indications.conf zones shipped with Asterisk 23 */
 export const REGIONS = [
@@ -265,7 +559,7 @@ function valid_port(s) {
  * Empty optional values normalise to ''.
  */
 /* [ 'a', 'b', 'c' ] -> "a, b or c" */
-function one_of(l) {
+export function one_of(l) {
 	let n = length(l);
 
 	return n > 1 ? `${join(', ', slice(l, 0, n - 1))} or ${l[n - 1]}` : `${l[0]}`;
@@ -293,10 +587,10 @@ const CHECK = {
 			return [ v, 'up to 64 characters, without " < > ; \\ , ( ) { } $ [ ] | `' ];
 		return [ v, null ];
 	},
-	number_opt: (v) => (v == '' || match(v, /^[0-9+*#]{1,32}$/)) ? [ v, null ] : [ v, 'digits, + * # only (up to 32)' ],
+	number_opt: (v) => (v == '' || match(v, NUMBER_REGEXP)) ? [ v, null ] : [ v, 'digits, + * # only (up to 32)' ],
 	ip_version: (v) => (lc(v) in IP_VERSIONS) ? [ lc(v), null ] : [ v, `must be ${one_of(IP_VERSIONS)}` ],
 	transport: (v) => (lc(v) in TRANSPORTS) ? [ lc(v), null ] : [ v, `must be ${one_of(TRANSPORTS)}` ],
-	expiry: (v) => (match(v, /^[0-9]+$/) && +v >= 60 && +v <= 86400) ? [ '' + +v, null ] : [ v, 'must be 60-86400 seconds' ],
+	expiry: (v) => (match(v, /^[0-9]+$/) && +v >= EXPIRY.min && +v <= EXPIRY.max) ? [ '' + +v, null ] : [ v, `must be ${EXPIRY.min}-${EXPIRY.max} seconds` ],
 	dtmf_mode: (v) => (lc(v) in DTMF_MODES) ? [ lc(v), null ] : [ v, `must be ${one_of(DTMF_MODES)}` ],
 	codec: function(v) {
 		let list = (type(v) == 'array') ? v : split(trim(str(v)), /[ ,]+/);
@@ -317,7 +611,7 @@ const CHECK = {
 
 		return length(out) ? [ out, null ] : [ v, 'at least one codec is required' ];
 	},
-	line: (v) => (v == '' || match(v, /^line[0-9]$/)) ? [ v, null ] : [ v, 'must be a line section name such as line0' ],
+	line: (v) => (v == '' || valid_line(v)) ? [ v, null ] : [ v, `must be a line section name such as ${DEFAULT_LINE}` ],
 	source: (v) => (v in SOURCES) ? [ v, null ] : [ v, `must be ${one_of(SOURCES)}` ],
 	region: (v) => (lc(v) in REGIONS) ? [ lc(v), null ] : [ v, `unknown tone region (use one of ${join(' ', REGIONS)})` ],
 	config_source: (v) => (v in [ 'generated', 'raw' ]) ? [ v, null ] : [ v, 'must be generated or raw' ],
@@ -343,7 +637,7 @@ const ACCOUNT_SPEC = {
 	display_name: [ 'display_name', '' ],
 	transport: [ 'transport', 'udp' ],
 	ip_version: [ 'ip_version', 'auto' ],
-	expiry: [ 'expiry', '3600' ],
+	expiry: [ 'expiry', EXPIRY.default ],
 	codec: [ 'codec', [ 'auto' ] ],
 	dtmf_mode: [ 'dtmf_mode', 'rfc4733' ],
 	/* OPTIONS to the server every 30 s (the "unreachable" state). 0 for a
@@ -354,6 +648,26 @@ const ACCOUNT_SPEC = {
 	source: [ 'source', 'manual' ],
 	instance: [ null, '' ]
 };
+
+/* Account fields whose provisioning source can be manual or tr069: every
+ * ACCOUNT_SPEC field but these */
+const ACCOUNT_LOCAL = [ 'qualify', 'source', 'instance' ];
+
+export const ACCOUNT_FIELDS = filter(keys(ACCOUNT_SPEC), (k) => !(k in ACCOUNT_LOCAL));
+
+/* cortex.voice set_account's argument template (rpcd takes the types from
+ * it): each of ACCOUNT_FIELDS with an example of its type */
+export function account_args() {
+	let out = {};
+
+	for (let f in ACCOUNT_FIELDS) {
+		let k = ACCOUNT_SPEC[f][0];
+
+		out[f] = (k == 'enabled') ? false : (k in [ 'port_opt', 'expiry' ]) ? 0 : (k == 'codec') ? [] : f;
+	}
+
+	return out;
+}
 
 const LINE_SPEC = {
 	enabled: [ 'enabled', '1' ],
@@ -367,7 +681,7 @@ const LINE_SPEC = {
 const MAIN_SPEC = {
 	enabled: [ 'enabled', '0' ],
 	config_source: [ 'config_source', 'generated' ],
-	region: [ 'region', 'us' ],
+	region: [ 'region', TONE_DEFAULT ],
 	sip_port: [ 'sip_port', '5060' ],
 	rtp_start: [ 'rtp_port', '10000' ],
 	rtp_end: [ 'rtp_port', '10200' ],
@@ -397,7 +711,7 @@ const SOFTPHONE_SPEC = {
 	extension: [ 'number_opt', '100' ],
 	/* what the softphone dials to ring the handset */
 	line_extension: [ 'number_opt', '200' ],
-	line: [ 'line', 'line0' ]
+	line: [ 'line', DEFAULT_LINE ]
 };
 
 function apply_spec(spec, obj, required) {
@@ -478,18 +792,24 @@ const WEBPHONE_SPEC = {
 	line_extension: [ 'number_opt', '200' ],
 	/* the secure websocket (Asterisk's HTTPS server, LAN address) */
 	port: [ 'sip_port', '8089' ],
-	line: [ 'line', 'line0' ]
+	line: [ 'line', DEFAULT_LINE ]
 };
 
-export function validate_webphone(w) {
-	let r = apply_spec(WEBPHONE_SPEC, w);
-
+/* the extension and line_extension of the softphone or the web phone:
+ * different, and not a test extension */
+function check_extensions(r) {
 	if (r.value.extension != '' && r.value.extension == r.value.line_extension)
 		r.errors.line_extension = 'must differ from extension';
 	for (let k in [ 'extension', 'line_extension' ])
 		if (r.value[k] in TEST_EXTENSIONS)
-			r.errors[k] = `${r.value[k]} is the ${r.value[k] == '600' ? 'echo test' : 'test tone'}`;
-	if (r.value.port in [ '80', '443', '8088' ])
+			r.errors[k] = `${r.value[k]} is the ${test_extension_name(r.value[k])}`;
+}
+
+export function validate_webphone(w) {
+	let r = apply_spec(WEBPHONE_SPEC, w);
+
+	check_extensions(r);
+	if (r.value.port in WEBPHONE_PORT_RESERVED)
 		r.errors.port = 'is used by the web interface or Asterisk';
 
 	return r;
@@ -498,11 +818,7 @@ export function validate_webphone(w) {
 export function validate_softphone(sp) {
 	let r = apply_spec(SOFTPHONE_SPEC, sp);
 
-	if (r.value.extension != '' && r.value.extension == r.value.line_extension)
-		r.errors.line_extension = 'must differ from extension';
-	for (let k in [ 'extension', 'line_extension' ])
-		if (r.value[k] in TEST_EXTENSIONS)
-			r.errors[k] = `${r.value[k]} is the ${r.value[k] == '600' ? 'echo test' : 'test tone'}`;
+	check_extensions(r);
 
 	return r;
 }
@@ -624,10 +940,6 @@ export function account_family(a, opts) {
 	return '4';
 }
 
-function default_port(transport) {
-	return transport == 'tls' ? '5061' : '5060';
-}
-
 function sip_uri(host, port, transport) {
 	let u = `sip:${uri_host(host)}`;
 
@@ -676,7 +988,7 @@ export function render(cfg, opts) {
 	for (let name in sort(keys(cfg?.lines ?? {}))) {
 		let r = validate_line(cfg.lines[name]);
 
-		if (!match(name, /^line[0-9]$/)) {
+		if (!valid_line(name)) {
 			push(warnings, `line ${name}: section name must be line0..line9, skipped`);
 			continue;
 		}
@@ -825,15 +1137,15 @@ export function render(cfg, opts) {
 	}
 
 	if (wp) {
-		let n = 'webphone';
+		let n = WEBPHONE_USER;
 
 		/* the websocket itself is Asterisk's HTTPS server (http.conf) */
 		p += '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0\n';
 		p += `\n; web phone (g2425g-voice.webphone): browsers on the LAN, WebRTC\n`;
 		p += `[${n}]\ntype=endpoint\ntransport=transport-wss\ncontext=webphone\ndisallow=all\nallow=ulaw,alaw\n`;
 		p += `auth=${n}-auth\naors=${n}\nwebrtc=yes\ndtls_auto_generate_cert=yes\n${media(any ? null : lan_ip)}direct_media=no\n`;
-		p += `dtmf_mode=rfc4733\ncallerid="Web phone" <${wp.extension != '' ? wp.extension : 'webphone'}>\n\n`;
-		p += `[${n}-auth]\ntype=auth\nauth_type=userpass\nusername=webphone\npassword=${esc(wp.password)}\n\n`;
+		p += `dtmf_mode=rfc4733\ncallerid="Web phone" <${wp.extension != '' ? wp.extension : WEBPHONE_USER}>\n\n`;
+		p += `[${n}-auth]\ntype=auth\nauth_type=userpass\nusername=${WEBPHONE_USER}\npassword=${esc(wp.password)}\n\n`;
 		/* several browser tabs; contacts of closed tabs time out */
 		p += `[${n}]\ntype=aor\nmax_contacts=5\nremove_existing=yes\nqualify_frequency=30\n`;
 	}
@@ -842,14 +1154,14 @@ export function render(cfg, opts) {
 		let n = a.name;
 		let t = a.transport;
 		let tr = acc_tr(a);
-		let rport = a.registrar_port != '' ? a.registrar_port : default_port(t);
+		let rport = a.registrar_port != '' ? a.registrar_port : remote_port(t);
 		let domain = a.domain != '' ? a.domain : a.registrar;
 		let contact_host = a.proxy != '' ? a.proxy : a.registrar;
-		let contact_port = a.proxy != '' ? (a.proxy_port != '' ? a.proxy_port : default_port(t)) : rport;
+		let contact_port = a.proxy != '' ? (a.proxy_port != '' ? a.proxy_port : remote_port(t)) : rport;
 		let obp = '';
 
 		if (a.outbound_proxy != '')
-			obp = sip_uri(a.outbound_proxy, a.outbound_proxy_port != '' ? a.outbound_proxy_port : default_port(t), t) + ';lr';
+			obp = sip_uri(a.outbound_proxy, a.outbound_proxy_port != '' ? a.outbound_proxy_port : remote_port(t), t) + ';lr';
 
 		p += `\n; account ${n}\n`;
 
@@ -948,19 +1260,18 @@ export function render(cfg, opts) {
 	let tests = (M.test_extensions == '1');
 	let test_ext = function() {
 		if (!tests) return '';
-		return 'exten => 600,1,NoOp(echo test)\n same => n,Answer()\n same => n,Wait(0.5)\n same => n,Echo()\n same => n,Hangup()\n' +
-			'exten => 601,1,NoOp(test tone 1004 Hz)\n same => n,Answer()\n same => n,PlayTones(1004)\n same => n,Wait(30)\n same => n,Hangup()\n';
+		return `exten => ${TEST_EXTENSIONS[0]},1,NoOp(echo test)\n same => n,Answer()\n same => n,Wait(0.5)\n same => n,Echo()\n same => n,Hangup()\n` +
+			`exten => ${TEST_EXTENSIONS[1]},1,NoOp(test tone 1004 Hz)\n same => n,Answer()\n same => n,PlayTones(1004)\n same => n,Wait(30)\n same => n,Hangup()\n`;
 	};
-	let line_dev = (name) => `EN75XX/${substr(name, 4)}`;
 	let ring_line = (acc_line) => {
-		let l = (acc_line != '' ? acc_line : 'line0');
+		let l = account_line(acc_line);
 
-		return (lines[l]?.enabled == '1') ? line_dev(l) : null;
+		return (lines[l]?.enabled == '1') ? fxs_channel(l) : null;
 	};
 
 	/* incoming: the line and, when one is open, the web phone (every
 	 * registered browser tab rings; the first to answer takes it) */
-	let wp_line = wp ? (wp.line != '' ? wp.line : 'line0') : null;
+	let wp_line = wp ? account_line(wp.line) : null;
 	let ring_block = function(ring, line) {
 		if (!wp || line != wp_line) {
 			if (ring)
@@ -969,7 +1280,7 @@ export function render(cfg, opts) {
 			return 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
 		}
 		return 'exten => _[0-9a-zA-Z*#+].,1,Goto(s,1)\n' +
-			'exten => s,1,Set(WP=${PJSIP_DIAL_CONTACTS(webphone)})\n' +
+			`exten => s,1,Set(WP=\${PJSIP_DIAL_CONTACTS(${WEBPHONE_USER})})\n` +
 			' same => n,GotoIf($["${WP}" = ""]?nowp)\n' +
 			` same => n,Dial(${ring ? ring + '&' : ''}\${WP},60)\n same => n,Hangup()\n` +
 			` same => n(nowp),${ring ? `Dial(${ring},60)` : 'Hangup(21)'}\n same => n,Hangup()\n`;
@@ -979,7 +1290,7 @@ export function render(cfg, opts) {
 		let ring = ring_line(a.line);
 
 		x += `\n; calls from account ${a.name}\n[from-${a.name}]\n`;
-		x += ring_block(ring, a.line != '' ? a.line : 'line0');
+		x += ring_block(ring, account_line(a.line));
 	}
 
 	if (sp) {
@@ -1011,32 +1322,35 @@ export function render(cfg, opts) {
 		if (l.outgoing_account != '')
 			acc = filter(accounts, (a) => a.name == l.outgoing_account)[0];
 		if (!acc)
-			acc = filter(accounts, (a) => (a.line != '' ? a.line : 'line0') == name)[0];
+			acc = filter(accounts, (a) => account_line(a.line) == name)[0];
 
-		x += `\n; calls dialled on ${name} (${line_dev(name)})\n[${name}-out]\n`;
+		x += `\n; calls dialled on ${name} (${fxs_channel(name)})\n[${name}-out]\n`;
 		x += test_ext();
 
 		if (sp && sp.extension != '' && (sp.line == name))
 			x += `exten => ${sp.extension},1,Dial(PJSIP/softphone,30)\n same => n,Hangup()\n`;
 
 		if (wp && wp.extension != '' && wp_line == name)
-			x += `exten => ${wp.extension},1,Set(WP=\${PJSIP_DIAL_CONTACTS(webphone)})\n` +
+			x += `exten => ${wp.extension},1,Set(WP=\${PJSIP_DIAL_CONTACTS(${WEBPHONE_USER})})\n` +
 				' same => n,GotoIf($["${WP}" = ""]?none)\n same => n,Dial(${WP},30)\n same => n,Hangup()\n' +
 				' same => n(none),Hangup(20)\n';
 
 		if (ims && name == ims.line && (l.outgoing_account == '' || l.outgoing_account == ims.account)) {
 			/* ims-out (the g2425g-ims fragment) matches _X. and adds
 			 * +91 to 10 digits; bring +91 and 91 + 10 digits down to
-			 * those 10 (cortex.ims rewrite_number()). Star/hash codes
-			 * and other +international numbers cannot go through it. */
+			 * those 10 (in_national()). Star/hash codes and other
+			 * +international numbers cannot go through it. */
 			x += 'exten => _[*#].,1,Hangup(28)\n';
 			x += 'exten => _[0-9*#+].,1,NoOp(out via IMS)\n';
 			x += ' same => n,Set(NUM=${FILTER(0-9+,${EXTEN})})\n';
 			/* IF() (func_logic), not ExecIf: the add-on has no app_exec */
-			x += ' same => n,Set(NUM=${IF($["${NUM:0:3}" = "+91" & ${LEN(${NUM})} = 13]?${NUM:3}:${NUM})})\n';
-			x += ' same => n,Set(NUM=${IF($["${NUM:0:2}" = "91" & ${LEN(${NUM})} = 12]?${NUM:2}:${NUM})})\n';
+			for (let pre in [ `+${IN_NATIONAL.cc}`, IN_NATIONAL.cc ]) {
+				let n = length(pre);
+
+				x += ` same => n,Set(NUM=\${IF($["\${NUM:0:${n}}" = "${pre}" & \${LEN(\${NUM})} = ${n + IN_NATIONAL.digits}]?\${NUM:${n}}:\${NUM})})\n`;
+			}
 			x += ' same => n,GotoIf($["${NUM}" = "" | "${FILTER(0-9,${NUM})}" != "${NUM}"]?bad)\n';
-			x += ' same => n,Goto(ims-out,${NUM},1)\n';
+			x += ` same => n,Goto(${IMS_CONTEXT.outgoing},\${NUM},1)\n`;
 			x += ' same => n(bad),Hangup(28)\n';
 		}
 		else if (acc) {
@@ -1058,7 +1372,7 @@ export function render(cfg, opts) {
 	if (ims) {
 		let ring = ring_line(ims.line);
 
-		x += '\n; calls from the IMS profile\n[ims-in]\n';
+		x += `\n; calls from the IMS profile\n[${IMS_CONTEXT.incoming}]\n`;
 		x += ring_block(ring, ims.line);
 		x += `\n${ims.fragment.dialplan}`;
 	}
@@ -1076,7 +1390,7 @@ export function render(cfg, opts) {
 		/* options proven on the G-2425G (notes/research/fxs.md §9.6):
 		 * software tones and DTMF; the DXS bridge loads without
 		 * hardware_tones and reports no digits out of band */
-		e += `\n[${name}]\ndevice=${FXS_DEVICE}${substr(name, 4)}\ncontext=${name}-out\n`;
+		e += `\n[${name}]\ndevice=${fxs_dev(name)}\ncontext=${name}-out\n`;
 		if (l.callerid_name != '' || l.callerid_number != '')
 			e += `callerid="${l.callerid_name}" <${l.callerid_number}>\n`;
 		e += `hardware_dtmf=${l.hardware_dtmf == '1' ? 'yes' : 'no'}\nhardware_tones=no\n`;
@@ -1097,7 +1411,7 @@ export function render(cfg, opts) {
 	let h = header('http.conf') + '\n[general]\n';
 
 	if (wp)
-		h += 'enabled=yes\nbindaddr=127.0.0.1\nbindport=8088\nenablestatic=no\nenable_status=no\n' +
+		h += `enabled=yes\nbindaddr=127.0.0.1\nbindport=${WEBPHONE_HTTP_PORT}\nenablestatic=no\nenable_status=no\n` +
 			`tlsenable=yes\ntlsbindaddr=${any ? '0.0.0.0' : lan_ip}:${wp.port}\n` +
 			`tlscertfile=${opts.webrtc.cert}\ntlsprivatekey=${opts.webrtc.key}\n`;
 	else
@@ -1110,7 +1424,7 @@ export function render(cfg, opts) {
 
 	mo += 'noload=cdr_manager.so\n';
 	if (!logging)
-		mo += 'noload=cdr_custom.so\n';
+		mo += `noload=${CDR_MODULE}\n`;
 	mo += custom_include('modules.conf');
 
 	/* unanswered: also calls nothing was dialled for (rejected, or the
@@ -1209,7 +1523,7 @@ export function region_from_iso(iso) {
 
 export function region_to_iso(zone) {
 	if (zone == 'uk') return 'GB';
-	if (zone == 'us-old') return 'US';
+	if (REGION_ALIASES[zone]) return region_to_iso(REGION_ALIASES[zone]);
 	return uc(zone ?? '');
 }
 
@@ -1220,7 +1534,17 @@ export function region_to_iso(zone) {
  *              order of preference, then the others
  *   default    DEFAULT_CODECS; auto: AUTO_CODECS (codec "auto", no provider)
  *   providers  [ { id, label, codecs } ]: codec "auto" for a known provider
- *   regions    [ { id, iso } ]: tone regions, ISO 3166 for country names */
+ *   regions    [ { id, iso, alias } ]: tone regions, ISO 3166 for country
+ *              names; alias: the zone an older variant stands for, or null
+ *   tone_default  the region of a router that sets none
+ *   webphone   { defaults: { extension, line_extension, port },
+ *              port_reserved, test_extensions, user, ws_path }
+ *   number_re, callerid_re, line_re, tataplay_user_re: regex sources
+ *   sip_port   { udp, tcp, tls }: a SIP server's default port
+ *   expiry     { min, max, default }: registration expiry, seconds
+ *   call_log_max  the most calls cortex.voice call_log returns
+ *   default_line  the line an account without one uses
+ *   account_fields  the account fields with a provisioning source */
 export function catalog(installed) {
 	let order = [ ...DEFAULT_CODECS ];
 
@@ -1240,8 +1564,25 @@ export function catalog(installed) {
 		transports: TRANSPORTS,
 		ip_versions: IP_VERSIONS,
 		dtmf_modes: DTMF_MODES,
-		regions: map(REGIONS, (r) => ({ id: r, iso: region_to_iso(r) })),
-		max_accounts: MAX_ACCOUNTS
+		regions: map(REGIONS, (r) => ({ id: r, iso: region_to_iso(r), alias: REGION_ALIASES[r] ?? null })),
+		max_accounts: MAX_ACCOUNTS,
+		tone_default: TONE_DEFAULT,
+		webphone: {
+			defaults: { extension: WEBPHONE_SPEC.extension[1], line_extension: WEBPHONE_SPEC.line_extension[1], port: WEBPHONE_SPEC.port[1] },
+			port_reserved: WEBPHONE_PORT_RESERVED,
+			test_extensions: TEST_EXTENSIONS,
+			user: WEBPHONE_USER,
+			ws_path: WEBPHONE_WS_PATH
+		},
+		number_re: NUMBER_RE,
+		callerid_re: CALLERID_RE,
+		line_re: LINE_RE,
+		tataplay_user_re: TATAPLAY_USER_RE,
+		sip_port: SIP_PORT_DEFAULT,
+		expiry: EXPIRY,
+		call_log_max: CALL_LOG_MAX,
+		default_line: DEFAULT_LINE,
+		account_fields: ACCOUNT_FIELDS
 	};
 }
 
@@ -1334,8 +1675,7 @@ export function answered_update(answered, contacts) {
 }
 
 /*
- * The IMS handoff (g2425g-ims writes /var/run/g2425g-ims/sip.env, KEY=VALUE
- * lines, 0600). Pure: the caller reads the file, the g2425g-ims UCI and
+ * The IMS handoff (g2425g-ims writes SIP_ENV, KEY=VALUE lines, 0600). Pure: the caller reads the file, the g2425g-ims UCI and
  * passes cortex.ims's jio_pjsip_fragment. Returns
  *   null                              IMS off, nothing provisioned, or no
  *                                     fragment builder: render as without
@@ -1348,6 +1688,7 @@ export const IMS_ENV_FIELDS = {
 	PUBLIC_ID: 'public_id', REGISTRAR_HOST: 'registrar', PROXY_HOST: 'proxy',
 	DEVICE_MSISDN: 'msisdn', DEVICE_TOKEN: 'token', DEVICE_SERIAL: 'serial'
 };
+export const SIP_ENV_KEYS = keys(IMS_ENV_FIELDS);
 
 /*
  * What each sip.env value may contain. The values come from the network
@@ -1405,10 +1746,10 @@ export function ims_handoff(mode, env_text, fragment_fn, handoff) {
 		p[f] = v;
 	}
 
-	let account = handoff?.account ?? 'sip0';
-	let line = handoff?.line ?? 'line0';
+	let account = handoff?.account ?? IMS_HANDOFF.account;
+	let line = handoff?.line ?? IMS_HANDOFF.line;
 
-	if (!valid_section_name(account) || !match(line, /^line[0-9]$/))
+	if (!valid_section_name(account) || !valid_line(line))
 		return { warning: 'ims: invalid g2425g-ims.handoff section, IMS profile not rendered' };
 
 	let f;
@@ -1488,13 +1829,15 @@ export function parse_call_log(text) {
 	return out;
 }
 
+const CHANNEL_LINE_RE = regexp(`^${LINE_TECH}/([0-9]+)`);
+
 /* a channel name -> { kind: line|webphone|softphone|account|other, id } */
 export function call_party(ch) {
 	let m;
 
 	if (ch == null || ch == '')
 		return null;
-	if ((m = match(ch, /^EN75XX\/([0-9]+)/)))
+	if ((m = match(ch, CHANNEL_LINE_RE)))
 		return { kind: 'line', id: `line${m[1]}` };
 	/* PJSIP/<endpoint>-<8 hex digits>; IMS endpoints have a '-' too */
 	if ((m = match(ch, /^PJSIP\/(.+)-[0-9a-f]{8}$/)) || (m = match(ch, /^PJSIP\/(.+)$/))) {
@@ -1611,15 +1954,20 @@ export function codecs_installed() {
 	return codec_map((k) => fs.access(`${MODULE_DIR}/${CODEC_MODULES[k]}`) ? true : false);
 }
 
-/* parse_registrations() of the running Asterisk, with reachable() applied,
- * or null when it is not running (no control socket) or cannot be asked */
-export function registrations() {
+/* whether Asterisk runs (its control socket is there) */
+export function asterisk_running() {
+	return require('fs').access(ASTERISK_CTL) ? true : false;
+}
+
+/* the output of an Asterisk CLI command (cmd: a fixed command, no quotes),
+ * or null when Asterisk is not running or cannot be asked */
+export function asterisk_rx(cmd) {
 	let fs = require('fs');
 
-	if (!fs.access('/var/run/asterisk/asterisk.ctl'))
+	if (!fs.access(ASTERISK_CTL))
 		return null;
 
-	let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
+	let p = fs.popen(`${ASTERISK_BIN} -rx "${cmd}" 2>/dev/null`);
 
 	if (!p) return null;
 
@@ -1627,15 +1975,43 @@ export function registrations() {
 
 	p.close();
 
-	p = fs.popen('/usr/sbin/asterisk -rx "pjsip show contacts" 2>/dev/null');
+	return t ?? '';
+}
 
-	let c = p ? p.read('all') : null;
+/*
+ * "en75xx show lines" output -> { <n>: { hook: on-hook|off-hook, state } }
+ * One line per line: "<n>  /dev/en75xx-fxs<n>  <slic>  on|off  <state>  <context>".
+ * The one parser of it: cortex.voice and the panel LEDs (phone-state).
+ */
+export function parse_fxs_lines(text) {
+	let out = {};
 
-	p?.close();
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /^([0-9]+) +[^ ]+ +[^ ]+ +(on|off) +([a-z]+)/);
+
+		if (m) out[m[1]] = { hook: m[2] == 'off' ? 'off-hook' : 'on-hook', state: m[3] };
+	}
+
+	return out;
+}
+
+/* parse_fxs_lines() of the running Asterisk ({} when it is not running) */
+export function fxs_lines() {
+	return parse_fxs_lines(asterisk_rx('en75xx show lines'));
+}
+
+/* parse_registrations() of the running Asterisk, with reachable() applied,
+ * or null when it is not running (no control socket) or cannot be asked */
+export function registrations() {
+	let fs = require('fs');
+	let t = asterisk_rx('pjsip show registrations');
+
+	if (t == null)
+		return null;
 
 	/* the servers seen answering OPTIONS, kept in RAM across calls */
-	let cts = parse_contacts(c);
-	let path = '/var/run/g2425g-voice/answered.json';
+	let cts = parse_contacts(asterisk_rx('pjsip show contacts'));
+	let path = ANSWERED;
 	let ans = null;
 
 	try { ans = json(fs.readfile(path) ?? '{}'); }
@@ -1646,7 +2022,7 @@ export function registrations() {
 
 	if (upd) {
 		ans = upd;
-		fs.mkdir('/var/run/g2425g-voice', 0755);
+		fs.mkdir(STATE_DIR, STATE_DIR_MODE);
 		fs.writefile(`${path}.new`, sprintf('%J\n', ans));
 		fs.rename(`${path}.new`, path);
 	}
