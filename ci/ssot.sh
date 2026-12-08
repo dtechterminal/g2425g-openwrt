@@ -42,6 +42,17 @@ in_scope() {
 	return $r
 }
 
+# files BASE: the files under BASE, relative to it, not tests (a git
+# checkout: what git lists, so the ignored openwrt/ build tree and
+# backups/ are never walked)
+files() {
+	if [ "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$1" && pwd -P)" ]; then
+		git -C "$1" ls-files -co --exclude-standard
+	else
+		(cd "$1" && find . -name .git -prune -o -type f -print | sed 's|^\./||')
+	fi | grep -vE '(^|/)tests?/' | sort
+}
+
 # check DIR...: every rule of $rules over the shipped sources in DIR (not
 # tests); a scoped rule looks at the files under $base its scope names
 check() {
@@ -56,9 +67,8 @@ check() {
 		rc=0
 		if [ -n "$scope" ] && [ -z "$noscope" ]; then
 			: >"$tmp/hits"
-			find "$base" -name .git -prune -o -type d \( -name tests -o -name test \) -prune -o -type f -print | sort |
-			while IFS= read -r f; do
-				in_scope "${f#"$base"/}" "$scope" && grep -nHE -I -e "$pat" "$f" >>"$tmp/hits"
+			files "$base" | while IFS= read -r f; do
+				in_scope "$f" "$scope" && [ -f "$base/$f" ] && grep -nHE -I -e "$pat" "$base/$f" >>"$tmp/hits"
 			done
 			[ -s "$tmp/hits" ] || rc=1
 		else
