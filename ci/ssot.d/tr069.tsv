@@ -1,0 +1,34 @@
+# topic tr069: g2425g-cwmp takes its facts from g2425g.voice (voice.uc:
+# CWMP_*, cwmp_paths(), valid_acs_url(), cwmp_field_ok(), cidr4_ok(),
+# url_host(), EXPIRY, DEFAULT_LINE, registrations()) and keeps one copy of
+# its own in g2425g.cwmp (cwmp.uc: MODES, cr_port(), PON, WAN_ZONE,
+# LAN_BRIDGE, OLT_IMAGE_DIR, VLAN_ID, WAN_MTU, OPEN_ENC, MGMT_SOFT,
+# LOG_UPLOAD). Its shell scripts take theirs from files/cwmp-paths.sh
+# (/usr/share/g2425g-cwmp/paths.sh), checked by ci/ssot.d/tr069.sh. The
+# rules look at the package only (the omci side is the hw-fibre topic).
+/var/run/g2425g-cwmp	TR-069 state dir: voice.cwmp_paths() (shell: paths.sh STATE)	g2425g-cwmp/files/cwmp-paths.sh	packages/g2425g-cwmp/*	const STATE = '/var/run/g2425g-cwmp';
+pushed-summary\.json|dhcp_acs_url`|provisioning\.json`|rejected\.json`	TR-069 state files: voice.cwmp_paths()	-	packages/g2425g-cwmp/*	write_json(`${STATE}/provisioning.json`, x);
+30-g2425g-cwmp\.nft	CWMP firewall includes: voice.cwmp_paths() fw_wan/fw_lan (shell: paths.sh FW_WAN/FW_LAN)	g2425g-cwmp/files/cwmp-paths.sh	packages/g2425g-cwmp/*	rm -f /usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft
+g2425g-omci/config-images|/preconfig/\*	pre-configuration search list: cwmp.OLT_IMAGE_DIR, preconfig_dir() (shell: paths.sh)	g2425g-cwmp/files/cwmp.uc|g2425g-cwmp/files/cwmp-paths.sh	packages/g2425g-cwmp/*	PRECONFIG="/var/run/g2425g-omci/config-images/* /etc/g2425g-cwmp/preconfig/*"
+7547	connection-request port: voice.CWMP_CONNREQ_PORT, cwmp.cr_port() (shell: paths.sh CONNREQ_PORT)	g2425g-cwmp/files/cwmp-paths.sh|g2425g-cwmp/files/g2425g-cwmp.config	packages/g2425g-cwmp/*	let port = g('connreq', 'port', '7547');
+\[ *'(off|voice-only)', *'	TR-069 modes: voice.CWMP_MODES (cwmp.MODES, running())	-	packages/g2425g-cwmp/*	if (!(mode in [ 'voice-only', 'provision', 'full' ]))
+\?\? *'off'|main\.mode\)" = off|:-off\}	unset main.mode is off: cwmp.mode_of(), MODE_DEFAULT (shell: cwmp_running, MODE_DEFAULT)	-	packages/g2425g-cwmp/*	mode: uci.get(CCONF, 'main', 'mode') ?? 'off',
+'3600'|: *3600;	inform interval and registration expiry defaults: cwmp.PERIODIC_DEFAULT, voice.EXPIRY	g2425g-cwmp/files/g2425g-cwmp.config	packages/g2425g-cwmp/*	get: () => f.get() || '3600',
+86400|[^0-9]60, *86400	registration expiry range: voice.EXPIRY	-	packages/g2425g-cwmp/*	set: (v) => parse_uint(v, 60, 86400) != null
+'line0'|line\[0-9\]	line names: voice.DEFAULT_LINE, valid_line()	-	packages/g2425g-cwmp/*	dtmf_mode: 'rfc4733', line: 'line0'
+'us-old'|region \?\? 'us'	tone region default and aliases: voice.TONE_DEFAULT, REGION_ALIASES	-	packages/g2425g-cwmp/*	voice_main()?.region ?? 'us'
+\?\? *'(ri|igd|wan)'|== 'device' \? 'device'	enum defaults: voice.CWMP_DEFAULTS, CWMP_IDENTITY_DEFAULT, cwmp_settings()	-	packages/g2425g-cwmp/*	let src = id.source ?? 'ri';
+verify_tls'\) *[!=]= *'0'|periodic_enable'[^)]*\) *[!=]= *'0'	on-unless-0 switches: voice.cwmp_settings()	-	packages/g2425g-cwmp/*	if (uci.get(CCONF, 'acs', 'verify_tls') == '0') push(a, '-k');
+\[\^ \\t\\r\\n"<>\]	ACS URL check: voice.valid_acs_url()	-	packages/g2425g-cwmp/*	if (!match(url, /^https?:\/\/[^ \t\r\n"<>]+$/)) {
+A-Za-z0-9\.,?_-\]\{1,64\}|A-Za-z0-9\.,_-\]\*	provisioning code: voice.CWMP_FIELD_CHECK	-	packages/g2425g-cwmp/*	match(pc, /^[A-Za-z0-9._-]{1,64}$/)
+\{3\}\(\\/\[0-9\]	IPv4/CIDR source check: voice.cidr4_ok()	-	packages/g2425g-cwmp/*	return v == "" || match(v, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/) != null;
+\(\[\^\\/:@\?#\]|\(\[\^\\/\?#@\]	URL host: voice.url_host()	-	packages/g2425g-cwmp/*	return match(u ?? "", /^[a-z]+:\/\/([^\/:@?#]+@)?([^\/:?#]+)/)?.[2] ?? "";
+asterisk\.ctl|/usr/sbin/asterisk|pjsip show	Asterisk and its registrations: voice.registrations(), asterisk_running()	-	packages/g2425g-cwmp/*	let p = fs.popen('/usr/sbin/asterisk -rx "pjsip show registrations" 2>/dev/null');
+'pon0'|z\.name *[!=]= *'wan'	fibre port and WAN zone: cwmp.PON, wan_port(), WAN_ZONE, wan_zone()	g2425g-cwmp/files/cwmp.uc	packages/g2425g-cwmp/*	if (z.name != 'wan') return;
+'br-lan'|net/br-lan	LAN bridge: cwmp.LAN_BRIDGE, lan_bridge()	g2425g-cwmp/files/cwmp.uc	packages/g2425g-cwmp/*	if (d.name != 'br-lan' || done) return;
+\[ *'none', *'owe'	encryptions without a key: cwmp.OPEN_ENC	g2425g-cwmp/files/cwmp.uc	packages/g2425g-cwmp/*	if (enc in [ 'none', 'owe', '' ])
+(<=|>=|<|>) *(4094|4095|9000|576|63|32)\)	VLAN, MTU, SSID and passphrase bounds: cwmp.VLAN_ID, WAN_MTU, SSID_MAX, PSK_*	-	packages/g2425g-cwmp/*	return (n >= 1 && n <= 4094) ? x : null;
+soft: true	voice-only soft ManagementServer parameters: cwmp.MGMT_SOFT	-	packages/g2425g-cwmp/*	set: w(x), mgmt: true, soft: true };
+index\([^)]*file_type|Vendor Log File	Upload FileTypes: cwmp.LOG_UPLOAD, CONFIG_UPLOAD	g2425g-cwmp/files/cwmp.uc	packages/g2425g-cwmp/*	if (index(cmd.file_type ?? '', 'Vendor Log File') >= 0)
+6 \* 3600|within 6 hours	firmware push repeat window: voice.CWMP_PUSH_WINDOW_H	-	packages/g2425g-cwmp/*	const FW_FAKE_WINDOW = 6 * 3600;
+g2425g-cwmp-captured'	firmware capture directory: cwmp-dm.uc CAPTURE_DIR	g2425g-cwmp/files/cwmp-dm.uc	packages/g2425g-cwmp/*	option capture_dir '/tmp/g2425g-cwmp-captured'
