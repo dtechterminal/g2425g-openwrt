@@ -65,5 +65,26 @@ same "Makefile G2425G_REPO default / ci/build.sh REPO default" \
 	"$(sed -n 's/^G2425G_REPO:=$(or $(GITHUB_REPOSITORY),\([^)]*\))$/\1/p' "$I/Makefile")" \
 	"$(sed -n 's/^REPO=${REPO:-${GITHUB_REPOSITORY:-\([^}]*\)}}$/\1/p' ci/build.sh)"
 
+# owners hold a fact once: the rules in ims.tsv let an owner file keep its
+# copy, so a second copy inside the owner is caught here
+# once FILE PATTERN WHAT: the fixed string occurs on exactly one line
+once() {
+	n=$(grep -cF -- "$2" "$1" || true)
+	[ "$n" = 1 ] || { echo "$1: $3 ('$2') on $n lines, want 1"; bad=1; }
+}
+once "$I/files/g2425g-ims.init" /var/run/g2425g-ims "the run dir (RUN_DIR)"
+once "$I/files/g2425g-ims.init" "=$interval" "the re-provision default (IMS_INTERVAL_DEFAULT)"
+if grep -nE '(^|[^0-9])(300|86400)([^0-9]|$)' "$I/files/g2425g-ims.init"; then
+	echo "g2425g-ims.init: an interval range literal (voice.uc IMS_INTERVAL min/max; the init takes them from ucode)"
+	bad=1
+fi
+once "$I/files/ims.uc" "'jio'" "the Jio profile id (JIO_PROFILE)"
+once "$I/files/ims.uc" "'standard'" "the standard profile id (DEFAULT_PROFILE)"
+once "$I/files/ims.uc" "transport-ims-tls" "the IMS transport (IMS_TRANSPORT)"
+if grep -n '/var/run/g2425g-ims' "$I/files/ims.uc"; then
+	echo "ims.uc: the run dir literal (voice.uc IMS_RUN_DIR)"
+	bad=1
+fi
+
 [ "$bad" = 0 ] || exit 1
 echo "g2425g-ims: init values, config defaults and the repository agree with their homes"

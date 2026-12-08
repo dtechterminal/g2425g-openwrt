@@ -91,7 +91,7 @@ service stayed up throughout, and the test used only loopback traffic.
 
 Reference values lifted byte-for-byte from the owner's `src/` (file:line). Each
 is reproduced by stock Asterisk config where possible; residual risks flagged.
-These are also encoded in `packages/g2425g-ims/files/profiles.json` and emitted
+These are also encoded in `packages/g2425g-ims/files/ims-profiles.json` and emitted
 by `ims.jio_pjsip_fragment()` (host-tested, §7).
 
 | Jio quirk (src ref) | Exact value | Asterisk mechanism | Verdict |
@@ -207,7 +207,7 @@ pipe.
 - **Blocked on GPON:** there is no WAN, so live detection can't run. The mapping
   is unit-tested with fixtures (`is_jio`, `select_profile`). The ASN list is
   g2425g-voice's `PROVIDERS.jio.asns` (voice.uc), the one list of provider
-  ASNs, which the codec choice uses too; `profiles.json` owns the other Jio
+  ASNs, which the codec choice uses too; `ims-profiles.json` owns the other Jio
   constants and has no copy of the ASNs (tests/test-ims.uc checks that).
 
 ## 8. Integration with g2425g-voice (loose coupling)
@@ -224,7 +224,7 @@ Owned by another agent — **not edited here**. The hand-off:
    - a voice line-mode `ims` that consumes `sip.env` + the fragment, OR
    - the voice generator reads `g2425g-ims`'s UCI `handoff` section
      (`voice_account`, `line`) and points that account at the rendered profile.
-   Prefer the latter (loose coupling). Exact fragment strings: `profiles.json`
+   Prefer the latter (loose coupling). Exact fragment strings: `ims-profiles.json`
    + `ims.uc`.
 
 ## 9. rpcd API: `cortex.ims` (for the UI agent — do not edit luci-app-cortex here)

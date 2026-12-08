@@ -55,6 +55,8 @@ define Package/g2425g-ims/description
   with opt-in ASN detection. Feeds credentials and the Jio pjsip quirk fragments
   to g2425g-voice; Asterisk does the IMS registration and the calls. Default off.
   No Rust binary is shipped. Uses the box's own identity; never logs secrets.
+  Needs the g2425g-voice of the same firmware release (it imports named
+  exports of g2425g.voice): upgrade the two together.
 endef
 
 define Package/g2425g-ims/conffiles
