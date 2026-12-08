@@ -13,14 +13,16 @@
 //      Device.X_RJIL_FixedVoice.FLN (the MSISDN) when it is not already known.
 //   3. P-CSCF: resolve the home domain ue.wln.ims.jio.com by NAPTR->SRV->AAAA
 //      (Asterisk can't do 3GPP discovery) and record the P-CSCF host:port.
-//   4. Write the SIP_* results to /var/run/g2425g-ims/sip.env (0600) for the
-//      g2425g-voice generator, and reload it only when they changed (compared
-//      against last_env.sha256, which survives a service stop; see
-//      ims.voice_reload_needed).
+//   4. Write the results to sip.env (0600; g2425g-voice SIP_ENV, keys
+//      IMS_ENV_FIELDS: ims.sip_env_text) for the g2425g-voice generator, and
+//      reload it only when they changed (compared against last_env.sha256,
+//      which survives a service stop; see ims.voice_reload_needed).
 //
 // Every Jio constant above (hosts, ACS address/path, UA, CCS query set, device
 // model) comes from ims-profiles.json, the single owner; nothing is hard-coded
 // here. A missing or malformed profile file is an error, never a silent default.
+// Which P-CSCF names are Jio's is g2425g-voice's JIO_HOST_RE (ims.naptr_target,
+// ims.srv_target); the run directory's files are ims.RUN.
 //
 // ucode has no TLS, so curl (libcurl/mbedTLS, already in the image) does every
 // HTTPS leg; ucode builds the requests, parses the responses and owns the
@@ -46,12 +48,9 @@ import { cursor } from 'uci';
 import * as fs from 'fs';
 import * as ims from 'cortex.ims';
 
-const RUN = '/var/run/g2425g-ims';
+const RUN = ims.RUN;
 const IDENTITY = '/usr/libexec/g2425g-ims/identity';
 const VOICE_INIT = '/etc/init.d/g2425g-voice';
-const ENV = `${RUN}/sip.env`;
-const LAST_HASH = `${RUN}/last_env.sha256`;
-const LOCK = `${RUN}/provision.lock`;
 const CFGS = [ 'ccs', 'acs' ];	// curl -K config names (curl(name, ...))
 let lockf = null;	// held open (locked) until the process exits
 
@@ -85,7 +84,7 @@ function write600(path, data) {
 // curl_args()). The config is removed as soon as curl has finished, on
 // every path. Returns the response body ('' on any failure).
 function curl(name, opts) {
-	let cfg = `${RUN}/${name}.cfg`;
+	let cfg = `${RUN.dir}/${name}.cfg`;
 	let body = '';
 	if (write600(cfg, ims.curl_config({ silent: true, 'max-time': '20', ...opts }))) {
 		let p = fs.popen(`curl -K ${cfg} 2>/dev/null`);
@@ -158,12 +157,10 @@ function discover_pcscf(domain) {
 	let p = fs.popen(`nslookup -type=NAPTR ${domain} 2>/dev/null`);
 	let out = p ? p.read('all') : ''; p?.close();
 	// pick an SRV replacement target, then resolve SRV -> port + target.
-	let srv = match(out, /[ \t]([A-Za-z0-9._-]*\.jio\.com)\.?[ \t]*$/);
-	let target = srv ? srv[1] : `pcscf.${domain}`;
+	let target = ims.naptr_target(out) ?? `pcscf.${domain}`;
 	let q2 = fs.popen(`nslookup -type=SRV ${target} 2>/dev/null`);
 	let o2 = q2 ? q2.read('all') : ''; q2?.close();
-	let m = match(o2, /([0-9]+)[ \t]+([A-Za-z0-9._-]+\.jio\.com)/);
-	return m ? `${m[2]}:${m[1]}` : null;
+	return ims.srv_target(o2);
 }
 
 // Every failure leaves a last_error marker newer than last_ok, so cortex.ims
@@ -171,26 +168,26 @@ function discover_pcscf(domain) {
 // `msg` is a fixed string: never a secret.
 function fail(code, msg) {
 	warn(`g2425g-ims: ${msg}\n`);
-	write600(`${RUN}/last_error`, `${msg}\n`);
+	write600(RUN.error, `${msg}\n`);
 	return code;
 }
 
 function run() {
 	let uci = cursor();
-	if ((uci.get('g2425g-ims', 'main', 'mode') ?? 'off') == 'off')
+	if (ims.settings(uci.get_all('g2425g-ims', 'main')).mode == ims.MODE_OFF)
 		{ warn('g2425g-ims: mode=off, not provisioning\n'); return 0; }
 
-	fs.mkdir(RUN, 0o700);
-	lockf = fs.open(LOCK, 'a', 0o600);
+	fs.mkdir(RUN.dir, 0o700);
+	lockf = fs.open(RUN.lock, 'a', 0o600);
 	if (!lockf || !lockf.lock('x'))
 		return fail(1, 'cannot lock provision.lock');
 	// A run killed mid-curl (stop/reload) can leave a config holding secrets;
 	// under the lock no other run is using them, so sweep them first.
-	for (let n in CFGS) fs.unlink(`${RUN}/${n}.cfg`);
+	for (let n in CFGS) fs.unlink(`${RUN.dir}/${n}.cfg`);
 
 	let prof = ims.load_profiles();
 	if (!prof) return fail(1, 'ims-profiles.json missing or malformed, not provisioning');
-	let jio = prof.profiles.jio;
+	let jio = prof.profiles[ims.JIO_PROFILE];
 
 	let id = identity();
 	if (!id.DEVICE_SERIAL || id.DEVICE_SERIAL == '')
@@ -213,39 +210,34 @@ function run() {
 	let pcscf = discover_pcscf(jio.home_domain);
 	if (pcscf) sip.proxy = pcscf;
 
-	// Hand off to the voice generator: SIP_* in our own 0600 staging file,
+	// Hand off to the voice generator: sip.env, our own 0600 staging file,
 	// which g2425g-voice renders into pjsip (g2425g-ims handoff section).
-	let env = '';
-	for (let k, v in {
-		SIP_AUTH_USER: sip.auth_user, SIP_PASSWORD: sip.password,
-		SIP_REALM: sip.realm, PUBLIC_ID: sip.public_id,
-		REGISTRAR_HOST: sip.registrar, PROXY_HOST: sip.proxy,
-		DEVICE_MSISDN: msisdn, DEVICE_TOKEN: id.DEVICE_TOKEN,
-	}) env += `${k}=${v ?? ''}\n`;
-	let had_env = fs.access(ENV) == true;
-	if (!write600(ENV, env)) return fail(1, 'cannot write sip.env');
-	write600(`${RUN}/last_ok`, `${time()}\n`);
-	fs.unlink(`${RUN}/last_error`);
+	// No serial: the Digest username stays the CCS auth user.
+	let env = ims.sip_env_text({ ...sip, msisdn, token: id.DEVICE_TOKEN });
+	let had_env = fs.access(RUN.env) == true;
+	if (!write600(RUN.env, env)) return fail(1, 'cannot write sip.env');
+	write600(RUN.ok, `${time()}\n`);
+	fs.unlink(RUN.error);
 	warn('g2425g-ims: provisioned (SIP profile written 0600; secrets not logged)\n');
 
 	// Regenerate the voice config only when the hand-off changed: a generator
 	// reload, never an FXS module or PPE reload, and not hourly. stop deletes
 	// sip.env but not last_env.sha256, so a g2425g-ims reload (e.g. the WAN-up
 	// trigger) with unchanged credentials does not reload voice once voice
-	// renders the ims-jio account. Until the generator renders it, the first
+	// renders the IMS account. Until the generator renders it, the first
 	// run after a stop still reloads voice once (harmless; voice also reloads
 	// on WAN events).
 	let sha256 = null;
 	try { sha256 = require('digest').sha256; } catch (e) {}
 	let hash = sha256 ? sha256(env) : null;
-	let last = trim(fs.readfile(LAST_HASH) ?? '');
+	let last = trim(fs.readfile(RUN.hash) ?? '');
 	if (ims.voice_reload_needed({
 		hash, last_hash: last != '' ? last : null, had_env,
 		rendered: ims.renders_account(fs.readfile(ims.VOICE_PJSIP), ims.IMS_ID),
 	}) && fs.access(VOICE_INIT, 'x'))
 		system([ VOICE_INIT, 'reload' ]);
-	if (hash) write600(LAST_HASH, `${hash}\n`);
-	else fs.unlink(LAST_HASH);
+	if (hash) write600(RUN.hash, `${hash}\n`);
+	else fs.unlink(RUN.hash);
 	return 0;
 }
 

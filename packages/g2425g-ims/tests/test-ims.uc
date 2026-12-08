@@ -3,7 +3,7 @@
 
 import * as ims from 'cortex.ims';
 import * as voice from 'g2425g.voice';
-import { popen } from 'fs';
+import { popen, readfile } from 'fs';
 
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -18,10 +18,11 @@ function md5_of(s) {
 	return hex;
 }
 
-// --- profiles.json (single owner of the Jio constants) ----------------------
+// --- ims-profiles.json (single owner of the Jio constants) ------------------
 // ARGV[0] is the tests dir (run.sh passes it); load the shipped source file.
-const PROF = ims.load_profiles(`${ARGV[0]}/../files/profiles.json`);
-ok(PROF != null, 'load_profiles reads files/profiles.json');
+const PROF = ims.load_profiles(`${ARGV[0]}/../files/ims-profiles.json`);
+ok(PROF != null, 'load_profiles reads files/ims-profiles.json');
+ok(sprintf('%J', ims.load_profiles()) == sprintf('%J', PROF), 'load_profiles: the default is the file next to ims.uc');
 ok(ims.load_profiles(`${ARGV[0]}/does-not-exist.json`) == null, 'load_profiles: missing file => null');
 ok(ims.load_profiles(`${ARGV[0]}/run.sh`) == null, 'load_profiles: malformed file => null');
 // the Jio ASNs are g2425g-voice's (numbers); profiles.json has no copy
@@ -30,6 +31,35 @@ ok(type(ASNS) == 'array' && length(ASNS) > 0, 'Jio ASNs from g2425g-voice PROVID
 ok(PROF?.jio_asns == null && PROF?._comment_asn == null, 'profiles.json: no ASN list of its own (voice.uc PROVIDERS owns it)');
 ok(ims.is_jio('55836', [ '55836' ]) && ims.is_jio(55836, [ 55836 ]), 'is_jio: string or number lists');
 const JIO = PROF?.profiles?.jio;
+ok(sprintf('%J', sort(keys(PROF?.profiles ?? {}))) == sprintf('%J', sort([ ims.DEFAULT_PROFILE, ims.JIO_PROFILE ])),
+	'profile ids: the keys of ims-profiles.json');
+ok(JIO?.number == null, 'ims-profiles.json: no number rule of its own (g2425g-voice IN_NATIONAL)');
+
+// --- settings: the UCI main defaults ------------------------------------------
+ok(ims.MODE_OFF == 'off' && ims.DEFAULT_MODE == ims.MODE_OFF && ims.DEFAULT_PROFILE == 'standard' && ims.JIO_PROFILE == 'jio',
+	'mode and profile vocabulary');
+ok(sprintf('%J', ims.settings(null)) == sprintf('%J', { mode: 'off', profile: 'standard', asn_source: 'none', wan_interface: 'wan', interval: 3600 }),
+	'settings: unset => defaults');
+ok(sprintf('%J', ims.settings({ '.name': 'main', mode: 'auto', profile: 'jio', asn_source: 'cymru', wan_interface: 'wan6', interval: '600' })) ==
+	sprintf('%J', { mode: 'auto', profile: 'jio', asn_source: 'cymru', wan_interface: 'wan6', interval: 600 }), 'settings: set values kept');
+ok(ims.settings({ interval: '86401' }).interval == ims.DEFAULT_INTERVAL, 'settings: interval normalised');
+// the shipped config: its values are the defaults; the commented ones are
+// what unset means (interval, the hand-off account and line)
+{
+	let conf = readfile(`${ARGV[0]}/../files/g2425g-ims.config`), sec = null, c = {};
+	for (let l in split(conf, '\n')) {
+		let m = match(l, /^config [a-z]+ '([a-z]+)'$/);
+		if (m) { sec = m[1]; c[sec] = {}; continue; }
+		m = match(l, /^\t#?option ([a-z_]+) '(.*)'$/);
+		if (m && sec) c[sec][m[1]] = m[2];
+	}
+	for (let k, v in ims.MAIN_DEFAULTS)
+		ok(c.main?.[k] == v, `config: main.${k} is the default (${c.main?.[k]})`);
+	ok(+c.main?.interval == ims.DEFAULT_INTERVAL && match(conf, /\n\t#option interval /), 'config: interval unset, documented as the default');
+	ok(c.handoff?.voice_account == voice.IMS_HANDOFF.account && c.handoff?.line == voice.IMS_HANDOFF.line &&
+		match(conf, /\n\t#option voice_account /) && match(conf, /\n\t#option line /),
+		'config: hand-off unset, documented as g2425g-voice IMS_HANDOFF');
+}
 
 // --- is_jio / select_profile ------------------------------------------------
 ok(ims.is_jio('55836', ASNS), 'is_jio 55836');
@@ -102,10 +132,13 @@ ok(ps({ env: NOW - 3 * H, ok: NOW - 3 * H, consumed: true, interval: ims.reprovi
 
 // --- renders_account / voice_reload_needed ----------------------------------
 ok(ims.renders_account('[ims-jio]\ntype=endpoint\n', 'ims-jio'), 'renders: section at start');
+ok(ims.VOICE_PJSIP == `${voice.ETC_DIR}/pjsip.conf`, 'VOICE_PJSIP: in g2425g-voice ETC_DIR');
 ok(ims.renders_account('; hdr\n[sip0]\n\n[ims-jio]\ntype=aor\n', 'ims-jio'), 'renders: section later');
 ok(!ims.renders_account('[ims-jio-x]\n[xims-jio]\n', 'ims-jio'), 'renders: no prefix/suffix match');
 ok(!ims.renders_account(null, 'ims-jio'), 'renders: no file => false');
-ok(ims.IMS_ID == 'ims-jio', 'IMS_ID is ims-jio');
+ok(ims.IMS_ID == 'ims-jio' && ims.IMS_ID == voice.IMS_ENDPOINT && ims.IMS_AUTH == 'ims-jio-auth', 'IMS_ID is g2425g-voice IMS_ENDPOINT');
+ok(ims.reprovision_interval('600') == voice.ims_interval('600') && ims.DEFAULT_INTERVAL == voice.IMS_INTERVAL.default,
+	'interval: g2425g-voice ims_interval()');
 function vr(o) { return ims.voice_reload_needed({ hash: 'h1', last_hash: 'h1', had_env: true, rendered: true, ...o }); }
 ok(!vr({}), 'reload: unchanged => no');
 ok(vr({ last_hash: 'h0' }), 'reload: credentials changed => yes');
@@ -121,13 +154,47 @@ ok(ims.registration_state({ sip0: { state: 'registered' } }, 'ims-jio') == 'unre
 ok(ims.registration_state({ 'ims-jio': { state: 'registered' } }, 'ims-jio') == 'registered', 'reg: ims-jio registered');
 ok(ims.registration_state({ 'ims-jio': { state: 'Rejected' } }, 'ims-jio') == 'unregistered', 'reg: ims-jio rejected');
 
-// --- rewrite_number ---------------------------------------------------------
-ok(ims.rewrite_number('9876543210') == '+919876543210', '10-digit => +91');
-ok(ims.rewrite_number('919876543210') == '+919876543210', '12-digit 91... => +');
-ok(ims.rewrite_number('+14155551234') == '+14155551234', 'intl passes through');
-ok(ims.rewrite_number('123') == '+91123' || ims.rewrite_number('123') == null, '3-digit not national');
-ok(ims.rewrite_number('abc') == null, 'letters rejected');
-ok(ims.rewrite_number(null) == null, 'null rejected');
+// --- India's numbers: g2425g-voice in_national() and the ims-out dialplan --
+{
+	// a fake national number of IN_NATIONAL.digits digits
+	let nat = replace(sprintf(`%${voice.IN_NATIONAL.digits}s`, ''), / /g, '5'), cc = voice.IN_NATIONAL.cc;
+	ok(voice.in_national(`+${cc}${nat}`) == nat && voice.in_national(`${cc}${nat}`) == nat &&
+		voice.in_national(nat) == nat && voice.in_national(`+1${nat}`) == `+1${nat}`,
+		'in_national (g2425g-voice): +CC/CC + national digits -> the digits');
+}
+
+// --- run directory and the sip.env hand-off ---------------------------------
+ok(ims.RUN.dir == voice.IMS_RUN_DIR && ims.RUN.env == voice.SIP_ENV && index(ims.RUN.ok, `${voice.IMS_RUN_DIR}/`) == 0,
+	'RUN: g2425g-voice IMS_RUN_DIR and SIP_ENV');
+{
+	// the provisioner's values (no serial): byte for byte what it wrote
+	// before sip_env_text() (fixed key order, the hash in last_env.sha256)
+	let vals = { public_id: 'fakeuser@ims.example.net', auth_user: 'fakeuser', password: 'FAKEPW',
+		realm: 'ims.example.net', registrar: 'pcscf.example.net:5061', proxy: '[2001:db8::1]:5061',
+		msisdn: '', token: null };
+	let want = 'SIP_AUTH_USER=fakeuser\nSIP_PASSWORD=FAKEPW\nSIP_REALM=ims.example.net\n' +
+		'PUBLIC_ID=fakeuser@ims.example.net\nREGISTRAR_HOST=pcscf.example.net:5061\nPROXY_HOST=[2001:db8::1]:5061\n' +
+		'DEVICE_MSISDN=\nDEVICE_TOKEN=\n';
+	let env = ims.sip_env_text(vals);
+	ok(env == want, `sip.env text unchanged (${env})`);
+	ok(index(ims.sip_env_text({ ...vals, serial: 'S' }), 'DEVICE_SERIAL=S\n') > 0, 'sip.env: serial only when given');
+	let back = voice.parse_sip_env(env);
+	ok(sprintf('%J', sort(keys(back))) == sprintf('%J', sort(filter(voice.SIP_ENV_KEYS, (k) => k != 'DEVICE_SERIAL'))),
+		'sip.env: g2425g-voice reads back its keys');
+}
+
+// --- P-CSCF discovery: Jio's names only (g2425g-voice JIO_HOST_RE) ----------
+ok(ims.naptr_target('Server:\t\t192.0.2.53\n\nims.jio.com\tnaptr = 10 50 "s" "SIPS+D2T" "" _sips._tcp.pcscf.jio.com\n\n') == '_sips._tcp.pcscf.jio.com',
+	'naptr_target: the replacement on its line (output ends in blank lines)');
+ok(ims.naptr_target('x\tnaptr = 10 50 "s" "SIPS+D2T" "" _sips._tcp.pcscf.example.net\n') == null, 'naptr_target: not Jio => null');
+ok(ims.naptr_target('x\tnaptr = 10 50 "s" "SIPS+D2T" "" pcscf.notjio.com.\n') == null, 'naptr_target: a name ending in jio.com is not Jio');
+ok(ims.srv_target('_sips._tcp.pcscf.jio.com\tservice = 10 50 5061 pcscf1.jio.com.\n') == 'pcscf1.jio.com:5061', 'srv_target: target:port');
+ok(ims.srv_target('_sips._tcp.x\tservice = 10 50 5061 pcscf1.example.net\n') == null, 'srv_target: not Jio => null');
+ok(ims.srv_target(null) == null && ims.naptr_target('') == null, 'discovery: no answer => null');
+
+// --- codec line for status (g2425g-voice PROVIDERS.jio) --------------------
+ok(ims.codec_summary('jio') == 'EVS > AMR-WB > AMR-NB > G.711 (IMS) <-> G.711 (FXS)', `codec_summary jio (${ims.codec_summary('jio')})`);
+ok(ims.codec_summary('standard') == 'G.711', 'codec_summary standard');
 
 // --- device_token (md5 vector from proxy config.rs) -------------------------
 // md5("test") = 098f6bcd4621d373cade4e832627b4f6
@@ -164,7 +231,8 @@ ok(index(all, 'protocol=tlsv1_2') >= 0, 'quirk: TLS 1.2 transport');
 ok(index(all, 'P-Access-Network-Info)=GPON') >= 0, 'quirk: P-Access-Network-Info GPON');
 ok(index(all, 'P-Preferred-Identity)=') >= 0, 'quirk: P-Preferred-Identity');
 ok(index(all, 'username=FAKESERIAL0001') >= 0, 'quirk: Digest username = serial');
-ok(index(all, 'allow=evs\nallow=amr\n') >= 0, 'quirk: EVS offered first, then AMR');
+ok(index(frag.endpoint, 'disallow=all\n' + join('', map(voice.PROVIDERS.jio.codecs, (c) => `allow=${voice.ASTERISK_CODEC[c] ?? c}\n`))) >= 0,
+	'codecs: no list => g2425g-voice PROVIDERS.jio.codecs (EVS first)');
 {
 	let wb = ims.jio_pjsip_fragment({
 		auth_user: '919000000000', password: 'FAKEPW', public_id: '+919000000000@ims.jio.test',
@@ -174,13 +242,54 @@ ok(index(all, 'allow=evs\nallow=amr\n') >= 0, 'quirk: EVS offered first, then AM
 	ok(index(wb.endpoint, 'disallow=all\nallow=evs\nallow=amr-wb\nallow=amr\nallow=ulaw\nallow=alaw\n') >= 0,
 		'codecs: the caller\'s offer order (EVS, AMR-WB, AMR-NB, G.711)');
 }
-ok(index(all, '+91') >= 0, 'quirk: +91 rewrite in dialplan');
+ok(index(frag.dialplan, `\${LEN(\${NUM})} = ${voice.IN_NATIONAL.digits}]?+${voice.IN_NATIONAL.cc}\${NUM}:`) >= 0,
+	'dialplan: national numbers get +CC (g2425g-voice IN_NATIONAL)');
+ok(index(frag.endpoint, `\ncontext=${voice.IMS_CONTEXT.incoming}\n`) > 0 && index(frag.dialplan, `[${voice.IMS_CONTEXT.outgoing}]\n`) == 0 &&
+	substr(frag.endpoint, 0, length(ims.IMS_ID) + 2) == `[${ims.IMS_ID}]` && index(frag.dialplan, `@${ims.IMS_ID})`) > 0,
+	'names: g2425g-voice IMS_ENDPOINT and IMS_CONTEXT');
 // the password must appear ONLY in the auth section, never in the summary:
 ok(index(frag.auth, 'FAKEPW') >= 0, 'password in auth section');
 ok(index(sprintf('%J', frag.summary), 'FAKEPW') < 0, 'password NOT in summary');
 
 // missing-field guard
 ok(ims.jio_pjsip_fragment({ auth_user: 'x' }).error != null, 'fragment rejects incomplete record');
+
+// the wire values come from ims-profiles.json: none => nothing rendered
+{
+	let rec = { auth_user: 'fakeuser', password: 'FAKEPW', public_id: 'fakeuser@ims.example.net',
+		registrar: 'pcscf.example.net:5061', proxy: 'pcscf.example.net:5068' };
+	let e1 = ims.jio_pjsip_fragment(rec, { ...JIO, tls: { min_version: '1.2' } });
+	ok(e1.error == 'ims-profiles.json has no Jio cipher' && e1.transport == null, `profile without the cipher => error (${e1.error})`);
+	let e2 = ims.jio_pjsip_fragment(rec, { ...JIO, sip_invite: { ...JIO.sip_invite, headers: {} } });
+	ok(e2.error == 'ims-profiles.json has no Jio headers', `profile without INVITE headers => error (${e2.error})`);
+	let alt = ims.jio_pjsip_fragment(rec, { ...JIO, sdp: { owner_username: 'Example' }, tls: { cipher_openssl: 'X', min_version: '1.3' } });
+	ok(index(alt.endpoint, '\nsdp_owner=Example\n') > 0 && index(alt.transport, '\ncipher=X\nmethod=tlsv1_3\n') > 0,
+		'fragment renders the profile\'s values');
+}
+
+// --- golden: the Jio fragment is byte for byte what it was (tests/golden) ---
+{
+	const CASES = [
+		[ 'full', { serial: 'FAKESERIAL0001', token: '<urn:uuid:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE>',
+			auth_user: 'fakeuser', password: 'FAKEPW', realm: 'ims.example.net',
+			public_id: 'fakeuser@ims.example.net', registrar: 'pcscf.example.net:5061', proxy: '[2001:db8::1]:5061',
+			msisdn: '+910000000', bind_ipv6: '2001:db8::2', codecs: [ 'evs', 'amr-wb', 'amr', 'alaw', 'ulaw' ] } ],
+		[ 'no-token', { auth_user: 'fakeuser', password: 'FAKEPW', public_id: 'fakeuser@ims.example.net',
+			registrar: 'pcscf.example.net:5061', proxy: 'pcscf.example.net:5068', codecs: [ 'amr', 'alaw', 'ulaw' ] } ]
+	];
+	let out = '';
+	for (let c in CASES) {
+		let f = ims.jio_pjsip_fragment(c[1]);
+		out += `=== ${c[0]}\n`;
+		for (let k in [ 'transport', 'endpoint', 'aor', 'auth', 'registration', 'dialplan' ])
+			out += `--- ${k}\n${f[k]}`;
+		out += sprintf('--- summary\n%J\n', f.summary);
+	}
+	let want = readfile(`${ARGV[0]}/golden/jio-fragment.txt`);
+	ok(want != null && out == want, 'golden: Jio pjsip/dialplan fragment unchanged');
+	if (want != null && out != want)
+		printf('%s', out);
+}
 
 printf("\n%d passed, %d failed\n", pass, fail);
 exit(fail ? 1 : 0);

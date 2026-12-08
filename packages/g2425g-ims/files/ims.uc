@@ -4,16 +4,26 @@
 //
 // Pure functions only (no file / UCI / process / network access), so the same
 // code runs in the detector, the provisioner, the rpcd plugin and the host
-// tests. The only non-pure helper is load_profiles(path), isolated at the end.
-// ims-profiles.json (files/profiles.json) is the single owner of the Jio
-// constants (ASNs, CCS/ACS endpoints, UA, device model); callers load it once
-// and pass the values in.
+// tests. The only non-pure helper is load_profiles(path), isolated at the end
+// (jio_pjsip_fragment() calls it when no profile is passed in).
 //
-//   select_profile(mode, asn, forced, asns)      -> "jio" | "standard"
+// Who owns what:
+//   ims-profiles.json (files/ims-profiles.json, installed next to this file)
+//     the Jio values: CCS/ACS endpoints, UA, device model, and the wire
+//     quirks the pjsip fragment renders (TLS cipher and version, SDP owner,
+//     Contact parameters, INVITE headers, 100rel); its profiles' keys are
+//     the profile ids (DEFAULT_PROFILE, JIO_PROFILE).
+//   g2425g-voice (module g2425g.voice, a package dependency) the facts
+//     voice and IMS share: the endpoint and dialplan context names, the
+//     hand-off file sip.env (path and keys), India's number rule, Jio's
+//     codecs, host names and ASNs, the re-provision period rule.
+//   this module: the IMS settings defaults and the run directory's files.
+//
+//   select_profile(mode, asn, forced, asns)      -> JIO_PROFILE | DEFAULT_PROFILE
+//   settings(main)                               -> UCI main section with defaults
 //   is_jio(asn, asns)                            -> bool
 //   ccs_url(jio, token, serial, msisdn)          -> CCS request URL | null
 //   device_token(serial)                         -> "<urn:uuid:...>"  (md5)
-//   rewrite_number(n)                            -> "+<e164>" | null
 //   mask(secret)                                 -> safe display string
 //   curl_config(opts)                            -> curl -K file text
 //   valid_ifname(s) / valid_ipv4(s)              -> bool (shell-safe inputs)
@@ -21,13 +31,34 @@
 //   reprovision_interval(v)                      -> seconds (UCI main.interval)
 //   renders_account(text, id)                    -> bool ([id] in pjsip.conf)
 //   voice_reload_needed(s)                       -> bool (hand-off changed)
-//   jio_pjsip_fragment(p)                        -> { transport, endpoint, aor,
+//   sip_env_text(vals)                           -> the sip.env hand-off text
+//   naptr_target(text) / srv_target(text)        -> Jio P-CSCF from nslookup
+//   codec_summary(profile)                       -> the codec line for status
+//   jio_pjsip_fragment(p, jio)                   -> { transport, endpoint, aor,
 //                                                     auth, registration, dialplan }
 //
 // SECURITY: nothing here logs. device_token() takes the serial but returns
 // only the md5-derived token (the serial is never recoverable from it, and is
 // never returned or stored). mask() is the ONLY way a secret is rendered.
 'use strict';
+
+import {
+	PROVIDERS, ASTERISK_CODEC, IN_NATIONAL, JIO_HOST_RE, IMS_ENDPOINT, IMS_CONTEXT,
+	IMS_RUN_DIR, SIP_ENV, IMS_ENV_FIELDS, IMS_INTERVAL, ims_interval, ETC_DIR, catalog
+} from 'g2425g.voice';
+
+// The profile ids: the keys of ims-profiles.json's "profiles" (tests check
+// they match). DEFAULT_PROFILE is what every unknown case falls back to.
+export const DEFAULT_PROFILE = 'standard';
+export const JIO_PROFILE = 'jio';
+
+// UCI g2425g-ims.main: what an unset option means. mode: off | manual | auto
+// (g2425g-ims.init keeps a shell copy, checked by tests/run.sh).
+export const MODE_OFF = 'off';
+export const DEFAULT_MODE = MODE_OFF;
+export const MAIN_DEFAULTS = {
+	mode: DEFAULT_MODE, profile: DEFAULT_PROFILE, asn_source: 'none', wan_interface: 'wan'
+};
 
 // `asns` is Jio's public ASN list (g2425g-voice PROVIDERS.jio.asns, numbers
 // or strings). Auto picks
@@ -42,15 +73,15 @@ export function is_jio(asn, asns) {
 }
 
 // mode: 'off' | 'manual' | 'auto'
-// forced: the owner's manual pick ('jio' | 'standard'), used in manual mode.
+// forced: the owner's manual pick (a profile id), used in manual mode.
 // detected_asn: the upstream ASN string, used in auto mode. Unknown => standard.
-// asns: the Jio ASN list from ims-profiles.json (only used in auto mode).
+// asns: the Jio ASN list, g2425g-voice PROVIDERS.jio.asns (auto mode only).
 export function select_profile(mode, detected_asn, forced, asns) {
 	if (mode == 'auto')
-		return is_jio(detected_asn, asns) ? 'jio' : 'standard';
+		return is_jio(detected_asn, asns) ? JIO_PROFILE : DEFAULT_PROFILE;
 	if (mode == 'manual')
-		return (forced == 'jio') ? 'jio' : 'standard';
-	return 'standard';	// 'off' or anything else
+		return (forced == JIO_PROFILE) ? JIO_PROFILE : DEFAULT_PROFILE;
+	return DEFAULT_PROFILE;	// off or anything else
 }
 
 // The RJIL device token / SIP instance id: md5(serial) as an upper-case UUID
@@ -112,19 +143,94 @@ export function valid_ipv4(s) {
 	return true;
 }
 
-// The re-provision period in seconds from UCI g2425g-ims.main.interval. The
-// init script (ims_interval) applies the same rule, so the supervisor loop and
-// the 'stale' threshold in cortex.ims always agree: a plain decimal (no sign,
-// no leading zero) within 300..86400, anything else (unset, junk, out of
-// range) => 3600.
-export const DEFAULT_INTERVAL = 3600;
-// The voice generator's rendered pjsip.conf and the IMS registration id in it.
-export const VOICE_PJSIP = '/var/etc/g2425g-voice/asterisk/pjsip.conf';
-export const IMS_ID = 'ims-jio';
+// The re-provision period in seconds from UCI g2425g-ims.main.interval:
+// g2425g-voice's rule (ims_interval(), IMS_INTERVAL), which the init script
+// also runs (through this function), so the supervisor loop and the 'stale'
+// threshold in cortex.ims always agree.
+export const DEFAULT_INTERVAL = IMS_INTERVAL.default;
 export function reprovision_interval(v) {
-	if (v == null || !match('' + v, /^[1-9][0-9]{2,4}$/)) return DEFAULT_INTERVAL;
-	let n = +v;
-	return (n >= 300 && n <= 86400) ? n : DEFAULT_INTERVAL;
+	return ims_interval(v);
+}
+
+// The main section (uci get_all, or null) with the defaults filled in and
+// the re-provision period normalised.
+export function settings(main) {
+	let s = {};
+	for (let k, v in MAIN_DEFAULTS)
+		s[k] = main?.[k] ?? v;
+	s.interval = reprovision_interval(main?.interval);
+	return s;
+}
+
+// The voice generator's rendered pjsip.conf and the names the IMS account
+// has in it (the dialplan contexts are g2425g-voice's IMS_CONTEXT).
+export const VOICE_PJSIP = `${ETC_DIR}/pjsip.conf`;
+export const IMS_ID = IMS_ENDPOINT;
+export const IMS_AUTH = `${IMS_ID}-auth`;
+const IMS_TRANSPORT = 'transport-ims-tls';
+
+// The run directory (tmpfs, 0700): the hand-off file sip.env (g2425g-voice
+// SIP_ENV) and the provisioner's markers, which cortex.ims and the init
+// script read (g2425g-ims.init keeps a shell copy, tests/run.sh).
+export const RUN = {
+	dir: IMS_RUN_DIR,
+	env: SIP_ENV,
+	ok: `${IMS_RUN_DIR}/last_ok`,
+	error: `${IMS_RUN_DIR}/last_error`,
+	hash: `${IMS_RUN_DIR}/last_env.sha256`,
+	lock: `${IMS_RUN_DIR}/provision.lock`,
+	err: `${IMS_RUN_DIR}/provision.err`
+};
+
+// The sip.env text for the provisioned values `vals` (field -> value, the
+// field names of g2425g-voice IMS_ENV_FIELDS): KEY=VALUE lines in that
+// order, one for every field present in vals (null => empty). The
+// provisioner leaves `serial` out, so the Digest username stays
+// SIP_AUTH_USER.
+export function sip_env_text(vals) {
+	let out = '';
+	for (let k, f in IMS_ENV_FIELDS)
+		if (f in vals)
+			out += `${k}=${vals[f] ?? ''}\n`;
+	return out;
+}
+
+// P-CSCF discovery from busybox nslookup output, one line at a time: the
+// last name on a line ("... naptr = ... <replacement>", "... service =
+// <prio> <weight> <port> <target>"), kept only when it is one of Jio's
+// servers (g2425g-voice JIO_HOST_RE).
+function dns_name(s) {
+	return replace(s, /\.$/, '');
+}
+
+// NAPTR replacement -> the SRV name to look up, or null
+export function naptr_target(text) {
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /[ \t]([A-Za-z0-9._-]+)[ \t]*$/);
+		let h = m ? dns_name(m[1]) : null;
+		if (h && match(h, JIO_HOST_RE)) return h;
+	}
+	return null;
+}
+
+// SRV answer -> "target:port", or null
+export function srv_target(text) {
+	for (let l in split(text ?? '', '\n')) {
+		let m = match(l, /([0-9]+)[ \t]+([A-Za-z0-9._-]+)[ \t]*$/);
+		let h = m ? dns_name(m[2]) : null;
+		if (h && match(h, JIO_HOST_RE)) return `${h}:${m[1]}`;
+	}
+	return null;
+}
+
+// The codec line cortex.ims status shows for a profile: the Jio offer
+// (g2425g-voice PROVIDERS.jio.codecs, by the names Settings > Phone uses)
+// to the network, G.711 on the phone port.
+export function codec_summary(profile) {
+	if (profile != JIO_PROFILE) return 'G.711';
+	let names = {};
+	for (let c in catalog().codecs) names[c.id] = c.name;
+	return join(' > ', uniq(map(PROVIDERS.jio.codecs, (c) => names[c] ?? c))) + ' (IMS) <-> G.711 (FXS)';
 }
 
 // Does a rendered pjsip.conf text carry the section [id] (the IMS account)?
@@ -148,43 +254,29 @@ export function voice_reload_needed(s) {
 
 // Provisioning status for cortex.ims. `s` = { mode, env, ok, err, now,
 // interval, consumed }: env/ok/err are the mtimes (or null) of sip.env,
-// last_ok and last_error, consumed = the voice generator rendered ims-jio.
+// last_ok and last_error, consumed = the voice generator rendered the IMS
+// account.
 //   idle     mode off
 //   failed   the last run failed (last_error newer than last_ok)
 //   waiting  never provisioned yet
 //   stale    last success older than 2x the re-provision interval
 //   staged   fresh credentials, but no voice account consumes them yet
-//   ok       fresh credentials and the voice config carries ims-jio
+//   ok       fresh credentials and the voice config carries the IMS account
 export function provisioning_state(s) {
-	if (s.mode == 'off') return 'idle';
+	if (s.mode == MODE_OFF) return 'idle';
 	if (s.err != null && (s.ok == null || s.err >= s.ok)) return 'failed';
 	if (s.env == null || s.ok == null) return 'waiting';
 	if (s.now - s.ok > 2 * s.interval) return 'stale';
 	return s.consumed ? 'ok' : 'staged';
 }
 
-// Registration status of one pjsip registration id, from the parsed
-// 'pjsip show registrations' map ({ id: { state, ... } }, null = no answer).
+// Registration status of one pjsip registration id, from g2425g-voice
+// registrations() ({ id: { state, ... } }, null = no answer).
 export function registration_state(regs, id) {
 	if (type(regs) != 'object') return 'unknown';
 	let e = regs[id];
 	if (!e) return 'unregistered';
 	return lc('' + e.state) == 'registered' ? 'registered' : 'unregistered';
-}
-
-// E.164 rewrite matching sip.rs target_uri(): bare 10-digit => +91, 91xxxxxxxxxx
-// (12) => +<...>, already-+ passes through. Returns null if not a phone number.
-export function rewrite_number(number) {
-	if (number == null) return null;
-	let n = '' + number;
-	let intl = (substr(n, 0, 1) == '+');
-	if (intl) n = substr(n, 1);
-	if (length(n) == 0 || length(n) > 15 || !match(n, /^[0-9]+$/))
-		return null;
-	if (intl) return '+' + n;
-	if (length(n) == 10) return '+91' + n;
-	if (length(n) == 12 && substr(n, 0, 2) == '91') return '+' + n;
-	return null;
 }
 
 // Render a secret for display: never the value. Keeps only a length hint.
@@ -204,88 +296,135 @@ export function mask_msisdn(n) {
 		: replace(substr(s, 0, length(s) - 2), /./g, '*') + substr(s, -2);
 }
 
+// ---- impure boundary (jio_pjsip_fragment() uses it only when not given a
+// profile) ------------------------------------------------------------------
+// Load the shipped profile table: ims-profiles.json next to this module
+// (/usr/share/ucode/cortex on the box), or `path`. Kept separate so the
+// pure functions above stay testable without a filesystem.
+// Returns null when the file is missing, malformed or lacks the Jio profile;
+// callers must then fail loudly, never fall back silently.
+export function load_profiles(path) {
+	let fs = require('fs');
+	path ??= `${sourcepath(0, true)}/ims-profiles.json`;
+	let txt = fs.readfile(path);
+	let p;
+	try { p = txt ? json(txt) : null; } catch (e) { return null; }
+	if (type(p?.profiles?.[JIO_PROFILE]) != 'object')
+		return null;
+	return p;
+}
+
+// The wire values of the Jio profile the fragment renders, or a string
+// naming the first one ims-profiles.json lacks.
+function jio_wire(jio) {
+	let w = {
+		cipher: jio?.tls?.cipher_openssl, tls: jio?.tls?.min_version,
+		sdp_owner: jio?.sdp?.owner_username, contact: jio?.sip_register?.contact_header_params,
+		headers: jio?.sip_invite?.headers, prack: jio?.sip_invite?.prack
+	};
+	for (let k, v in w)
+		if (k == 'headers' ? (type(v) != 'object' || !length(v)) : (type(v) != 'string' || v == ''))
+			return k;
+	return w;
+}
+
 // Build the Jio pjsip/dialplan config fragments from a provisioned record.
-// `p` is the plain object:
+// `p` is the plain object (g2425g-voice IMS_ENV_FIELDS, from sip.env):
 //   { serial, auth_user, password, realm, public_id, registrar, proxy,
-//     msisdn, bind_ipv6, cipher, codecs }
+//     msisdn, token, bind_ipv6, codecs }
 // codecs: Asterisk format names in offer order (the caller leaves out the
-// ones whose module is missing); default evs, amr, ulaw, alaw.
+// ones whose module is missing); default Jio's offer, g2425g-voice
+// PROVIDERS.jio.codecs.
+// `jio`: the Jio profile (profiles.jio of ims-profiles.json); loaded with
+// load_profiles() when not given. Without it nothing is rendered.
 // Returns text fragments for g2425g-voice's generator to splice in. The
 // password is placed ONLY in `auth`; callers must keep that off any log and
 // write it 0600. Returns { error } if required fields are missing.
-export function jio_pjsip_fragment(p) {
+export function jio_pjsip_fragment(p, jio) {
 	p ??= {};
 	for (let k in [ 'auth_user', 'password', 'public_id', 'registrar', 'proxy' ])
 		if (!p[k] || p[k] == '')
 			return { error: `missing ${k}` };
 
+	jio ??= load_profiles()?.profiles?.[JIO_PROFILE];
+	let w = jio_wire(jio);
+	if (type(w) != 'object')
+		return { error: `ims-profiles.json has no Jio ${w ?? 'profile'}` };
+
 	let token = p.token ?? device_token(p.serial);
-	let cipher = p.cipher ?? 'AES128-SHA256';
-	let codecs = (type(p.codecs) == 'array' && length(p.codecs)) ? p.codecs : [ 'evs', 'amr', 'ulaw', 'alaw' ];
+	let codecs = (type(p.codecs) == 'array' && length(p.codecs))
+		? p.codecs : map(PROVIDERS.jio.codecs, (c) => ASTERISK_CODEC[c] ?? c);
 	let bind = p.bind_ipv6 ? `[${p.bind_ipv6}]` : '::';
-	let icsi = '+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"';
-	let instance = token ? `+sip.instance="${token}"` : '';
-	let contact_params = instance != '' ? `${instance};${icsi}` : icsi;
+	let tls = 'tlsv' + replace(w.tls, '.', '_');	// "1.2" -> tlsv1_2
+	// "<device-token>" in the profile's Contact parameters; a parameter
+	// that carries it is left out when there is no token
+	let contact_params = join(';', map(
+		filter(split(w.contact, ';'), (x) => token || index(x, '<device-token>') < 0),
+		(x) => replace(x, '<device-token>', () => token)));
 
 	let transport =
-		'[transport-ims-tls]\n' +
+		`[${IMS_TRANSPORT}]\n` +
 		'type=transport\n' +
-		'protocol=tlsv1_2\n' +
+		`protocol=${tls}\n` +
 		`bind=${bind}\n` +
-		`cipher=${cipher}\n` +
-		'method=tlsv1_2\n';
+		`cipher=${w.cipher}\n` +
+		`method=${tls}\n`;
 
 	let endpoint =
-		'[ims-jio]\n' +
+		`[${IMS_ID}]\n` +
 		'type=endpoint\n' +
-		'transport=transport-ims-tls\n' +
-		'context=ims-in\n' +
+		`transport=${IMS_TRANSPORT}\n` +
+		`context=${IMS_CONTEXT.incoming}\n` +
 		'disallow=all\n' +
 		// EVS first: Jio answers it Jio-to-Jio (HD+); then AMR-WB (HD),
 		// AMR-NB (IMS); G.711 for the local/FXS leg
 		join('', map(codecs, (c) => `allow=${c}\n`)) +
-		'100rel=require\n' +
+		`100rel=${w.prack}\n` +
 		'rtp_symmetric=yes\n' +
 		'force_rport=yes\n' +
-		'sdp_owner=JioCall\n' +	// o=JioCall ... (verdict: username only; see notes)
+		`sdp_owner=${w.sdp_owner}\n` +	// o=<owner> ... (username only; see notes)
 		`from_user=${p.auth_user}\n` +
 		`outbound_proxy=sip:${p.proxy};lr\n` +
-		'aors=ims-jio\n' +
-		'outbound_auth=ims-jio-auth\n';
+		`aors=${IMS_ID}\n` +
+		`outbound_auth=${IMS_AUTH}\n`;
 
 	let aor =
-		'[ims-jio]\n' +
+		`[${IMS_ID}]\n` +
 		'type=aor\n' +
 		`contact=sip:${p.public_id}\n`;
 
 	let auth =
-		'[ims-jio-auth]\n' +
+		`[${IMS_AUTH}]\n` +
 		'type=auth\n' +
 		'auth_type=userpass\n' +
 		`username=${p.serial ?? p.auth_user}\n` +	// Digest username = serial
 		`password=${p.password}\n`;			// SECRET - 0600, never logged
 
 	let registration =
-		'[ims-jio]\n' +
+		`[${IMS_ID}]\n` +
 		'type=registration\n' +
-		'transport=transport-ims-tls\n' +
+		`transport=${IMS_TRANSPORT}\n` +
 		`outbound_proxy=sip:${p.proxy};lr\n` +
 		`server_uri=sip:${p.registrar}\n` +
 		`client_uri=sip:${p.public_id}\n` +
-		'outbound_auth=ims-jio-auth\n' +
+		`outbound_auth=${IMS_AUTH}\n` +
 		`contact_user=${p.auth_user}\n` +
 		`contact_header_params=${contact_params}\n` +
-		'100rel=require\n';
+		`100rel=${w.prack}\n`;
 
-	// Dialplan: +91 rewrite + the Jio INVITE P-headers on the IMS-bound leg.
+	// Dialplan: India's national numbers (g2425g-voice IN_NATIONAL: the
+	// line dialplan already took +CC/CC off) get +CC, then the profile's
+	// INVITE headers on the IMS-bound leg ("<from-uri>": the public id).
+	// Plain strings: ${...} here is Asterisk's, not ucode's.
+	// IF() (func_logic), not ExecIf: the voice add-on has no app_exec
 	let dialplan =
-		'[ims-out]\n' +
+		`[${IMS_CONTEXT.outgoing}]\n` +
 		'exten => _X.,1,Set(NUM=${EXTEN})\n' +
-		// IF() (func_logic), not ExecIf: the voice add-on has no app_exec
-		' same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?+91${NUM}:${NUM})})\n' +
-		' same => n,Set(PJSIP_HEADER(add,P-Access-Network-Info)=GPON)\n' +
-		` same => n,Set(PJSIP_HEADER(add,P-Preferred-Identity)=<sip:${p.public_id}>)\n` +
-		' same => n,Dial(PJSIP/${NUM}@ims-jio)\n';
+		' same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = ' + IN_NATIONAL.digits +
+			']?+' + IN_NATIONAL.cc + '${NUM}:${NUM})})\n';
+	for (let h, v in w.headers)
+		dialplan += ` same => n,Set(PJSIP_HEADER(add,${h})=${replace(v, '<from-uri>', () => `<sip:${p.public_id}>`)})\n`;
+	dialplan += ' same => n,Dial(PJSIP/${NUM}@' + IMS_ID + ')\n';
 
 	return {
 		transport, endpoint, aor, auth, registration, dialplan,
@@ -294,22 +433,7 @@ export function jio_pjsip_fragment(p) {
 			registrar: p.registrar, proxy: p.proxy,
 			public_id_masked: mask_msisdn(p.msisdn ?? p.public_id),
 			token_present: token != null,
-			cipher,
+			cipher: w.cipher,
 		}
 	};
-}
-
-// ---- impure boundary -------------------------------------------------------
-// Load the shipped profile table (ims-profiles.json). Kept separate so the
-// pure functions above stay testable without a filesystem.
-// Returns null when the file is missing, malformed or lacks the Jio profile;
-// callers must then fail loudly, never fall back silently.
-export function load_profiles(path) {
-	let fs = require('fs');
-	let txt = fs.readfile(path ?? '/usr/share/ucode/cortex/ims-profiles.json');
-	let p;
-	try { p = txt ? json(txt) : null; } catch (e) { return null; }
-	if (type(p?.profiles?.jio) != 'object')
-		return null;
-	return p;
 }

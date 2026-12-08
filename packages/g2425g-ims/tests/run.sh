@@ -25,7 +25,7 @@ for f in ims-provision.uc ims-detect.uc ims-identity.uc rpcd-cortex-ims.uc; do
 		exit 1
 	fi
 done
-if ! out=$(LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -cmodule \
+if ! out=$(LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -cmodule,dynlink=g2425g.voice \
 		-o "$mods/out.uc" "$here/../files/ims.uc" 2>&1) || \
    printf '%s' "$out" | grep -q 'Syntax error'; then
 	printf '%s\n' "$out" >&2
@@ -36,7 +36,7 @@ rm -f "$mods/out.uc"
 
 mkdir -p "$mods/cortex" "$mods/g2425g"
 ln -s "$here/../files/ims.uc" "$mods/cortex/ims.uc"
-# the Jio ASNs: g2425g-voice PROVIDERS
+# what voice and IMS share: g2425g-voice's g2425g.voice
 ln -s "$root/packages/g2425g-voice/files/voice.uc" "$mods/g2425g/voice.uc"
 LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" \
 	"$here/test-ims.uc" "$here"

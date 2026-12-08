@@ -15,9 +15,14 @@
     "AMR-NB is available in both paths.",
     "",
     "This file is the single owner of these values: ims.uc load_profiles() reads",
-    "it at runtime (provisioner: provisioning, sip_invite, device,",
-    "home_domain) and tests/test-ims.uc runs against it. The Jio ASNs are",
-    "g2425g-voice's (voice.uc PROVIDERS.jio.asns); the detector reads them there."
+    "it at runtime (provisioner: provisioning, sip_invite.user_agent, device,",
+    "home_domain; jio_pjsip_fragment: tls.cipher_openssl, tls.min_version,",
+    "sdp.owner_username, sip_register.contact_header_params, sip_invite.headers,",
+    "sip_invite.prack) and tests/test-ims.uc runs against it. The keys of",
+    "\"profiles\" are the profile ids (ims.uc DEFAULT_PROFILE, JIO_PROFILE).",
+    "g2425g-voice (voice.uc) owns what voice and IMS share: Jio's ASNs, host",
+    "names and codec offer (PROVIDERS.jio), India's number rule (IN_NATIONAL),",
+    "the account and context names and the sip.env hand-off."
   ],
 
   "profiles": {
@@ -77,6 +82,7 @@
 
       "sip_register": {
         "contact_header_params": "+sip.instance=\"<device-token>\";+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\"",
+        "contact_header_params_note": "<device-token> is replaced by the token; a parameter holding it is left out when there is none",
         "asterisk_mechanism": "res_pjsip_outbound_registration: contact_header_params (17.0.0+); contact_user=<auth-user>; manual_register to control timing",
         "device_token": "md5(serial) rendered as upper-case urn:uuid (computed by the provisioner/identity helper, never the raw serial)"
       },
@@ -86,9 +92,11 @@
           "P-Access-Network-Info": "GPON",
           "P-Preferred-Identity": "<from-uri>"
         },
+        "headers_note": "added in this order on the IMS-bound leg; <from-uri> is <sip:public-id>",
         "allow": "INVITE, ACK, CANCEL, BYE, UPDATE, PRACK, OPTIONS",
         "user_agent": "JCOW414/JUICEJFV-1.3.31",
-        "prack": "100rel (pjsip endpoint 100rel=require)",
+        "prack": "require",
+        "prack_mechanism": "pjsip endpoint and registration 100rel=<prack>",
         "asterisk_mechanism": "PJSIP_HEADER(add,...) in the dialplan on the IMS-bound outbound leg (Dial b-option); User-Agent via pjsip global useragent"
       },
 
@@ -101,12 +109,6 @@
         "amr_fmtp": "octet-align=1;mode-set=7",
         "dtmf": "telephone-event/8000",
         "qos_preconditions": "a=curr/des:qos lines (proxy emits them; pjsip precondition support limited - RISK, verify)"
-      },
-
-      "number": {
-        "national_to_e164": "+91",
-        "ten_digit_prefix": "+91",
-        "asterisk_mechanism": "dialplan: prepend +91 to bare 10-digit, pass +<e164> through"
       },
 
       "device": {
