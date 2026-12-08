@@ -1,0 +1,10 @@
+FW_DIR=/lib/firmware/airoha-voice
+echo "DXS_FW.bin DXS_BBD_IBB12.bin"
+MODULES="en75xx-lec en75xx-pcm en75xx-voice en75xx-isi-spi drv_tapi_dxs en75xx-slic-dxs"
+STATE=/var/run/g2425g-fxs.state
+UX=/sys/bus/i2c/drivers/ux3320b1
+	ctrl1=$(devmem 0x1fbf0220 32) && oe=$(devmem 0x1fbf0214 32)
+ip link set pon0 up 2>/dev/null
+nd = alloc_netdev(sizeof(struct onu_ndev), "pon0", NET_NAME_PREDICTABLE, ether_setup);
+const STATE = getenv('G2425G_OMCI_STATE') ?? '/var/run/g2425g-omci';
+	option wan2_service 'VOIP'
