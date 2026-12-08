@@ -670,14 +670,14 @@ function set_account(req) {
 	let exists = id != null && accounts[id] != null;
 
 	if (id == null) {
-		for (let n = 0; n < 10; n++)
+		for (let n = 0; n < voice.MAX_ACCOUNT_SECTIONS; n++)
 			if (!accounts[`sip${n}`]) { id = `sip${n}`; break; }
 		if (id == null) return err('too many accounts');
 	}
 
 	if (!voice.valid_section_name(id))
 		return err('invalid account id', { id: 'lower-case letters, digits and _ (max 16), starting with a letter' });
-	if (!exists && length(accounts) >= 10)
+	if (!exists && length(accounts) >= voice.MAX_ACCOUNT_SECTIONS)
 		return err('too many accounts');
 
 	let cur = accounts[id] ?? {};

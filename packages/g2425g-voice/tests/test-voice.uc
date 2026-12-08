@@ -544,6 +544,7 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(join(' ', cat.auto) == join(' ', voice.AUTO_CODECS) && join(' ', cat.default) == join(' ', voice.DEFAULT_CODECS), 'catalog: auto and default');
 	ok(length(cat.regions) == length(voice.REGIONS) && cat.regions[0].id == 'at' && cat.regions[0].iso == 'AT', 'catalog: regions with ISO codes');
 	ok(length(filter(cat.regions, (r) => r.id == 'uk' && r.iso == 'GB')) == 1, 'catalog: uk is GB');
+	ok(voice.MAX_ACCOUNT_SECTIONS == 8, 'account sections: 8 (the web UI and TR-069 alike)');
 	ok(cat.max_accounts == voice.MAX_ACCOUNTS && cat.dtmf_modes == voice.DTMF_MODES && cat.transports == voice.TRANSPORTS, 'catalog: account options');
 	ok(json(sprintf('%J', cat)) != null, 'catalog: plain JSON (no regex or functions)');
 }
