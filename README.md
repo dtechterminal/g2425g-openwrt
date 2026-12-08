@@ -112,7 +112,7 @@ You need a root shell on the stock firmware, but no UART
 Release **v2026.12.30**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.30/install.sh && echo "c1e32ef2f864d1f57fe4446007f069229523e2d3a0610821183ab76f15ed30fa  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.30/install.sh && echo "9c44f30caf18af0939589df94327ed4d4e6ca20017c2d796787b1e9cb934aea3  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
 ```
 
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
