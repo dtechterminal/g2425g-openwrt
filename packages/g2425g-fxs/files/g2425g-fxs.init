@@ -36,21 +36,18 @@ EXTRA_HELP="	info	Show DT node status, firmware, loaded modules and DXS log line
 		with enabled=0. Manual bring-up only: never runs at boot.
 	unload	Unload the stack (same as stop)"
 
-FW_DIR=/lib/firmware/airoha-voice
-# the DXS blobs the full stack needs, one name per line (also read by
-# g2425g-voice and the cortex.hw rpcd plugin)
-FW_LIST=/usr/share/g2425g-fxs/firmware.list
+# FW_DIR, FW_LIST (the DXS blobs), MODULES (load order; unloaded in
+# reverse), STATE_FILE and STATE_KEYS (the result of the last load, read
+# by the cortex.hw rpcd plugin for Settings > Phone), LINE_DEV (the line
+# device nodes): one file, shipped with this script (FXS_ENV: host tests)
+FXS_ENV=${FXS_ENV:-/usr/share/g2425g-fxs/fxs.env}
+. "$FXS_ENV"
 DT=/proc/device-tree
 DT_PCM=$DT/pcm@1fbd0000
 DT_CSI=$DT/spi@1fbd1000
 DT_DXS=$DT/dxs-fxs
 DT_SLIC=$DT_CSI/slic@0
 
-# load order; unloaded in reverse
-MODULES="en75xx-lec en75xx-pcm en75xx-voice en75xx-isi-spi drv_tapi_dxs en75xx-slic-dxs"
-
-# Result of the last load, read by the cortex.hw rpcd plugin (Settings > Phone)
-STATE=/var/run/g2425g-fxs.state
 # boot-health markers (g2425g-bootcount, sysupgrade trial boot)
 BOOT_HEALTHY=/tmp/g2425g-boot-healthy
 COMMIT_PENDING=/etc/g2425g-commit-pending
@@ -72,7 +69,23 @@ dt_status() {
 }
 
 fw_files() {
-	[ -s "$FW_LIST" ] && cat "$FW_LIST" || echo "DXS_FW.bin DXS_BBD_IBB12.bin"
+	cat "$FW_LIST" 2>/dev/null
+}
+
+# fw_file N: the Nth blob of FW_LIST (1: the DXS firmware, 2: the BBD
+# coefficients); fw_ok N: it is in FW_DIR and not empty
+fw_file() {
+	local i="$1"
+
+	set -- $(fw_files)
+	eval "echo \"\${$i}\""
+}
+
+fw_ok() {
+	local f
+
+	f=$(fw_file "$1")
+	[ -n "$f" ] && [ -s "$FW_DIR/$f" ]
 }
 
 # The same test as g2425g-voice's run wrapper, minus its bootflag record
@@ -141,7 +154,7 @@ write_state() {
 		echo "rom=$rom"
 		echo "fw=$fw"
 		echo "last=$(dxs_log | tail -n 1 | sed 's/^\[[^]]*\] *//')"
-	} > "$STATE"
+	} > "$STATE_FILE"
 }
 
 do_load() {
@@ -162,14 +175,14 @@ do_load() {
 		fi
 	done
 
-	if [ "$mode" != identify ] && [ ! -s "$FW_DIR/DXS_FW.bin" ]; then
-		log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_FW.bin. Copy it from the stock slot A with g2425g-dxs-extract (Settings > Phone button), or see the install guide, Phone port; only 'identify' works without it."
+	if [ "$mode" != identify ] && ! fw_ok 1; then
+		log "DXS firmware missing: mode $mode needs $FW_DIR/$(fw_file 1). Copy it from the stock slot A with g2425g-dxs-extract (Settings > Phone button), or see the install guide, Phone port; only 'identify' works without it."
 		return 1
 	fi
 	case "$mode" in
 	bbd|calibrate|voice)
-		if [ ! -s "$FW_DIR/DXS_BBD_IBB12.bin" ]; then
-			log "DXS firmware missing: mode $mode needs $FW_DIR/DXS_BBD_IBB12.bin (README, Phone port)"
+		if ! fw_ok 2; then
+			log "DXS firmware missing: mode $mode needs $FW_DIR/$(fw_file 2) (README, Phone port)"
 			return 1
 		fi
 		;;
@@ -213,7 +226,7 @@ fxs_users() {
 
 	for f in /proc/[0-9]*/fd/*; do
 		case "$(readlink "$f" 2>/dev/null)" in
-		/dev/en75xx-fxs*)
+		"$LINE_DEV"*)
 			p=${f#/proc/}
 			echo "${p%%/*}"
 			;;
@@ -235,7 +248,7 @@ stop() {
 		users=$(fxs_users)
 	done
 	if [ -n "$users" ]; then
-		log "not unloading: /dev/en75xx-fxs* is open by PID $(echo $users) ($(for p in $users; do cat /proc/$p/comm 2>/dev/null; done | sort -u | tr '\n' ' ')); stop it first"
+		log "not unloading: $LINE_DEV* is open by PID $(echo $users) ($(for p in $users; do cat /proc/$p/comm 2>/dev/null; done | sort -u | tr '\n' ' ')); stop it first"
 		return 1
 	fi
 
@@ -245,7 +258,7 @@ stop() {
 	for n in $rev; do
 		module_loaded "$n" && rmmod "$n"
 	done
-	rm -f "$STATE"
+	rm -f "$STATE_FILE"
 	return 0
 }
 
@@ -273,7 +286,7 @@ info() {
 	for n in $MODULES; do
 		module_loaded "$n" && echo "mod: $n loaded" || echo "mod: $n not loaded"
 	done
-	ls /dev/en75xx-fxs* 2>/dev/null
-	[ -f "$STATE" ] && sed 's/^/state: /' "$STATE"
+	ls "$LINE_DEV"* 2>/dev/null
+	[ -f "$STATE_FILE" ] && sed 's/^/state: /' "$STATE_FILE"
 	dmesg | grep -i -e dxs -e en75xx -e tapi | tail -n 20
 }
