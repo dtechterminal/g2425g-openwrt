@@ -6,8 +6,9 @@
 #   3. replay of the decoded stock OLT<->ONU trace, when it is available
 #      (OMCI_TRACE_DIR, default /tmp/omci-ref/out; the trace is not in the
 #      repository: it comes from the owner's own unit)
-#   4. the UCI apply script against the g2425g-cwmp planner (host ucode
-#      of the OpenWrt tree, openwrt/staging_dir/hostpkg)
+#   4. the UCI apply script against the g2425g-cwmp planner, and the
+#      voice-VLAN uci-defaults against a fake uci (host ucode of the
+#      OpenWrt tree, openwrt/staging_dir/hostpkg)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 pkg=$(cd "$here/.." && pwd)
@@ -70,6 +71,7 @@ fi
 # ---- 4. apply script -------------------------------------------------
 if [ -x "$U/bin/ucode" ]; then
 	sh "$here/test-apply.sh" "$U" "$DP"
+	sh "$here/test-uci-defaults.sh" "$U"
 else
 	echo "apply: SKIPPED (no host ucode in $U)"
 fi

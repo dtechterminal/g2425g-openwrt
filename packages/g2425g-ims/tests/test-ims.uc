@@ -2,6 +2,7 @@
 'use strict';
 
 import * as ims from 'cortex.ims';
+import * as voice from 'g2425g.voice';
 import { popen } from 'fs';
 
 let pass = 0, fail = 0;
@@ -23,7 +24,11 @@ const PROF = ims.load_profiles(`${ARGV[0]}/../files/profiles.json`);
 ok(PROF != null, 'load_profiles reads files/profiles.json');
 ok(ims.load_profiles(`${ARGV[0]}/does-not-exist.json`) == null, 'load_profiles: missing file => null');
 ok(ims.load_profiles(`${ARGV[0]}/run.sh`) == null, 'load_profiles: malformed file => null');
-const ASNS = PROF?.jio_asns;
+// the Jio ASNs are g2425g-voice's (numbers); profiles.json has no copy
+const ASNS = voice.PROVIDERS?.jio?.asns;
+ok(type(ASNS) == 'array' && length(ASNS) > 0, 'Jio ASNs from g2425g-voice PROVIDERS');
+ok(PROF?.jio_asns == null && PROF?._comment_asn == null, 'profiles.json: no ASN list of its own (voice.uc PROVIDERS owns it)');
+ok(ims.is_jio('55836', [ '55836' ]) && ims.is_jio(55836, [ 55836 ]), 'is_jio: string or number lists');
 const JIO = PROF?.profiles?.jio;
 
 // --- is_jio / select_profile ------------------------------------------------

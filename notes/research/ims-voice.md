@@ -205,8 +205,10 @@ pipe.
   The owner can always just pick the ISP manually (`manual`) and never leak the
   IP. Trade-off documented; auto+external is opt-in and off by default.
 - **Blocked on GPON:** there is no WAN, so live detection can't run. The mapping
-  is unit-tested with fixtures (`is_jio`, `select_profile`), using the ASN list
-  loaded from `profiles.json`, which is the single owner of the Jio constants.
+  is unit-tested with fixtures (`is_jio`, `select_profile`). The ASN list is
+  g2425g-voice's `PROVIDERS.jio.asns` (voice.uc), the one list of provider
+  ASNs, which the codec choice uses too; `profiles.json` owns the other Jio
+  constants and has no copy of the ASNs (tests/test-ims.uc checks that).
 
 ## 8. Integration with g2425g-voice (loose coupling)
 

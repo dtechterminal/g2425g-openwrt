@@ -15,8 +15,9 @@
     "AMR-NB is available in both paths.",
     "",
     "This file is the single owner of these values: ims.uc load_profiles() reads",
-    "it at runtime (detector: jio_asns; provisioner: provisioning, sip_invite,",
-    "device, home_domain) and tests/test-ims.uc runs against it."
+    "it at runtime (provisioner: provisioning, sip_invite, device,",
+    "home_domain) and tests/test-ims.uc runs against it. The Jio ASNs are",
+    "g2425g-voice's (voice.uc PROVIDERS.jio.asns); the detector reads them there."
   ],
 
   "profiles": {
@@ -114,13 +115,5 @@
         "msisdn_source": "ACS Device.X_RJIL_FixedVoice.FLN when unset"
       }
     }
-  },
-
-  "_comment_asn": [
-    "Jio public ASNs (APNIC / PeeringDB / CAIDA, 2026-12): AS55836 Reliance Jio",
-    "Infocomm Ltd (India, RELIANCEJIO-IN, the fibre/fixed ASN), AS64049 Reliance",
-    "Jio Infocomm Pte (Singapore), AS132410 Reliance Jio Infocomm Ltd. Upstream",
-    "ASN in this set => jio; anything else or unknown => standard (never jio)."
-  ],
-  "jio_asns": ["55836", "64049", "132410"]
+  }
 }
