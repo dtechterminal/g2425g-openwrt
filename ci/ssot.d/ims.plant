@@ -1,0 +1,5 @@
+	' same => n,Set(PJSIP_HEADER(add,P-Access-Network-Info)=GPON)\n' +
+	let p = popen("/usr/sbin/asterisk -rx 'pjsip show registrations' 2>/dev/null");
+	mkdir -p /var/run/g2425g-ims
+	' same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?+91${NUM}:${NUM})})\n' +
+	ims_mode() { uci -q get g2425g-ims.main.mode || echo off; }

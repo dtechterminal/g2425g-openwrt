@@ -1,0 +1,18 @@
+# topic ims: g2425g-ims takes what voice and IMS share from g2425g-voice's
+# voice.uc (module g2425g.voice), the Jio wire values from
+# files/ims-profiles.json, and its own defaults and run-dir files from
+# files/ims.uc (module cortex.ims). The init script keeps one checked block
+# of shell values (tests/run.sh, ci/ssot.d/ims.sh). Scope: packages/g2425g-ims.
+ims-jio|ims-(in|out)([^a-z]|$)|transport-ims-tls	IMS account, transport and context names: voice.IMS_ENDPOINT, IMS_CONTEXT (ims.IMS_ID, IMS_AUTH, IMS_TRANSPORT)	g2425g-ims/files/ims.uc	packages/g2425g-ims/*	'[ims-jio]\n' +
+/var/run/g2425g-ims|/(last_ok|last_error|last_env\.sha256|provision\.(lock|err))	IMS run dir and its files: voice.IMS_RUN_DIR, SIP_ENV; ims.RUN (init: its checked block)	g2425g-ims/files/ims.uc|g2425g-ims/files/g2425g-ims.init	packages/g2425g-ims/*	const RUN = '/var/run/g2425g-ims';
+/var/etc/g2425g-voice|asterisk\.ctl|/usr/sbin/asterisk|pjsip show	voice config dir and Asterisk: voice.ETC_DIR (ims.VOICE_PJSIP), voice.registrations()	-	packages/g2425g-ims/*	const ASTERISK_CTL = '/var/run/asterisk/asterisk.ctl';
+AES128-SHA256|JioCall|P-Access-Network-Info|icsi-ref|100rel=require	Jio wire values: ims-profiles.json (tls, sdp, sip_register, sip_invite)	g2425g-ims/files/ims-profiles.json	packages/g2425g-ims/*	let cipher = p.cipher ?? 'AES128-SHA256';
+\+91|'91'|"91"	India's number rule: voice.IN_NATIONAL / in_national()	-	packages/g2425g-ims/*	if (length(n) == 10) return '+91' + n;
+'(evs|amrwb|amr-wb|amr|alaw|ulaw)'	Jio's codec offer: voice.PROVIDERS.jio.codecs	-	packages/g2425g-ims/*	let codecs = [ 'evs', 'amr', 'ulaw', 'alaw' ];
+(SIP_AUTH_USER|SIP_PASSWORD|SIP_REALM|PUBLIC_ID|REGISTRAR_HOST|PROXY_HOST|DEVICE_MSISDN)['"]?[ ]*[:=]	sip.env keys: voice.IMS_ENV_FIELDS (ims.sip_env_text)	-	packages/g2425g-ims/*		SIP_AUTH_USER: sip.auth_user, SIP_PASSWORD: sip.password,
+jio\\\.com	Jio's host names: voice.JIO_HOST_RE (ims.naptr_target, srv_target)	-	packages/g2425g-ims/*	let m = match(o2, /([0-9]+)[ \t]+([A-Za-z0-9._-]+\.jio\.com)/);
+'(standard|jio)'	profile ids: ims.DEFAULT_PROFILE, JIO_PROFILE (the keys of ims-profiles.json)	g2425g-ims/files/ims.uc|g2425g-ims/files/g2425g-ims.config	packages/g2425g-ims/*	is_jio: prof == 'jio',
+\?\? *'(off|none|wan|standard)'|echo +off	UCI main defaults: ims.settings() / MAIN_DEFAULTS (init: its checked block)	-	packages/g2425g-ims/*	let mode = uci.get('g2425g-ims', 'main', 'mode') ?? 'off';
+(^|[^0-9])(300|3600|86400)([^0-9]|$)	re-provision period: voice.IMS_INTERVAL / ims.reprovision_interval()	g2425g-ims/files/g2425g-ims.init|g2425g-ims/files/g2425g-ims.config	packages/g2425g-ims/*	return (n >= 300 && n <= 86400) ? n : 3600;
+sip0	IMS hand-off account: voice.IMS_HANDOFF	g2425g-ims/files/g2425g-ims.config	packages/g2425g-ims/*	let account = handoff?.account ?? 'sip0';
+Reliance Jio	Jio's name: voice.PROVIDERS.jio.label	g2425g-ims/files/ims-profiles.json	packages/g2425g-ims/*	isp: prof == 'jio' ? 'Reliance Jio' : 'standard/other',

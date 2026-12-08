@@ -286,7 +286,7 @@ export function mask(secret) {
 	return sprintf('(set, %d chars)', length(s));
 }
 
-// Mask a phone number / identity to its last 2 digits, e.g. +91********90.
+// Mask a phone number / identity to its last 2 digits (a leading + is kept).
 export function mask_msisdn(n) {
 	if (n == null || n == '') return '(unset)';
 	let s = '' + n;
