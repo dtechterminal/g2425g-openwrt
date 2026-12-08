@@ -23,9 +23,9 @@
 //                   line_extension }: the web phone's own credentials, for
 //                   the dialer page (write ACL; LAN-only, random password)
 //   inform     {}              ask the running CWMP client for an Inform
-//   copy_firmware_from_stock {}  copy DXS_FW.bin + DXS_BBD_IBB12.bin from
-//              this router's stock firmware (slot A, read-only) into
-//              /lib/firmware/airoha-voice (g2425g-dxs-extract, SHA-256
+//   copy_firmware_from_stock {}  copy the DXS firmware files (g2425g-fxs
+//              lists them) from this router's stock firmware (slot A,
+//              read-only) into voice.DXS_FW_DIR (g2425g-dxs-extract, SHA-256
 //              pinned); restarts g2425g-voice when it is enabled
 //   install_addon {}           download and install the voice add-on of this
 //              release (Asterisk; /usr/libexec/g2425g-voice/addon) in the
@@ -58,29 +58,17 @@ const ubus = connect();
 
 const VCONF = 'g2425g-voice';
 const CCONF = 'g2425g-cwmp';
-const STATE = '/var/run/g2425g-cwmp';
-const ETCDIR = '/var/etc/g2425g-voice/asterisk';
-const VSTATE = '/var/run/g2425g-voice';
-const DXS_FW_DIR = '/lib/firmware/airoha-voice';
-/* installed by g2425g-fxs; the literals are the fallback */
-const DXS_FW_LIST = '/usr/share/g2425g-fxs/firmware.list';
-const DXS_FW_LISTED = filter(split(trim(readfile(DXS_FW_LIST) ?? ''), /[ \t\r\n]+/), (n) => n != '');
-const DXS_FW = length(DXS_FW_LISTED) ? DXS_FW_LISTED : [ 'DXS_FW.bin', 'DXS_BBD_IBB12.bin' ];
+/* g2425g-cwmp's runtime state files */
+const CW = voice.cwmp_paths();
+/* the phone port's firmware: the files g2425g-fxs lists */
+const DXS_FW = voice.dxs_firmware(readfile(voice.DXS_FW_LIST));
 /* package g2425g-dxs-extract: reads the stock squashfs, never writes flash */
 const DXS_EXTRACT = '/usr/sbin/g2425g-dxs-extract';
-/* the voice add-on installer and its progress (JSON) */
+/* the voice add-on installer (progress: voice.ADDON_STATE) */
 const ADDON = '/usr/libexec/g2425g-voice/addon';
-const ADDON_STATE = '/var/run/g2425g-voice/addon.json';
-const MODES = [ 'off', 'voice-only', 'provision', 'full' ];
-/* the call log helper (trim, flash copy) and the "seen up to" mark */
+/* the call log helper (trim, flash copy) */
 const CALLLOG = '/usr/libexec/g2425g-voice/calllog';
-const CALLS_SEEN = '/var/run/g2425g-voice/calls.seen';
-const CDR_MODULE = `${voice.MODULE_DIR}/cdr_custom.so`;
-const CALLS_MAX = 200;
-/* the CWMP firewall includes; $STATE/status.json names them, these are
- * the fallback for a g2425g-cwmp without status.json */
-const FW_FILES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
-	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
+const CDR_MODULE = `${voice.MODULE_DIR}/${voice.CDR_MODULE}`;
 
 function sections(c, conf, stype) {
 	let out = {};
@@ -96,12 +84,6 @@ function sections(c, conf, stype) {
 	});
 
 	return out;
-}
-
-function url_host(u) {
-	let m = match(u ?? '', /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^@\/]*@)?(\[[^]]+\]|[^]:\/?#[]+)/);
-
-	return m ? m[2] : null;
 }
 
 function read_json(path) {
@@ -123,25 +105,9 @@ function registrations() {
 	for (let id, r in regs)
 		out[id] = {
 			state: r.state,
-			server: url_host(replace(r.server_uri, /^sips?:/, 'sip://')),
+			server: voice.url_host(replace(r.server_uri, /^sips?:/, 'sip://')),
 			expires: r.expires
 		};
-
-	return out;
-}
-
-/* "en75xx show lines": "<n>  /dev/en75xx-fxs<n>  <slic>  on|off  <state>  <context>" */
-function fxs_lines() {
-	let out = {};
-	let p = popen('/usr/sbin/asterisk -rx "en75xx show lines" 2>/dev/null');
-
-	for (let l in split(p?.read('all') ?? '', '\n')) {
-		let m = match(l, /^([0-9]+) +[^ ]+ +[^ ]+ +(on|off) +([a-z]+)/);
-
-		if (m) out[m[1]] = { hook: m[2] == 'off' ? 'off-hook' : 'on-hook', state: m[3] };
-	}
-
-	p?.close();
 
 	return out;
 }
@@ -163,10 +129,15 @@ function procs() {
 	return out;
 }
 
+/* the DXS firmware files that are missing or empty */
+function firmware_missing() {
+	return filter(DXS_FW, (f) => !((stat(`${voice.DXS_FW_DIR}/${f}`)?.size ?? 0) > 0));
+}
+
 /* the add-on installer holds this lock while it runs */
 function addon_busy() {
-	return access('/var/run/g2425g-voice/addon.lock') &&
-		system('flock -n /var/run/g2425g-voice/addon.lock true >/dev/null 2>&1') != 0;
+	return access(voice.ADDON_LOCK) &&
+		system(`flock -n ${voice.ADDON_LOCK} true >/dev/null 2>&1`) != 0;
 }
 
 function account_out(name, a, reg) {
@@ -195,12 +166,12 @@ function account_out(name, a, reg) {
 function pushed_record() {
 	let log = [];
 
-	for (let l in split(trim(readfile(`${STATE}/pushed.log`) ?? ''), '\n')) {
+	for (let l in split(trim(readfile(CW.pushed_log) ?? ''), '\n')) {
 		if (l == '') continue;
 		try { push(log, json(l)); } catch (e) {}
 	}
 
-	return { summary: read_json('/etc/g2425g-cwmp/pushed-summary.json'), log: slice(log, -100) };
+	return { summary: read_json(CW.summary), log: slice(log, -100) };
 }
 
 /* the calls of the call log (RAM, else the flash copy before the service
@@ -221,7 +192,7 @@ function call_log_calls() {
 }
 
 function calls_seen() {
-	return +(trim(readfile(CALLS_SEEN) ?? '0')) || 0;
+	return +(trim(readfile(voice.CALLS_SEEN) ?? '0')) || 0;
 }
 
 function call_log_state(m) {
@@ -240,18 +211,16 @@ function call_log_state(m) {
 	};
 }
 
-/* whether the running Asterisk serves the web phone's websocket (/ws):
+/* whether the running Asterisk serves the web phone's websocket:
  * true/false, or null when Asterisk is not running. A /ws that is not
  * served is a missing module (res_http_websocket), not the certificate */
 function websocket_served(running) {
 	if (!running.asterisk)
 		return null;
 
-	let p = popen('/usr/sbin/asterisk -rx "http show status" 2>/dev/null');
-	let t = p?.read('all') ?? '';
+	let t = voice.asterisk_rx('http show status') ?? '';
 
-	p?.close();
-	return match(t, /\/ws => /) ? true : false;
+	return index(t, `${voice.WEBPHONE_WS_PATH} => `) >= 0;
 }
 
 function status() {
@@ -284,8 +253,8 @@ function status() {
 
 	/* the procd service (/etc/init.d/g2425g-voice) */
 	let svc = ubus.call('service', 'list', { name: VCONF })?.[VCONF];
-	let st = read_json(`${VSTATE}/state.json`);
-	let rj = read_json(`${VSTATE}/render.json`);
+	let st = read_json(voice.STATE_FILE);
+	let rj = read_json(voice.RENDER_FILE);
 
 	out.service = {
 		installed: access('/etc/init.d/g2425g-voice') ? true : false,
@@ -294,8 +263,8 @@ function status() {
 		state: st?.state ?? (out.voice.enabled ? 'unknown' : 'disabled'),
 		detail: st?.detail || null,
 		since: st?.time ?? null,
-		firmware_missing: filter(DXS_FW, (f) => !((stat(`${DXS_FW_DIR}/${f}`)?.size ?? 0) > 0)),
-		line_device: access('/dev/en75xx-fxs0') ? true : false,
+		firmware_missing: firmware_missing(),
+		line_device: access(voice.fxs_dev(voice.DEFAULT_LINE)) ? true : false,
 		lan_ip: rj?.lan_ip ?? null,
 		wan_ip: rj?.wan_ip ?? null,
 		warnings: rj?.warnings ?? []
@@ -313,7 +282,7 @@ function status() {
 		extension: wpv.extension,
 		line_extension: wpv.line_extension,
 		port: +wpv.port,
-		srtp: access(`${voice.MODULE_DIR}/res_srtp.so`) ? true : false,
+		srtp: access(`${voice.MODULE_DIR}/${voice.SRTP_MODULE}`) ? true : false,
 		websocket: (wpv.enabled == '1' && (rj?.webphone ?? false)) ? websocket_served(running) : null
 	};
 
@@ -341,13 +310,13 @@ function status() {
 		extension: sp.extension,
 		line_extension: sp.line_extension,
 		server: rj?.lan_ip ?? null,
-		port: +(out.voice.sip_port ?? 5060),
+		port: +(out.voice.sip_port ?? voice.validate_main({}).value.sip_port),
 		transport: 'udp'
 	};
 
-	out.voice.generated = access(`${ETCDIR}/pjsip.conf`) ? true : false;
+	out.voice.generated = access(`${voice.ETC_DIR}/pjsip.conf`) ? true : false;
 	out.voice.asterisk = {
-		installed: access('/usr/sbin/asterisk') ? true : false,
+		installed: access(voice.ASTERISK_BIN) ? true : false,
 		enabled: false,
 		running: false,
 		uses_generated: false
@@ -358,11 +327,11 @@ function status() {
 		out.voice.asterisk.enabled = c.get('asterisk', 'general', 'enabled') == '1';
 	out.voice.asterisk.uses_generated = out.service.running && rj?.state == 'generated';
 
-	out.voice.asterisk.running = access('/var/run/asterisk/asterisk.ctl') && running.asterisk ? true : false;
+	out.voice.asterisk.running = voice.asterisk_running() && running.asterisk ? true : false;
 
 	/* the voice add-on (Asterisk is not in release images; a sysupgrade
 	 * removes it, so voice enabled + no asterisk asks for it again) */
-	let ad = read_json(ADDON_STATE);
+	let ad = read_json(voice.ADDON_STATE);
 
 	out.addon = {
 		available: access(ADDON, 'x') ? true : false,
@@ -380,18 +349,21 @@ function status() {
 
 		/* what the account offers now (codec "auto": chosen by provider) */
 		o.offer = rj?.codecs?.[name] ?? null;
-		if (o.offer?.provider)
+		if (o.offer?.provider) {
 			o.offer.provider_label = voice.PROVIDERS[o.offer.provider]?.label;
+			/* the user as the phone number it stands for (Tata Play) */
+			o.number = voice.display_number(o.offer.provider, o.user);
+		}
 		push(out.accounts, o);
 	}
 
-	let fxs = out.voice.asterisk.running ? fxs_lines() : {};
+	let fxs = out.voice.asterisk.running ? voice.fxs_lines() : {};
 
 	for (let name, l in sections(c, VCONF, 'line')) {
 		let o = voice.validate_line(l).value;
 
 		o.id = name;
-		o.device = `EN75XX/${substr(name, 4)}`;
+		o.device = voice.fxs_channel(name);
 		o.hook = fxs[substr(name, 4)]?.hook ?? null;
 		o.state = fxs[substr(name, 4)]?.state ?? null;
 		push(out.lines, o);
@@ -402,10 +374,10 @@ function status() {
 	 * rule (firewall, port, wan_file, lan_file). The include files
 	 * themselves count too: an older g2425g-cwmp, an interrupted start
 	 * or an upgrade of this package alone leaves them without it */
-	let fwst = read_json(`${STATE}/status.json`);
+	let fwst = read_json(CW.status);
 	let fw_files = filter([ fwst?.wan_file, fwst?.lan_file ], (f) => type(f) == 'string' && f != '');
 	let fw_on = fwst?.firewall == true ||
-		length(filter(length(fw_files) ? fw_files : FW_FILES, (f) => access(f))) > 0;
+		length(filter(length(fw_files) ? fw_files : voice.CWMP_FW_INCLUDES, (f) => access(f))) > 0;
 
 	out.cwmp.installed = c.load(CCONF) ? true : false;
 
@@ -414,28 +386,29 @@ function status() {
 		let a = c.get_all(CCONF, 'acs') ?? {};
 		let r = c.get_all(CCONF, 'connreq') ?? {};
 		let i = c.get_all(CCONF, 'identity') ?? {};
-		let dhcp = trim(readfile(`${STATE}/dhcp_acs_url`) ?? '');
+		let dhcp = trim(readfile(CW.dhcp_acs_url) ?? '');
+		let cs = voice.cwmp_settings(m, a);
 
-		out.cwmp.mode = (m.mode in MODES) ? m.mode : 'off';
+		out.cwmp.mode = voice.cwmp_mode(m.mode);
 		out.cwmp.allow_firmware_download = m.allow_firmware_download == '1';
 		out.cwmp.allow_config_transfer = m.allow_config_transfer == '1';
 		out.cwmp.voice_only_mgmt = m.voice_only_mgmt == '1';
 		out.cwmp.apply_all = m.apply_all == '1';
-		out.cwmp.datamodel = m.datamodel ?? 'igd';
-		out.cwmp.interface = m.interface ?? 'wan';
+		out.cwmp.datamodel = cs.datamodel;
+		out.cwmp.interface = cs.interface;
 		out.cwmp.acs = {
-			discovery: a.discovery ?? 'manual',
-			host: url_host(a.discovery == 'dhcp' && dhcp != '' ? dhcp : a.url),
+			discovery: cs.discovery,
+			host: voice.url_host(cs.discovery == 'dhcp' && dhcp != '' ? dhcp : a.url),
 			scheme: match(a.url ?? '', /^https:/) ? 'https' : (a.url ? 'http' : null),
 			username_set: (a.username ?? '') != '',
 			password_set: (a.password ?? '') != '',
-			periodic_enable: (a.periodic_enable ?? '1') == '1',
-			periodic_interval: +(a.periodic_interval ?? 3600),
+			periodic_enable: cs.periodic_enable,
+			periodic_interval: +(a.periodic_interval ?? voice.CWMP_INFORM.default),
 			periodic_min: voice.cwmp_periodic_min(out.cwmp.mode),
 			periodic_max: voice.CWMP_PERIODIC_MAX,
-			verify_tls: (a.verify_tls ?? '1') == '1',
+			verify_tls: cs.verify_tls,
 			ca_bundle: a.ca_bundle ?? null,
-			dhcp_host: dhcp != '' ? url_host(dhcp) : null
+			dhcp_host: dhcp != '' ? voice.url_host(dhcp) : null
 		};
 		out.cwmp.connreq = {
 			/* configured port, else the one the running client opened */
@@ -444,7 +417,18 @@ function status() {
 			password_set: (r.password ?? '') != '',
 			lan_source: r.lan_source ?? ''
 		};
-		out.cwmp.identity = { source: i.source ?? 'ri' };
+		out.cwmp.identity = { source: i.source ?? voice.CWMP_IDENTITY_DEFAULT };
+		/* the rules and choices of Settings > Phone > Management (the web
+		 * UI keeps no copy of them) */
+		out.cwmp.modes = voice.CWMP_MODES;
+		out.cwmp.inform = voice.CWMP_INFORM;
+		out.cwmp.connreq_port = voice.CWMP_CONNREQ_PORT;
+		out.cwmp.acs_url_re = voice.ACS_URL_RE;
+		out.cwmp.acs_url_max = voice.ACS_URL_MAX;
+		out.cwmp.identity_sources = voice.CWMP_IDENTITY_SOURCES;
+		out.cwmp.identity_default = voice.CWMP_IDENTITY_DEFAULT;
+		out.cwmp.push_window_h = voice.CWMP_PUSH_WINDOW_H;
+		out.cwmp.provision_wait = voice.CWMP_WAIT_INTERVAL;
 
 		/* one-shot provisioning of a fresh router (cwmp.preconfig_plan):
 		 * the ISP's pre-configuration set up the fibre WAN with its
@@ -461,8 +445,8 @@ function status() {
 		let prov = voice.preconfig_provider(names);
 
 		out.cwmp.provisioning = {
-			waiting: m.auto_mode == 'provision' && out.cwmp.mode == 'provision',
-			done: m.auto_mode == 'done',
+			waiting: voice.cwmp_waiting(out.cwmp.mode, m.auto_mode),
+			done: m.auto_mode == voice.CWMP_AUTO.done,
 			provider: prov,
 			provider_label: prov ? voice.PROVIDERS[prov].label : null,
 			interval: voice.CWMP_WAIT_INTERVAL
@@ -472,10 +456,10 @@ function status() {
 	out.cwmp.running = running.easycwmpd ?? false;
 	out.cwmp.firewall = fw_on;
 	out.cwmp.firewall_port = fw_on ? (fwst?.port ?? null) : null;
-	out.cwmp.last_inform = read_json(`${STATE}/inform.json`);
-	out.cwmp.last_provisioning = read_json(`${STATE}/provisioning.json`);
-	out.cwmp.rejected = +(trim(readfile(`${STATE}/rejected`) ?? '0')) || 0;
-	out.cwmp.last_rejected = read_json(`${STATE}/rejected.json`);
+	out.cwmp.last_inform = read_json(CW.inform);
+	out.cwmp.last_provisioning = read_json(CW.provisioning);
+	out.cwmp.rejected = +(trim(readfile(CW.rejected) ?? '0')) || 0;
+	out.cwmp.last_rejected = read_json(CW.rejected_json);
 	out.cwmp.pushed = pushed_record();
 
 	return out;
@@ -563,8 +547,8 @@ function set_mode(req) {
 
 	if (!c.load(CCONF))
 		return err('package g2425g-cwmp is not installed');
-	if (!(a.mode in MODES))
-		return err('mode must be off, voice-only, provision or full', { mode: 'invalid' });
+	if (!(a.mode in voice.CWMP_MODES))
+		return err(`mode must be ${voice.one_of(voice.CWMP_MODES)}`, { mode: 'invalid' });
 
 	let values = { mode: a.mode };
 
@@ -580,9 +564,9 @@ function set_mode(req) {
 }
 
 const ACS_FIELDS = {
-	url: (v) => (v == '' || (length(v) <= 500 && match(v, /^https?:\/\/[^ \t\r\n"<>]+$/))) ? null : 'must be an http:// or https:// URL',
-	username: (v) => (length(v) <= 256 && !match(v, /[ \t\r\n"<>]/)) ? null : 'invalid',
-	password: (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII, up to 256 characters',
+	url: (v) => voice.cwmp_field_ok('acs_url', v, true) ? null : 'must be an http:// or https:// URL',
+	username: (v) => voice.cwmp_field_ok('acs_username', v, true) ? null : 'invalid',
+	password: (v) => voice.cwmp_field_ok('acs_password', v, true) ? null : 'printable ASCII, up to 256 characters',
 	periodic_enable: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
 	/* the bounds the TR-069 data model applies in the current mode */
 	periodic_interval: (v, mode) => {
@@ -592,24 +576,24 @@ const ACS_FIELDS = {
 	},
 	verify_tls: (v) => v in [ '0', '1' ] ? null : 'must be 0 or 1',
 	ca_bundle: (v) => (v == '' || match(v, /^\/[A-Za-z0-9._\/-]+$/)) ? null : 'must be an absolute file path',
-	discovery: (v) => v in [ 'manual', 'dhcp' ] ? null : 'must be manual or dhcp',
-	provisioning_code: (v) => (length(v) <= 64 && match(v, /^[A-Za-z0-9.,_-]*$/)) ? null : 'invalid'
+	discovery: (v) => v in voice.CWMP_DISCOVERY ? null : `must be ${voice.one_of(voice.CWMP_DISCOVERY)}`,
+	provisioning_code: (v) => voice.cwmp_field_ok('provisioning_code', v, true) ? null : 'invalid'
 };
 
 const CONNREQ_FIELDS = {
-	cr_port: [ 'port', (v) => (match(v, /^[0-9]+$/) && +v >= 1 && +v <= 65535) ? null : 'must be a port number' ],
-	cr_username: [ 'username', (v) => (length(v) <= 256 && match(v, /^[\x21-\x7e]*$/)) ? null : 'printable ASCII without spaces' ],
-	cr_password: [ 'password', (v) => (length(v) <= 256 && match(v, /^[\x20-\x7e]*$/)) ? null : 'printable ASCII' ],
-	lan_source: [ 'lan_source', (v) => (v == '' || match(v, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/)) ? null : 'must be an IPv4 address or CIDR' ]
+	cr_port: [ 'port', (v) => (match(v, /^[0-9]+$/) && +v >= voice.CWMP_CONNREQ_PORT.min && +v <= voice.CWMP_CONNREQ_PORT.max) ? null : 'must be a port number' ],
+	cr_username: [ 'username', (v) => voice.cwmp_field_ok('cr_username', v, true) ? null : 'printable ASCII without spaces' ],
+	cr_password: [ 'password', (v) => voice.cwmp_field_ok('cr_password', v, true) ? null : 'printable ASCII' ],
+	lan_source: [ 'lan_source', (v) => voice.cidr4_ok(v) ? null : 'must be an IPv4 address or CIDR' ]
 };
 
 const MAIN_FIELDS = {
-	datamodel: (v) => v in [ 'igd', 'device' ] ? null : 'must be igd or device',
+	datamodel: (v) => v in voice.CWMP_DATAMODELS ? null : `must be ${voice.one_of(voice.CWMP_DATAMODELS)}`,
 	interface: (v) => match(v, /^[A-Za-z0-9_]{1,15}$/) ? null : 'must be a logical interface name'
 };
 
 const IDENTITY_FIELDS = {
-	source: (v) => v in [ 'ri', 'manual', 'openwrt' ] ? null : 'must be ri, manual or openwrt',
+	source: (v) => v in voice.CWMP_IDENTITY_SOURCES ? null : `must be ${voice.one_of(voice.CWMP_IDENTITY_SOURCES)}`,
 	manufacturer: (v) => (length(v) <= 64 && match(v, /^[\x20-\x7e]*$/) && !match(v, /[<>&"]/)) ? null : 'invalid',
 	oui: (v) => (v == '' || match(v, /^[0-9A-Za-z]{1,6}$/)) ? null : 'up to 6 letters or hex digits',
 	product_class: (v) => (length(v) <= 64 && match(v, /^[A-Za-z0-9._ -]*$/)) ? null : 'invalid',
@@ -628,7 +612,7 @@ function set_acs(req) {
 
 	/* bounds of the mode this save ends in: set_mode in the same save
 	 * is only staged (rpcd session), which this cursor does not see */
-	let mode = (a.mode in MODES) ? a.mode : c.get(CCONF, 'main', 'mode');
+	let mode = (a.mode in voice.CWMP_MODES) ? a.mode : c.get(CCONF, 'main', 'mode');
 
 	for (let k, chk in ACS_FIELDS) {
 		if (a[k] == null) continue;
@@ -746,7 +730,7 @@ function set_account(req) {
 
 		values.instance = '' + (max + 1);
 		if (values.source == null) values.source = 'manual';
-		if (values.line == null) values.line = 'line0';
+		if (values.line == null) values.line = voice.DEFAULT_LINE;
 	}
 
 	/* never stage an empty password over a set one by accident: '' clears
@@ -869,7 +853,7 @@ function webphone_login() {
 		return err('package g2425g-voice is not installed');
 
 	let w = voice.validate_webphone(c.get_all(VCONF, 'webphone') ?? {}).value;
-	let rj = read_json(`${VSTATE}/render.json`);
+	let rj = read_json(voice.RENDER_FILE);
 
 	if (w.enabled != '1')
 		return err('the web phone is off (Settings > Phone > Web phone)');
@@ -879,8 +863,8 @@ function webphone_login() {
 	/* the secure websocket listens on the LAN address (any address when
 	 * the service binds to all): the page connects there, not to whatever
 	 * name the browser used for the web interface */
-	return { ok: true, username: 'webphone', password: w.password, host: rj.lan_ip ?? null, port: +w.port, extension: w.extension,
-		line_extension: w.line_extension };
+	return { ok: true, username: voice.WEBPHONE_USER, password: w.password, host: rj.lan_ip ?? null, port: +w.port, extension: w.extension,
+		line_extension: w.line_extension, ws_path: voice.WEBPHONE_WS_PATH };
 }
 
 function set_voice(req) {
@@ -914,12 +898,12 @@ function set_voice(req) {
 function set_line(req) {
 	let c = cursor();
 	let a = req.args ?? {};
-	let id = a.id ?? 'line0';
+	let id = a.id ?? voice.DEFAULT_LINE;
 	let values = {};
 
 	if (!c.load(VCONF))
 		return err('package g2425g-voice is not installed');
-	if (!match(id, /^line[0-9]$/))
+	if (!voice.valid_line(id))
 		return err('invalid line id', { id: 'line0..line9' });
 
 	for (let k in [ 'enabled', 'callerid_name', 'callerid_number', 'outgoing_account', 'hardware_dtmf', 'hotline' ])
@@ -948,7 +932,7 @@ function copy_firmware_from_stock() {
 	if (!access(DXS_EXTRACT, 'x'))
 		return err('package g2425g-dxs-extract is not installed');
 
-	let p = popen(`${DXS_EXTRACT} -o ${DXS_FW_DIR} 2>&1`);
+	let p = popen(`${DXS_EXTRACT} -o ${voice.DXS_FW_DIR} 2>&1`);
 
 	if (!p)
 		return err('cannot run g2425g-dxs-extract');
@@ -956,7 +940,7 @@ function copy_firmware_from_stock() {
 	let out = p.read('all') ?? '';
 	let rc = p.close();
 	let lines = filter(split(trim(out), '\n'), (l) => l != '');
-	let missing = filter(DXS_FW, (f) => !((stat(`${DXS_FW_DIR}/${f}`)?.size ?? 0) > 0));
+	let missing = firmware_missing();
 
 	if (rc != 0) {
 		/* g2425g-dxs-extract: 2 not found, 3 SHA-256 mismatch, else I/O */
@@ -987,15 +971,15 @@ function copy_firmware_from_stock() {
 function install_addon() {
 	if (!access(ADDON, 'x'))
 		return err('the voice add-on installer is missing');
-	if (access('/usr/sbin/asterisk'))
+	if (access(voice.ASTERISK_BIN))
 		return { ok: true, state: 'done', detail: 'Asterisk is already installed' };
 
-	let ad = read_json(ADDON_STATE);
+	let ad = read_json(voice.ADDON_STATE);
 
 	if ((ad?.state in [ 'starting', 'downloading', 'verifying', 'installing', 'restarting' ]) && addon_busy())
 		return { ok: true, state: ad.state, detail: ad.detail, busy: true };
 
-	system(`mkdir -p ${VSTATE}; printf '{"state":"starting","detail":"","time":%s}\\n' "$(date +%s)" > ${ADDON_STATE}`);
+	system(`mkdir -p ${voice.STATE_DIR}; printf '{"state":"starting","detail":"","time":%s}\\n' "$(date +%s)" > ${voice.ADDON_STATE}`);
 	/* setsid: survives rpcd; the script locks, one run at a time */
 	system(`setsid ${ADDON} install </dev/null >/dev/null 2>&1 &`);
 
@@ -1010,9 +994,9 @@ function call_log(req) {
 
 	let m = voice.validate_main(c.get_all(VCONF, 'main') ?? {}).value;
 	let st = call_log_state(m);
-	let limit = +(req.args?.limit ?? CALLS_MAX);
+	let limit = +(req.args?.limit ?? voice.CALL_LOG_MAX);
 
-	if (!(limit >= 1 && limit <= CALLS_MAX)) limit = CALLS_MAX;
+	if (!(limit >= 1 && limit <= voice.CALL_LOG_MAX)) limit = voice.CALL_LOG_MAX;
 
 	return { ok: true, ...st, calls: st.enabled ? slice(call_log_calls(), 0, limit) : [] };
 }
@@ -1022,8 +1006,8 @@ function call_log_seen() {
 	let t = newest?.time ?? 0;
 
 	if (t > calls_seen()) {
-		mkdir(VSTATE, 0700);
-		writefile(CALLS_SEEN, `${t}\n`);
+		mkdir(voice.STATE_DIR, voice.STATE_DIR_MODE);
+		writefile(voice.CALLS_SEEN, `${t}\n`);
 	}
 
 	return { ok: true, seen: calls_seen(), missed: 0 };
@@ -1033,7 +1017,7 @@ function clear_call_log() {
 	if (access(CALLLOG, 'x'))
 		system(`${CALLLOG} clear`);
 	else
-		for (let f in [ voice.CALL_LOG, voice.CALL_LOG_KEEP, CALLS_SEEN ])
+		for (let f in [ voice.CALL_LOG, voice.CALL_LOG_KEEP, voice.CALLS_SEEN ])
 			unlink(f);
 	calls_cache = null;
 
@@ -1043,7 +1027,7 @@ function clear_call_log() {
 const methods = {
 	status: { call: () => status() },
 
-	call_log: { args: { limit: 200 }, call: call_log },
+	call_log: { args: { limit: voice.CALL_LOG_MAX }, call: call_log },
 
 	call_log_seen: { call: () => call_log_seen() },
 
@@ -1061,10 +1045,10 @@ const methods = {
 	set_acs: {
 		args: {
 			url: 'url', username: 'username', password: 'password',
-			periodic_enable: false, periodic_interval: 3600,
+			periodic_enable: false, periodic_interval: 0,
 			verify_tls: false, ca_bundle: 'path', discovery: 'manual',
 			provisioning_code: 'code',
-			cr_port: 7547, cr_username: 'user', cr_password: 'pass', lan_source: 'ip',
+			cr_port: 0, cr_username: 'user', cr_password: 'pass', lan_source: 'ip',
 			datamodel: 'igd', interface: 'wan',
 			identity: {},
 			mode: 'mode',
@@ -1074,13 +1058,10 @@ const methods = {
 	},
 
 	set_account: {
+		/* every account field (types only), and the call's own options */
 		args: {
-			id: 'id', enabled: false,
-			registrar: 'host', registrar_port: 5060, proxy: 'host', proxy_port: 5060,
-			outbound_proxy: 'host', outbound_proxy_port: 5060, domain: 'host',
-			user: 'user', auth_user: 'user', password: 'pass', clear_password: false,
-			display_name: 'name', transport: 'udp', ip_version: 'auto', expiry: 3600, codec: [],
-			dtmf_mode: 'rfc4733', line: 'line0',
+			...voice.account_args(),
+			id: 'id', clear_password: false,
 			source: 'manual', sources: {}, keep_source: false,
 			commit: false
 		},
@@ -1090,7 +1071,7 @@ const methods = {
 	del_account: { args: { id: 'id', commit: false }, call: del_account },
 
 	set_voice: {
-		args: { enabled: false, config_source: 'generated', region: 'us', sip_port: 5060, rtp_start: 10000, rtp_end: 10200,
+		args: { enabled: false, config_source: 'generated', region: 'region', sip_port: 0, rtp_start: 0, rtp_end: 0,
 			bind: 'lan', test_extensions: false, lan_interface: 'lan', wan_interface: 'wan', call_log: false, call_log_keep: false, commit: false },
 		call: set_voice
 	},
@@ -1101,12 +1082,12 @@ const methods = {
 	},
 
 	set_softphone: {
-		args: { enabled: false, username: 'user', extension: '100', line_extension: '200', regenerate_password: false, commit: false },
+		args: { enabled: false, username: 'user', extension: 'ext', line_extension: 'ext', regenerate_password: false, commit: false },
 		call: set_softphone
 	},
 
 	set_webphone: {
-		args: { enabled: false, extension: '101', line_extension: '200', port: '8089', regenerate_password: false, commit: false },
+		args: { enabled: false, extension: 'ext', line_extension: 'ext', port: 'port', regenerate_password: false, commit: false },
 		call: set_webphone
 	},
 
@@ -1115,7 +1096,7 @@ const methods = {
 	},
 
 	set_line: {
-		args: { id: 'line0', enabled: false, callerid_name: 'name', callerid_number: 'num', outgoing_account: 'id', hardware_dtmf: false, hotline: 'num', commit: false },
+		args: { id: 'id', enabled: false, callerid_name: 'name', callerid_number: 'num', outgoing_account: 'id', hardware_dtmf: false, hotline: 'num', commit: false },
 		call: set_line
 	},
 

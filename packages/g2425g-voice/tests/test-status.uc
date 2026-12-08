@@ -84,7 +84,40 @@ const n = length(global.SPAWNS);
 ok(length(filter(global.SPAWNS, (c) => match(c, /^pidof /))) == 0, 'status: no pidof (processes from /proc)');
 ok(n <= 4, `status: at most 4 commands (${n})`);
 
+/* the rules and defaults Settings > Phone reads (the voice-ui contract) */
+ok(cat?.webphone?.defaults?.port == '8089' && join(',', cat?.webphone?.port_reserved ?? []) == '80,443,8088', 'status.catalog.webphone');
+ok(cat?.webphone?.user == 'webphone' && cat?.webphone?.ws_path == '/ws' && length(cat?.webphone?.test_extensions ?? []) == 2, 'status.catalog.webphone user, ws path, tests');
+ok(cat?.number_re == '^[0-9+*#]{1,32}$' && cat?.callerid_re == cat?.number_re && cat?.line_re == '^line[0-9]$', 'status.catalog: number and line regexes');
+ok(cat?.sip_port?.udp == '5060' && cat?.sip_port?.tls == '5061' && cat?.expiry?.min == 60 && cat?.expiry?.default == '3600', 'status.catalog: SIP port, expiry');
+ok(cat?.call_log_max == 200 && cat?.default_line == 'line0' && cat?.tone_default == 'us' && cat?.tataplay_user_re == '^50([0-9]{10})$',
+	'status.catalog: call log, line, tones, Tata Play user');
+ok('registrar' in (cat?.account_fields ?? []) && !('qualify' in (cat?.account_fields ?? [])), 'status.catalog.account_fields');
+ok(st.lines?.[0]?.device == 'EN75XX/0' && st.service?.line_device === true, 'status: line channel and device');
+ok(st.softphone?.port == 5060, 'status: softphone port, the main.sip_port default');
+ok(st.cwmp?.modes == null, 'status: no TR-069 rules without g2425g-cwmp');
+
 print(`status: ${n} commands: ${join(' | ', global.SPAWNS)}\n`);
 print(`status: ${length(global.UBUS_CALLS)} ubus calls: ${join(', ', global.UBUS_CALLS)}\n`);
+/* with g2425g-cwmp: its rules and choices, and the settings it runs with */
+global.UCI['g2425g-cwmp'] = {
+	main: { '.type': 'cwmp', mode: 'provision', auto_mode: 'provision', datamodel: 'bogus' },
+	acs: { '.type': 'acs', url: 'https://acs.example.net/x', periodic_enable: '1', verify_tls: '0' },
+	identity: { '.type': 'identity' }
+};
+{
+	const s2 = methods.status.call({ args: {} });
+	const cw = s2.cwmp;
+
+	ok(join(',', cw?.modes ?? []) == 'off,voice-only,provision,full', 'status.cwmp.modes');
+	ok(cw?.inform?.min == 30 && cw?.inform?.voice_only_min == 300 && cw?.inform?.max == 604800 && cw?.inform?.default == 3600, 'status.cwmp.inform');
+	ok(cw?.connreq_port?.default == 7547 && cw?.connreq_port?.max == 65535, 'status.cwmp.connreq_port');
+	ok(type(cw?.acs_url_re) == 'string' && match('https://acs.example.net/x', regexp(cw.acs_url_re)) != null, 'status.cwmp.acs_url_re');
+	ok(join(',', cw?.identity_sources ?? []) == 'ri,manual,openwrt' && cw?.identity_default == 'ri' && cw?.identity?.source == 'ri', 'status.cwmp identity');
+	ok(cw?.push_window_h == 6 && cw?.provision_wait == 300, 'status.cwmp: push window, provisioning wait');
+	ok(cw?.mode == 'provision' && cw?.provisioning?.waiting === true && cw?.provisioning?.done === false, 'status.cwmp: waiting for the login');
+	ok(cw?.datamodel == 'igd' && cw?.interface == 'wan' && cw?.acs?.discovery == 'manual', 'status.cwmp: settings normalised as the client runs them');
+	ok(cw?.acs?.verify_tls === false && cw?.acs?.periodic_enable === true && cw?.acs?.host == 'acs.example.net', 'status.cwmp.acs');
+}
+
 print(`g2425g-voice status: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);
