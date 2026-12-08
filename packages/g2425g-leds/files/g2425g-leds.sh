@@ -8,11 +8,17 @@
 # Writes only on change. While /var/run/leds-off exists (LED button) nothing
 # is touched, and everything is redrawn when it goes away. LEDs that a uci
 # "led" section in /etc/config/system configures are left to /etc/init.d/led.
+# "g2425g-leds off" turns the LEDs below off once and exits (the init
+# script's stop).
 
 . /usr/share/libubox/jshn.sh
 
 D=/sys/class/leds
 FLAG=/var/run/leds-off
+# the LEDs this poller drives, the one list of them
+LEDS="green:pon green:auth green:wan-online green:voip green:tel-1"
+# the phone's state, by the phone service's own rules (g2425g-voice)
+PHONE_STATE=/usr/libexec/g2425g-voice/phone-state
 CLAIMED=" $(uci -q show system | sed -n "s/.*\.sysfs='\(.*\)'$/\1/p" | tr '\n' ' ') "
 
 led() { # led <name> off|on|slow|fast
@@ -37,7 +43,9 @@ led() { # led <name> off|on|slow|fast
 }
 
 forget() {
-	for k in green_pon green_auth green_wan_online green_voip green_tel_1; do
+	local l k
+	for l in $LEDS; do
+		k=$(echo "$l" | tr -c 'a-z0-9\n' '_')
 		eval "S_$k="
 	done
 }
@@ -69,37 +77,22 @@ internet() {
 	fi
 }
 
-# a SIP account is registered and its server still answers: Asterisk keeps
-# a registration "Registered" until the next refresh (up to an hour) after
-# the link to the server is gone, so an account whose server contact stopped
-# answering OPTIONS (qualify, every 30 s) does not count (the same rule as
-# reachable() in g2425g.voice)
-voip_registered() {
-	{
-		asterisk -rx 'pjsip show contacts' 2>/dev/null
-		echo '--registrations--'
-		asterisk -rx 'pjsip show registrations' 2>/dev/null
-	} | awk '
-		$0 == "--registrations--" { regs = 1; next }
-		!regs && $1 == "Contact:" {
-			split($2, a, "/")
-			if ($4 == "Unavail") { if (!(a[1] in ok)) down[a[1]] = 1 }
-			else { ok[a[1]] = 1; delete down[a[1]] }
-			next
-		}
-		regs && $1 ~ /\/sips?:/ {
-			split($1, a, "/")
-			for (i = 2; i <= NF; i++)
-				if ($i == "Registered" && !(a[1] in down)) found = 1
-		}
-		END { exit !found }'
-}
-
+# VOIP: a SIP account is registered and its server still answers, TEL1:
+# line 0's hook and state, both from $PHONE_STATE (g2425g.voice: Asterisk
+# keeps a registration "Registered" until the next refresh after the link
+# to the server is gone; reachable() there decides when that counts)
 phone() {
-	local hook state voip=off tel=off
-	if pidof asterisk >/dev/null; then
-		set -- $(asterisk -rx 'en75xx show lines' 2>/dev/null | awk '$1 == "0" { print $4, $5; exit }')
-		hook=$1 state=$2
+	local k v registered hook state voip=off tel=off
+	if pidof asterisk >/dev/null && [ -x "$PHONE_STATE" ]; then
+		while IFS='=' read -r k v; do
+			case "$k" in
+			registered) registered=$v ;;
+			hook) hook=$v ;;
+			line) state=$v ;;
+			esac
+		done <<EOF
+$("$PHONE_STATE" 2>/dev/null)
+EOF
 		if [ -n "$hook" ]; then
 			if [ "$hook" = off ]; then
 				tel=slow
@@ -109,11 +102,18 @@ phone() {
 				tel=fast
 			fi
 		fi
-		voip_registered && voip=on
+		[ "$registered" = 1 ] && voip=on
 	fi
 	led green:voip $voip
 	led green:tel-1 $tel
 }
+
+if [ "$1" = off ]; then
+	for l in $LEDS; do
+		led "$l" off
+	done
+	exit 0
+fi
 
 n=0
 while :; do

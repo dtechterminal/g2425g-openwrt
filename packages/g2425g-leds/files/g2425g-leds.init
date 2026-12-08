@@ -11,13 +11,10 @@ start_service() {
 	procd_close_instance
 }
 
+# every LED the poller drives off (its list; LEDs a uci "led" section
+# configures stay as they are)
 stop_service() {
-	for led in green:pon green:auth green:wan-online green:voip green:tel-1; do
-		uci -q show system | grep -q "\.sysfs='$led'" && continue
-		[ -d "/sys/class/leds/$led" ] || continue
-		echo none > "/sys/class/leds/$led/trigger"
-		echo 0 > "/sys/class/leds/$led/brightness"
-	done
+	/usr/libexec/g2425g-leds off
 }
 
 service_triggers() {
