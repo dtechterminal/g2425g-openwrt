@@ -24,7 +24,12 @@ import * as fs from 'fs';
 import { cursor } from 'uci';
 import * as cwmp from 'g2425g.cwmp';
 
-const STATE = getenv('G2425G_OMCI_STATE') ?? '/var/run/g2425g-omci';
+/* omcid's state directory, the parent of the configuration images it
+ * keeps (g2425g.cwmp OLT_IMAGE_DIR, omcid's OMCI_STATE_DIR); tests move it
+ * with G2425G_OMCI_STATE */
+const IMAGES = cwmp.OLT_IMAGE_DIR;
+const STATE = getenv('G2425G_OMCI_STATE') ?? substr(IMAGES, 0, rindex(IMAGES, '/'));
+const IMAGE_DIR = `${STATE}/${substr(IMAGES, rindex(IMAGES, '/') + 1)}`;
 const TEST = getenv('G2425G_OMCI_TEST') == '1';
 
 /* a service command in the background; a failed wait (an inherited
@@ -64,11 +69,11 @@ if (fs.access(`${STATE}/pon-restart`)) {
  * (g2425g-cwmp: WAN, ACS); a new or changed one restarts it. Before the
  * service checks below: an image can come before the service. */
 {
-	let dir = `${STATE}/config-images`, seen = `${STATE}/config-images.seen`;
+	let dir = IMAGE_DIR, seen = `${IMAGE_DIR}.seen`;
 	let list = [];
 
 	for (let f in sort(fs.lsdir(dir) ?? [])) {
-		let st = match(f, /^image[0-9]$/) ? fs.lstat(`${dir}/${f}`) : null;
+		let st = match(f, regexp(cwmp.OLT_IMAGE_RE)) ? fs.lstat(`${dir}/${f}`) : null;
 
 		if (st?.type == 'file')
 			push(list, `${f}:${st.size}:${st.mtime}`);
@@ -152,10 +157,9 @@ let c = cursor();
 c.load('network');
 
 let w = c.get_all('network', 'wan');
-let base = (w?.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
 
-if (base != 'pon0') {
-	note('network.wan is not on the fibre port (pon0): OMCI service recorded, not applied');
+if (cwmp.wan_port(w) != cwmp.PON) {
+	note(`network.wan is not on the fibre port (${cwmp.PON}): OMCI service recorded, not applied`);
 	finish();
 }
 
@@ -199,7 +203,7 @@ if (w2 && w2.vid) {
 	conns.omci_2_wan2 = {
 		kind: 'ip',
 		addressing: w2.proto == 'static' ? 'static' : 'dhcp',
-		services: w2.service ?? 'VOIP',
+		services: w2.service,
 		vlan: `${w2.vid}`,
 		path: `OMCI VLAN ${w2.vid}`
 	};
@@ -213,7 +217,7 @@ c.foreach('network', 'interface', (s) => {
 	if (type(s.device) == 'string' && s['.name'] != 'wan') used[s.device] = s['.name'];
 });
 
-let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: 'pon0', wan: w, used });
+let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: cwmp.PON, wan: w, used });
 
 /* multicast arrives where the OLT's rules put it, which need not be the
  * IPTV connection's VLAN (on the reference OLT it is the Internet VLAN) */
@@ -269,7 +273,7 @@ for (let sid, o in plan.fw_rules)
 	put('firewall', sid, o);
 for (let iface in plan.zone_join) {
 	c.foreach('firewall', 'zone', function(z) {
-		if (z.name != 'wan')
+		if (!cwmp.wan_zone(z))
 			return;
 
 		let l = type(z.network) == 'array' ? z.network : (z.network ? split(z.network, ' ') : []);
@@ -292,7 +296,7 @@ if (plan.igmpproxy) {
 			if (s.direction == 'downstream' && s.network == 'lan') down = true;
 		});
 		put('igmpproxy', up ?? 'isp_upstream', { '.type': 'phyint', direction: 'upstream',
-			network: plan.igmpproxy.upstream, zone: 'wan' });
+			network: plan.igmpproxy.upstream, zone: cwmp.WAN_ZONE });
 		if (!up)
 			put('igmpproxy', 'isp_upstream', { '.type': 'phyint', altnet: [ '0.0.0.0/0' ] });
 		if (!down)

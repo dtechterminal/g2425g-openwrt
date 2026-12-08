@@ -10,6 +10,8 @@
 # rule the planner uses) and no DNS for the router. A second VLAN the owner set up some other
 # way (another VLAN, service or device) is left alone.
 
+# the old shipped plan, frozen on purpose: it must keep matching installs
+# from before the change, whatever the default (src/config.c) is now
 vid=$(uci -q get g2425g-omci.wan.wan2_vlan)
 [ "$vid" = 4052 ] && [ "$(uci -q get g2425g-omci.wan.wan2_service)" = IPTV ] || exit 0
 
@@ -21,6 +23,7 @@ case $table in '' | *[!0-9]*) exit 1 ;; esac
 uci set g2425g-omci.wan.wan2_service=VOIP
 uci commit g2425g-omci
 
+# pon0: the fibre port (g2425g.cwmp PON; ci/ssot.d/hw-fibre.sh)
 [ "$(uci -q get network.iptv.device)" = "pon0.$vid" ] || exit 0
 [ "$(uci -q get network.iptv.proto)" = dhcp ] || exit 0
 uci -q get network.voip >/dev/null && exit 0
