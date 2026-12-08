@@ -1,0 +1,2 @@
+# one file per topic: <slug>.tsv (rules, columns in ../ssot.sh) and
+# <slug>.plant (one planted copy per line that the rules must catch)
