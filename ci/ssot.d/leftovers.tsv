@@ -1,0 +1,6 @@
+# topic leftovers: what tiers 1-2 left in g2425g-cwmp's shell side.
+# The ACS URL check lives in cwmp-paths.sh acs_url_ok() (voice.valid_acs_url(),
+# checked by ci/ssot.d/tr069.sh and the package tests); an empty
+# main.interface means wan (voice.cwmp_settings(), the init's ${iface:-wan}).
+\[\[:space:\]\\	ACS URL check: cwmp-paths.sh acs_url_ok() (voice.valid_acs_url())	g2425g-cwmp/files/cwmp-paths.sh	packages/g2425g-cwmp/*	*[[:space:]\"\<\>\']*) exit 0 ;;
+main\.interface( 2>/dev/null)? *\|\| *echo wan	unset or empty main.interface is wan: voice.cwmp_settings() (shell: iface=$(uci -q get ...); ${iface:-wan})	-	packages/g2425g-cwmp/*	[ "$INTERFACE" = "$(uci -q get g2425g-cwmp.main.interface || echo wan)" ] || exit 0

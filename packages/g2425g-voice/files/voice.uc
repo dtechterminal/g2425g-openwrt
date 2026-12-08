@@ -396,7 +396,9 @@ export function valid_acs_url(v) {
 
 /* the host of a URL (an IPv6 literal with its brackets), or null */
 export function url_host(u) {
-	let m = match(u ?? '', /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^@\/]*@)?(\[[^]]+\]|[^]:\/?#[]+)/);
+	/* user info stops at the first / ? or #: an @ in the query or fragment
+	 * of a path-less URL is not a host separator */
+	let m = match(u ?? '', /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^@\/?#]*@)?(\[[^]]+\]|[^]:\/?#[]+)/);
 
 	return m ? m[2] : null;
 }

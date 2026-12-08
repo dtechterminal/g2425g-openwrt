@@ -4,6 +4,7 @@
 //   $STATE file names, and the shipped /etc/config/g2425g-cwmp (a static
 //   file: its values must be the code defaults the readers fall back to).
 // ARGV: <NAME=value lines of paths.sh as sh sees them> <config> <init>
+//       <fixtures/acs-urls.txt> <paths.sh acs_url_ok on each line: 1/0>
 'use strict';
 
 import * as fs from 'fs';
@@ -32,11 +33,21 @@ let want = {
 	STATE: P.state, DHCP_ACS_URL: P.dhcp_acs_url, FW_WAN: P.fw_wan, FW_LAN: P.fw_lan,
 	OLT_IMAGE_DIR: cwmp.OLT_IMAGE_DIR, PRECONFIG_DIR: cwmp.preconfig_dir(),
 	MODES: join(' ', voice.CWMP_MODES), MODE_DEFAULT: voice.CWMP_MODE_DEFAULT,
-	CONNREQ_PORT: '' + voice.CWMP_CONNREQ_PORT.default
+	CONNREQ_PORT: '' + voice.CWMP_CONNREQ_PORT.default, ACS_URL_MAX: '' + voice.ACS_URL_MAX
 };
 
 for (let k, v in want)
 	ok(sh[k] == v, `paths.sh ${k}=${sh[k]}, g2425g.voice/cwmp say ${v}`);
+
+/* paths.sh acs_url_ok() takes what voice.valid_acs_url() takes, minus a ' */
+let urls = split(rtrim(fs.readfile(ARGV[3]), '\n'), '\n'), got = split(ARGV[4], '\n');
+
+ok(length(urls) > 5 && length(urls) == length(got), `acs_url_ok answered every sample (${length(got)} of ${length(urls)})`);
+for (let i, u in urls) {
+	let want = voice.valid_acs_url(u) && index(u, "'") < 0;
+
+	ok(got[i] == (want ? '1' : '0'), `acs_url_ok(${u}) is ${got[i]}, voice.valid_acs_url says ${want}`);
+}
 
 /* the init names the state files the ucode side reads as $STATE/<name> */
 let init = fs.readfile(ARGV[2]);

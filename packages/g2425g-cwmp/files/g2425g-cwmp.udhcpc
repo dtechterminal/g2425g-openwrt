@@ -15,11 +15,13 @@ bound|renew) ;;
 *) exit 0 ;;
 esac
 
-# STATE, DHCP_ACS_URL, cwmp_running
+# STATE, DHCP_ACS_URL, cwmp_running, acs_url_ok
 . /usr/share/g2425g-cwmp/paths.sh
 
 [ "$(uci -q get g2425g-cwmp.acs.discovery)" = dhcp ] || exit 0
-[ "$INTERFACE" = "$(uci -q get g2425g-cwmp.main.interface || echo wan)" ] || exit 0
+# an unset or empty main.interface is wan, as in the init and cwmp_settings()
+iface=$(uci -q get g2425g-cwmp.main.interface)
+[ "$INTERFACE" = "${iface:-wan}" ] || exit 0
 [ -n "$opt43" ] || exit 0
 
 url=""
@@ -51,14 +53,8 @@ http://*|https://*) url="$raw" ;;
 	;;
 esac
 
-case "$url" in
-http://*|https://*) ;;
-*) exit 0 ;;
-esac
-# no blanks, quotes or angle brackets in a URL we hand on
-case "$url" in
-*[[:space:]\"\<\>\']*) exit 0 ;;
-esac
+# http(s), no blanks, quotes or angle brackets, not too long
+acs_url_ok "$url" || exit 0
 
 mkdir -p "$STATE"
 [ "$(cat "$DHCP_ACS_URL" 2>/dev/null)" = "$url" ] && exit 0
