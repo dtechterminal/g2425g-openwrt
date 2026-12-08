@@ -123,7 +123,7 @@ void config_defaults(struct config *cfg)
 	};
 
 	memset(cfg, 0, sizeof(*cfg));
-	snprintf(cfg->state_dir, sizeof(cfg->state_dir), "/var/run/g2425g-omci");
+	snprintf(cfg->state_dir, sizeof(cfg->state_dir), "%s", OMCI_STATE_DIR);
 	cfg->apply = 1;
 	cfg->reboot_action = 1;
 	cfg->omci_me_quirk = 1;
@@ -135,7 +135,7 @@ void config_defaults(struct config *cfg)
 	cfg->alarm_wan_down_bit = 0;
 	cfg->alarm_auth_fail_bit = 2;
 	snprintf(cfg->model, sizeof(cfg->model), "G-2425G-A");
-	cfg->router_uni[0] = 0x0101;
+	cfg->router_uni[0] = OMCI_ROUTER_UNI_DEFAULT;
 	cfg->nrouter_uni = 1;
 	cfg->internet_vlan = -1;
 	snprintf(cfg->internet_proto, sizeof(cfg->internet_proto), "pppoe");

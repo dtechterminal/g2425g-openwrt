@@ -185,7 +185,7 @@ static bool cfgimg_store(struct omci_ctx *ctx, uint16_t inst, const uint8_t *d, 
 
 	if (!ctx->cfg.state_dir[0])
 		return false;
-	snprintf(dir, sizeof(dir), "%s/config-images", ctx->cfg.state_dir);
+	snprintf(dir, sizeof(dir), "%s/" OMCI_CONFIG_IMAGES, ctx->cfg.state_dir);
 	mkdir(dir, 0700);
 	snprintf(tmp, sizeof(tmp), "%s/image%u.new", dir, inst);
 	snprintf(path, sizeof(path), "%s/image%u", dir, inst);

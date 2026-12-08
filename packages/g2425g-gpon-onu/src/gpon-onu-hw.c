@@ -1106,7 +1106,7 @@ static int onu_ndev_create(struct gpon_onu *o)
 	u8 addr[ETH_ALEN];
 	int ret;
 
-	nd = alloc_netdev(sizeof(struct onu_ndev), "pon0", NET_NAME_PREDICTABLE, ether_setup);
+	nd = alloc_netdev(sizeof(struct onu_ndev), G2425G_PON_NETDEV, NET_NAME_PREDICTABLE, ether_setup);
 	if (!nd)
 		return -ENOMEM;
 	((struct onu_ndev *)netdev_priv(nd))->o = o;
