@@ -296,6 +296,7 @@ stage_prepare() {
 	prepare_tree
 	prepare_feeds
 	check_updater_assets
+	check_cortex_depends
 	check_release_tag
 	prepare_files
 	prepare_config
@@ -511,6 +512,28 @@ deadman_minutes() {
 # and CORTEX_UPDATE_JS override the files (ci/test-lint.sh).
 CORTEX_UPDATE_UC=${CORTEX_UPDATE_UC:-$OPENWRT_DIR/feeds/cortex/packages/cortex-update/files/lib/cortex/update.uc}
 CORTEX_UPDATE_JS=${CORTEX_UPDATE_JS:-$OPENWRT_DIR/feeds/cortex/packages/luci-app-cortex/htdocs/luci-static/resources/cortex/update.js}
+# The Cortex UI needs packages outside LuCI itself (WireGuard for Settings >
+# VPN, the QR library). The diffconfig names them on its "# luci-app-cortex
+# depends:" line and selects each one; the feed's luci-app-cortex Makefile
+# must list each in LUCI_DEPENDS, so neither side can drop them alone.
+CORTEX_APP_MK=${CORTEX_APP_MK:-$OPENWRT_DIR/feeds/cortex/packages/luci-app-cortex/Makefile}
+check_cortex_depends() {
+	local dc=$TOP/configs/g2425g-test.diffconfig want deps p
+	want=$(sed -n 's/^# luci-app-cortex depends:[[:space:]]*//p' "$dc")
+	[ -n "$want" ] || die "configs/g2425g-test.diffconfig: no '# luci-app-cortex depends:' line"
+	[ -f "$CORTEX_APP_MK" ] || die "no $CORTEX_APP_MK (cortex feed not checked out)"
+	# LUCI_DEPENDS:= with any backslash continuation lines, as one line
+	deps=" $(sed -n '/^LUCI_DEPENDS[[:space:]]*:\?=/{:a;/\\$/{N;ba};s/\\\n/ /g;s/^LUCI_DEPENDS[[:space:]]*:\?=//;p}' "$CORTEX_APP_MK" | tr -s '[:space:]' ' ') "
+	for p in $want; do
+		grep -qx "CONFIG_PACKAGE_$p=y" "$dc" ||
+			die "configs/g2425g-test.diffconfig names $p for luci-app-cortex but does not select it (=y)"
+		case "$deps" in
+		*" +$p "*) ;;
+		*) die "luci-app-cortex LUCI_DEPENDS does not list +$p (the diffconfig says the Cortex UI needs it)" ;;
+		esac
+	done
+}
+
 check_updater_assets() {
 	local u=$CORTEX_UPDATE_UC asset sums board re head
 	[ -f "$u" ] || die "no $u (cortex feed not checked out)"
@@ -585,6 +608,7 @@ stage_lint() {
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
 	local ua="updater assets after the feeds"
 	if [ -f "$CORTEX_UPDATE_UC" ]; then check_updater_assets; check_release_tag; ua="updater assets"; fi
+	if [ -f "$CORTEX_APP_MK" ]; then check_cortex_depends; ua="$ua, UI depends"; fi
 	lint_contract
 	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract"
 }

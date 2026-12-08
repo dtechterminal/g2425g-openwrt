@@ -13,7 +13,8 @@ installer/install.sh installer/install-from-pc.ps1 README.md notes/install-guide
 notes/release-pipeline.md configs/files/lib/g2425g/flavour.sh
 packages/g2425g-voice/files/voice-paths.sh
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
-configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run"
+configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
+configs/g2425g-test.diffconfig"
 
 pass=0 fail=0
 fresh() {
@@ -31,9 +32,12 @@ export function parse_version(v) {
 EOF
 	# and the notes heading as the feed's cortex/update.js has it
 	printf '%s\n' "const NOTES_HEADING = \"## What's new\";" >"$tmp/t/update.js"
+	# and luci-app-cortex's dependencies as the feed's Makefile has them
+	printf '%s\n' 'LUCI_DEPENDS:=+luci-base +luci-theme-cortex +luci-proto-wireguard +luci-lib-uqr' \
+		'LUCI_PKGARCH:=all' >"$tmp/t/app.mk"
 }
 REL=test
-lint() { CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
+lint() { CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js CORTEX_APP_MK=$tmp/t/app.mk RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; sed 's/^/     /' "$tmp/out"; }
 expect_pass() { if lint; then ok "$1"; else bad "$1"; fi; }
@@ -71,6 +75,21 @@ expect_fail "updater BOARD is not DEVICE" "BOARD 'other,board'"
 
 fresh; sed -i "s/What's new/Changes/" "$tmp/t/update.js"
 expect_fail "update.js notes heading drifted" "NOTES_HEADING '## Changes'"
+
+fresh; sed -i 's/ +luci-proto-wireguard//' "$tmp/t/app.mk"
+expect_fail "luci-app-cortex dropped the WireGuard dependency" 'LUCI_DEPENDS does not list +luci-proto-wireguard'
+
+fresh; sed -i '/^CONFIG_PACKAGE_luci-proto-wireguard=y$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig dropped a package the UI needs" 'names luci-proto-wireguard for luci-app-cortex but does not select it'
+
+fresh; sed -i '/^# luci-app-cortex depends:/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig lost the UI dependency line" "no '# luci-app-cortex depends:' line"
+
+fresh; printf '%s\n' 'LUCI_DEPENDS:=+luci-base +luci-theme-cortex \' '	+luci-proto-wireguard \' '	+luci-lib-uqr' >"$tmp/t/app.mk"
+expect_pass "LUCI_DEPENDS over continuation lines"
+
+fresh; rm "$tmp/t/app.mk"
+expect_pass "no cortex feed yet: lint leaves the UI depends to prepare"
 
 fresh; REL=v2026.12.29; expect_pass "a v-tag release"
 fresh; REL=v2026.12.29-rc1; expect_fail "a tag the updater refuses" "not a v-tag the updater accepts"
