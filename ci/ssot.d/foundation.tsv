@@ -1,0 +1,7 @@
+# foundation: helpers of the luci-cortex feed's cortex-common package
+# (cortex.common: router seed and spread, HH:MM, the shared crontab lock)
+# and the UI's data.js links. The firmware tree uses the package; it must
+# not carry copies of its own.
+cortex-crontab\.lock	the shared crontab lock: luci-cortex cortex-common common.uc CRONTAB_LOCK	-	-	lockdir ??= '/var/lock/cortex-crontab.lock';
+function (router_seed|spread)\(	schedule seed and spread: luci-cortex cortex-common common.uc	-	-	export function router_seed(netdir) {
+static\.ui\.com/(asn|fingerprint)	ui.com images: luci-cortex cortex/data.js ispLogo(), FP_CDN	-	-	img: 'https://static.ui.com/asn/1_101x101.png'

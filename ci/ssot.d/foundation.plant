@@ -1,0 +1,2 @@
+const LOCK = '/var/lock/cortex-crontab.lock';
+function spread(seed, n) {
