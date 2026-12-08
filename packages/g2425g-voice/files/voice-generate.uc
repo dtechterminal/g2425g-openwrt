@@ -212,10 +212,12 @@ function iface_dns(conn, name, a4, a6) {
  * Keep voice_dns()'s rules in every dnsmasq instance's conf-dir
  * (/tmp/dnsmasq.<instance>.d). On a change dnsmasq restarts ("reload"
  * does not: procd only restarts it when its uci configuration changed),
- * and that takes a while with a large block list, so wait (at most 45 s)
- * until the first of the names answers: they are looked up right after
- * this. The old instance can still answer for a moment, so the wait is
- * on a voice name, not on dnsmasq.
+ * and that takes a while with a large block list, so wait (at most 45 s
+ * by the clock) until one of the names answers: they are looked up right
+ * after this. The old instance can still answer for a moment, so the wait
+ * is on a voice name, not on dnsmasq. Not every name resolves (a SIP
+ * domain often has no address), and the voice network's DNS may not
+ * answer for it at all: each lookup gets 2 s.
  */
 const DNS_CONF = 'g2425g-voice.conf';
 
@@ -238,13 +240,19 @@ function voice_dns_apply(text) {
 	if (!changed) return;
 	system('/etc/init.d/dnsmasq restart >/dev/null 2>&1');
 
-	let first = match(text, /server=\/([a-z0-9.-]+)\//);
+	let names = uniq(map(match(text, /server=\/[a-z0-9.-]+\//g) ?? [], (m) => substr(m[0], 8, -1)));
+	let end = time() + 45;
 
-	for (let i = 0; first && i < 45; i++) {
-		let p = fs.popen(`nslookup '${first[1]}' 127.0.0.1 2>/dev/null`, 'r');
-		let up = match(p?.read('all') ?? '', /\nName:/) != null;
+	while (length(names) && time() < end) {
+		let up = false;
 
-		p?.close();
+		for (let n in names) {
+			let p = fs.popen(`timeout 2 nslookup '${n}' 127.0.0.1 2>/dev/null`, 'r');
+
+			up = match(p?.read('all') ?? '', /\nName:/) != null;
+			p?.close();
+			if (up || time() >= end) break;
+		}
 		if (up) break;
 		sleep(1000);
 	}
@@ -263,7 +271,7 @@ function resolve(host) {
 
 	/* twice: the first lookup after boot can time out (cold cache) */
 	for (let i = 0; i < 2 && !r.v4 && !r.v6; i++) {
-		let p = fs.popen(`nslookup '${host}' 2>/dev/null`, 'r');
+		let p = fs.popen(`timeout 3 nslookup '${host}' 2>/dev/null`, 'r');
 		let named = false;
 
 		for (let l in split(p?.read('all') ?? '', '\n')) {
