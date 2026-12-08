@@ -38,9 +38,10 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
-#define HL		0x118u
-#define LOAD_ADDR	0x80002000u
-#define BOOTRAM_ADDR	0x81f00000u
+/* the HDR2 constants: common.h */
+#define HL		HDR2_LEN
+#define LOAD_ADDR	HDR2_LOAD_ADDR
+#define BOOTRAM_ADDR	HDR2_BOOTRAM
 #define TRAILER_MAX	0x100000u	/* slotwrite's limit for the trailer */
 #define BOOTRAM_MAX	(16u << 20)	/* unpacked bootram sanity bound */
 #define CH		(1u << 16)

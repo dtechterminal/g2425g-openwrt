@@ -1,6 +1,7 @@
 // rpcd ucode plugin: object "g2425g.slot" (Nokia G-2425G boot slots).
 //
-//   status                     -> { available, state, record{...}, deadman{...} }
+//   status                     -> { available, state, record{...}, deadman{...},
+//                                   max_fail, next_slot, default_slot }
 //   keep      { dry_run }      -> { ok, output, save_dir }   commit-slot1
 //   revert    { dry_run }      -> { ok, output, save_dir, rebooting }
 //                                 commit-slot0, then reboot into stock
@@ -9,6 +10,10 @@
 // state: "trial"     running slot B, the next boot is stock unless kept
 //        "committed" running slot B, OpenWrt is the default
 //        "unknown"   anything else
+// max_fail: failed starts before the bootloader returns to slot A;
+// next_slot / default_slot: 'A', 'B' or null, the slot the next boot and
+// the boots after it start (the bootloader boots next_active once, then
+// commit), so the web UI need not decode the record words.
 //
 // Every change goes through /usr/sbin/g2425g-bootflag, which checks its own
 // preconditions (slot B valid, stock still valid, records consistent) and
@@ -20,6 +25,8 @@ import { popen, readfile, writefile, access, unlink, mkdir } from 'fs';
 
 const BF = '/usr/sbin/g2425g-bootflag';
 const SAVE = '/root/g2425g-flag-save';
+/* tools/flash/common.h BOOT_FAIL_MAX (ci/ssot.d/release.sh checks it) */
+const BOOT_FAIL_MAX = 9;
 const WORDS = [ 'commit', 'next_active', 'image0_is_valid', 'image1_is_valid',
 		'boot_fail_num', 'active' ];
 
@@ -109,6 +116,11 @@ function state(w) {
 	return 'unknown';
 }
 
+/* boot-flag slot index -> 'A' (0, stock) | 'B' (1, OpenWrt) | null */
+function slot_name(i) {
+	return i == 0 ? 'A' : i == 1 ? 'B' : null;
+}
+
 function status() {
 	if (!access(BF, 'x'))
 		return { available: false };
@@ -119,7 +131,10 @@ function status() {
 		available: !!w,
 		state: state(w),
 		record: w,
-		deadman: deadman()
+		deadman: deadman(),
+		max_fail: BOOT_FAIL_MAX,
+		next_slot: w ? slot_name(w.next_active) : null,
+		default_slot: w ? slot_name(w.commit) : null
 	};
 }
 

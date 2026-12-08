@@ -106,6 +106,21 @@ int all_ff(const uint8_t *b, size_t n);
 void print_cstr(const uint8_t *b, size_t max);   /* quoted, escaped */
 int parse_u64(const char *s, uint64_t *out);
 
+/* The stock loader's HDR2 image: a 0x118-byte header (it hard-codes the
+ * length; a 256-byte tclinux header does not boot), the kernel loaded at
+ * HDR2_LOAD_ADDR, and the decompressor (bootram, from tools/add-bootram.py)
+ * at HDR2_BOOTRAM. tools/add-bootram.py and openwrt-patches 0002/0003 keep
+ * literal copies; ci/ssot.d/release.sh checks them against these. */
+#define HDR2_LEN        0x118u
+#define HDR2_LOAD_ADDR  0x80002000u
+#define HDR2_BOOTRAM    0x81f00000u
+
+/* The second-stage loader falls back to slot A once boot_fail_num reaches
+ * this (slti 9); bootflag refuses a change at or above it.
+ * configs/files/usr/share/rpcd/ucode/g2425g-slot.uc sends it to the web UI
+ * as max_fail (ci/ssot.d/release.sh checks the two). */
+#define BOOT_FAIL_MAX   9u
+
 /* Stock bootram copies the kernel to 0x80002000 + 4*len before decoding,
  * len = (kernel_len + 0x10118) & ~0xffff; above this it overwrites itself
  * (it lives at 0x81f00000). 0x5f0000 leaves room for its LZMA tables. */

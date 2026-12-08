@@ -34,8 +34,7 @@
 #define EXPECT_ERASESIZE  ERASE_BLK
 #define EXPECT_PART_OFFSET 0x2280000ull   /* checked if sysfs exposes it */
 
-#define HDR2_LEN        0x118u
-#define HDR2_LOAD_ADDR  0x80002000u
+/* HDR2_LEN, HDR2_LOAD_ADDR: common.h */
 
 static void usage(void)
 {

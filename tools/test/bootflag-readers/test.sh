@@ -111,6 +111,8 @@ if [ -x "$UCODE" ]; then
 		eq "rpcd ($v bootflag): trial record" \
 			"$(field "$j" "(d['available'], d['state'], d['record'])")" \
 			"(True, 'trial', {'commit': 0, 'next_active': 0, 'image0_is_valid': 1, 'image1_is_valid': 1, 'boot_fail_num': 1, 'active': 1, 'records_match': True})"
+		eq "rpcd ($v bootflag): trial: next and default start stock, limit 9" \
+			"$(field "$j" "(d['max_fail'], d['next_slot'], d['default_slot'])")" "(9, 'A', 'A')"
 	done
 	setw 0 1; setw 1 1
 	cp "$T/dev/mtd11" "$T/mtd11.save"
@@ -119,10 +121,12 @@ if [ -x "$UCODE" ]; then
 		j=$(slot $T/bf-$v)
 		eq "rpcd ($v bootflag): committed from the flag copy, records differ" \
 			"$(field "$j" "(d['state'], d['record']['commit'], d['record']['records_match'])")" "('committed', 1, False)"
+		eq "rpcd ($v bootflag): committed: next and default start OpenWrt" \
+			"$(field "$j" "(d['next_slot'], d['default_slot'])")" "('B', 'B')"
 	done
 	cp "$T/mtd11.save" "$T/dev/mtd11"
 	j=$(slot $T/bf-broken)
-	eq "rpcd (broken bootflag): unavailable, state unknown" "$(field "$j" "(d['available'], d['state'])")" "(False, 'unknown')"
+	eq "rpcd (broken bootflag): unavailable, state unknown" "$(field "$j" "(d['available'], d['state'], d['next_slot'], d['default_slot'])")" "(False, 'unknown', None, None)"
 else
 	echo "SKIP rpcd cases: no host ucode at $UCODE"
 fi
