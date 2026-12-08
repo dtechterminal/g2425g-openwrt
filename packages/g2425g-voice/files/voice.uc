@@ -81,7 +81,12 @@ export const DEFAULT_CODECS = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
  * Tata Play Fiber's landline server takes only G.711 (it answers PCMU even
  * to an offer that starts with EVS). Anything else: AMR-WB -> AMR-NB ->
  * G.711 (EVS is Jio/Airtel only so far). Codecs whose module is missing
- * (EVS is not in the voice add-on) are left out quietly. */
+ * (EVS is not in the voice add-on) are left out quietly.
+ * asns: the provider's public AS numbers, the one list of them (g2425g-ims
+ * picks its Jio profile with PROVIDERS.jio.asns). Jio (APNIC / PeeringDB /
+ * CAIDA, 2026-12): AS55836 Reliance Jio Infocomm Ltd (India, the
+ * fibre/fixed ASN), AS64049 Reliance Jio Infocomm Pte (Singapore),
+ * AS132410 Reliance Jio Infocomm Ltd. */
 export const PROVIDERS = {
 	jio: { label: 'Jio', codecs: [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ],
 		hosts: /(^|\.)jio\.com$/, asns: [ 55836, 64049, 132410 ], name: /jio/i },

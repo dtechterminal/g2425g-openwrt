@@ -29,7 +29,8 @@
 // never returned or stored). mask() is the ONLY way a secret is rendered.
 'use strict';
 
-// `asns` is Jio's public ASN list (ims-profiles.json `jio_asns`). Auto picks
+// `asns` is Jio's public ASN list (g2425g-voice PROVIDERS.jio.asns, numbers
+// or strings). Auto picks
 // jio ONLY for these; unknown, anything else or no list => standard.
 export function is_jio(asn, asns) {
 	if (asn == null || type(asns) != 'array') return false;
@@ -37,7 +38,7 @@ export function is_jio(asn, asns) {
 	// accept "AS55836" or "55836"
 	if (substr(s, 0, 2) == 'AS' || substr(s, 0, 2) == 'as')
 		s = substr(s, 2);
-	return (s in asns);
+	return (s in map(asns, (a) => '' + a));
 }
 
 // mode: 'off' | 'manual' | 'auto'
@@ -301,14 +302,14 @@ export function jio_pjsip_fragment(p) {
 // ---- impure boundary -------------------------------------------------------
 // Load the shipped profile table (ims-profiles.json). Kept separate so the
 // pure functions above stay testable without a filesystem.
-// Returns null when the file is missing, malformed or lacks the Jio profile or
-// the ASN list; callers must then fail loudly, never fall back silently.
+// Returns null when the file is missing, malformed or lacks the Jio profile;
+// callers must then fail loudly, never fall back silently.
 export function load_profiles(path) {
 	let fs = require('fs');
 	let txt = fs.readfile(path ?? '/usr/share/ucode/cortex/ims-profiles.json');
 	let p;
 	try { p = txt ? json(txt) : null; } catch (e) { return null; }
-	if (type(p?.profiles?.jio) != 'object' || type(p.jio_asns) != 'array')
+	if (type(p?.profiles?.jio) != 'object')
 		return null;
 	return p;
 }

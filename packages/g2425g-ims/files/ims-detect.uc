@@ -23,6 +23,7 @@ import { cursor } from 'uci';
 import { popen } from 'fs';
 import { connect } from 'ubus';
 import * as ims from 'cortex.ims';
+import * as voice from 'g2425g.voice';
 
 // Reverse an IPv4 for Team Cymru origin.asn.cymru.com.
 function cymru_name_v4(ip) {
@@ -60,15 +61,16 @@ function detect() {
 	let forced = uci.get('g2425g-ims', 'main', 'profile') ?? 'standard';
 	let src = uci.get('g2425g-ims', 'main', 'asn_source') ?? 'none';
 
-	// The Jio ASN list is owned by ims-profiles.json; auto mode cannot decide
-	// without it, so a missing/malformed file is reported, not papered over.
+	// The Jio ASN list is g2425g-voice's (PROVIDERS.jio.asns, the codec
+	// choice uses it too); auto mode cannot decide without it, so a missing
+	// list is reported, not papered over.
 	let asns = null;
 	if (mode == 'auto') {
-		asns = ims.load_profiles()?.jio_asns;
-		if (!asns) {
-			warn('g2425g-ims: ims-profiles.json missing or malformed\n');
+		asns = voice.PROVIDERS?.jio?.asns;
+		if (!length(asns)) {
+			warn('g2425g-ims: no Jio ASN list in g2425g-voice\n');
 			return { mode, profile: 'standard', is_jio: false, detection: src,
-				asn_masked: '(not detected)', error: 'ims-profiles.json missing or malformed' };
+				asn_masked: '(not detected)', error: 'no Jio ASN list in g2425g-voice' };
 		}
 	}
 

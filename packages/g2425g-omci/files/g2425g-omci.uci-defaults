@@ -6,12 +6,17 @@
 # DHCP default route took the Internet traffic away from PPPoE. Here an
 # install that still has the old default becomes a voice VLAN:
 # g2425g-omci.wan.wan2_service VOIP, network.iptv on that VLAN renamed
-# "voip" with its own routing table (1000 + VLAN, as the planner does)
-# and no DNS for the router. A second VLAN the owner set up some other
+# "voip" with its own routing table (g2425g-cwmp's voip_table(), the
+# rule the planner uses) and no DNS for the router. A second VLAN the owner set up some other
 # way (another VLAN, service or device) is left alone.
 
 vid=$(uci -q get g2425g-omci.wan.wan2_vlan)
 [ "$vid" = 4052 ] && [ "$(uci -q get g2425g-omci.wan.wan2_service)" = IPTV ] || exit 0
+
+# the table before any change: if ucode cannot say, nothing is touched and
+# the script stays for the next boot (uci-defaults keeps a failed one)
+table=$(ucode -e 'import { voip_table } from "g2425g.cwmp"; print(voip_table(ARGV[0]));' "$vid") || exit 1
+case $table in '' | *[!0-9]*) exit 1 ;; esac
 
 uci set g2425g-omci.wan.wan2_service=VOIP
 uci commit g2425g-omci
@@ -20,7 +25,6 @@ uci commit g2425g-omci
 [ "$(uci -q get network.iptv.proto)" = dhcp ] || exit 0
 uci -q get network.voip >/dev/null && exit 0
 
-table=$((1000 + vid))
 uci rename network.iptv=voip
 uci set network.voip.ip4table=$table
 uci set network.voip.ip6table=$table

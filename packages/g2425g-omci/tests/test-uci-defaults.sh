@@ -1,0 +1,73 @@
+#!/bin/sh
+# files/g2425g-omci.uci-defaults (the old IPTV default on the second fibre VLAN becomes
+# the voice VLAN) against a fake uci (fake/uci) and the real g2425g-cwmp
+# voip_table() through the host ucode.
+#   test-uci-defaults.sh HOST_UCODE_DIR
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+U=$1
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin" "$tmp/mods/g2425g"
+ln -s "$root/packages/g2425g-cwmp/files/cwmp.uc" "$tmp/mods/g2425g/cwmp.uc"
+ln -s "$root/packages/g2425g-voice/files/voice.uc" "$tmp/mods/g2425g/voice.uc"
+ln -s "$here/fake/uci" "$tmp/bin/uci"
+cat >"$tmp/bin/ucode" <<UC
+#!/bin/sh
+[ -n "\$FAKE_UCODE_FAIL" ] && exit 1
+LD_LIBRARY_PATH="$U/lib" exec "$U/bin/ucode" -L "$U/lib/ucode" -L "$tmp/mods" "\$@"
+UC
+chmod +x "$tmp/bin/ucode"
+
+# the VLAN the script migrates, from the script itself; its table is
+# 1000 + VLAN (cwmp.uc voip_table(), restated here as the test's oracle)
+vid=$(sed -n 's/^\[ "\$vid" = \([0-9]*\) \].*/\1/p' "$root/packages/g2425g-omci/files/g2425g-omci.uci-defaults")
+[ -n "$vid" ] || { echo "FAIL no VLAN test in the uci-defaults script"; exit 1; }
+want=$((1000 + vid))
+
+pass=0 fail=0
+ok() { pass=$((pass + 1)); echo "ok   $1"; }
+bad() { fail=$((fail + 1)); echo "FAIL $1"; }
+
+# a router from before the voice-VLAN default: that VLAN set up as IPTV
+old() {
+	sed "s/@VID@/$vid/g" >"$tmp/uci.json" <<'JSON'
+{
+ "g2425g-omci": [ [ "wan", "wan", { "wan2_vlan": "@VID@", "wan2_service": "IPTV" } ] ],
+ "network": [ [ "wan", "interface", { "proto": "pppoe", "device": "pon0.100" } ],
+              [ "iptv", "interface", { "proto": "dhcp", "device": "pon0.@VID@", "defaultroute": "1" } ] ],
+ "firewall": [ [ "zl", "zone", { "name": "lan", "network": [ "lan" ] } ],
+               [ "zw", "zone", { "name": "wan", "network": [ "wan", "wan6", "iptv" ] } ] ],
+ "igmpproxy": [ [ "up", "phyint", { "network": "iptv", "direction": "upstream" } ] ]
+}
+JSON
+}
+run() { (cd "$tmp" && FAKE_UCI="$tmp/uci.json" PATH="$tmp/bin:$PATH" sh "$root/packages/g2425g-omci/files/g2425g-omci.uci-defaults"); }
+get() { FAKE_UCI="$tmp/uci.json" "$here/fake/uci" -q get "$1" || true; }
+
+old
+if run; then
+	[ "$(get network.voip.ip4table)" = "$want" ] && [ "$(get network.voip.ip6table)" = "$want" ] &&
+		ok "iptv on VLAN $vid becomes voip with table $want (voip_table)" || bad "voip table: '$(get network.voip.ip4table)'"
+	[ "$(get network.voip.peerdns)" = 0 ] && [ -z "$(get network.voip.defaultroute)" ] && [ -z "$(get network.iptv.device)" ] &&
+		ok "voip: no DNS, no default route, iptv gone" || bad "voip options"
+	[ "$(get g2425g-omci.wan.wan2_service)" = VOIP ] && ok "wan2_service VOIP" || bad "wan2_service"
+	[ "$(get firewall.zw.network)" = "wan wan6 voip" ] && ok "wan zone lists voip" || bad "zone: $(get firewall.zw.network)"
+	[ "$(get igmpproxy.up.network)" = wan ] && ok "IGMP upstream on wan" || bad "igmpproxy: $(get igmpproxy.up.network)"
+else bad "migration exited $?"; fi
+
+# ucode cannot answer: nothing changes, the script stays (exit status != 0)
+old
+cp "$tmp/uci.json" "$tmp/before.json"
+if FAKE_UCODE_FAIL=1 run; then bad "ucode failure: exit 0 (uci-defaults would delete the script)"
+else cmp -s "$tmp/uci.json" "$tmp/before.json" && ok "ucode failure: nothing changed, script kept" || bad "ucode failure changed the config"; fi
+
+# another VLAN: left alone
+old
+sed -i "s/\"$vid\"/\"200\"/" "$tmp/uci.json"
+cp "$tmp/uci.json" "$tmp/before.json"
+run && cmp -s "$tmp/uci.json" "$tmp/before.json" && ok "VLAN 200: left alone" || bad "VLAN 200 changed"
+
+echo "uci-defaults: $pass passed, $fail failed"
+[ "$fail" = 0 ]
