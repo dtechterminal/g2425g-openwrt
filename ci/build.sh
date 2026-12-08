@@ -72,6 +72,14 @@ fi
 # update.uc release_base() builds the same URL on the box)
 release_url() { printf 'https://github.com/%s/releases/download/%s' "$REPO" "$1"; }
 BASE_URL=$(release_url "$RELEASE")
+# the static flash tools a release ships next to the images (built in
+# tools/flash; installer/install.sh pins each one as PIN_<tool>)
+TOOLS="slotcompose slotwrite bootflag"
+# the stock-shell install line for release URL $1 whose install.sh has
+# SHA-256 $2 (release notes and the README block)
+release_oneliner() {
+	printf 'cd /tmp && curl -kfsSLo i.sh %s/install.sh && echo "%s  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh\n' "$1" "$2"
+}
 # the release notes' section the box's update popup shows: cortex/update.js
 # NOTES_HEADING in the cortex feed must start the same (check_updater_assets)
 NOTES_HEADING="## What's new"
@@ -378,8 +386,8 @@ stage_bundle() {
 	rm -rf "$DIST"
 	mkdir -p "$DIST"
 	cp "$bin/$fac" "$bin/$sup" "$DIST/"
-	cp "$TOP/tools/flash/build/mipsel/slotcompose" "$TOP/tools/flash/build/mipsel/slotwrite" \
-	   "$TOP/tools/flash/build/mipsel/bootflag" "$DIST/"
+	local t
+	for t in $TOOLS; do cp "$TOP/tools/flash/build/mipsel/$t" "$DIST/"; done
 	local addon=
 	if [ "$FLAVOUR" = release ]; then
 		bundle_voice_addon "$sup"
@@ -387,12 +395,13 @@ stage_bundle() {
 	fi
 	file "$DIST/slotcompose" 2>/dev/null | grep -q 'MIPS.*statically linked' ||
 		{ command -v file >/dev/null && die "slotcompose is not a static MIPS binary"; }
-	ISHA=$(python3 "$TOP/ci/stamp.py" "$DIST" "$RELEASE" "$BASE_URL" "$fac")
 	# shellcheck disable=SC2086
-	(cd "$DIST" && sha256sum install.sh install-from-pc.sh install-from-pc.ps1 slotcompose slotwrite bootflag "$fac" "$sup" $addon > SHA256SUMS)
+	ISHA=$(python3 "$TOP/ci/stamp.py" "$DIST" "$RELEASE" "$BASE_URL" "$fac" $TOOLS)
+	# shellcheck disable=SC2086
+	(cd "$DIST" && sha256sum install.sh install-from-pc.sh install-from-pc.ps1 $TOOLS "$fac" "$sup" $addon > SHA256SUMS)
 	# the pins inside install.sh must be the published hashes
 	local name pin
-	for name in slotcompose slotwrite bootflag factory; do
+	for name in $TOOLS factory; do
 		pin=$(sed -n "s/^PIN_$name='\([0-9a-f]\{64\}\)'$/\1/p" "$DIST/install.sh")
 		grep -q "^$pin  " "$DIST/SHA256SUMS" || die "install.sh pin for $name is not in SHA256SUMS"
 	done
@@ -656,7 +665,7 @@ Read the [README](https://github.com/$REPO#readme) before installing.
 Log in to the **stock firmware's root shell** (telnet or SSH) and paste:
 
 \`\`\`
-cd /tmp && curl -kfsSLo i.sh $BASE_URL/install.sh && echo "$ISHA  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+$(release_oneliner "$BASE_URL" "$ISHA")
 \`\`\`
 
 The box needs internet access for this. \`-k\` is there because the stock curl
@@ -686,9 +695,9 @@ After the reboot open https://192.168.1.254/, set a password, and click
 
 \`\`\`
 cd /tmp
-for f in slotcompose slotwrite bootflag $fac SHA256SUMS; do curl -kfsSLO $BASE_URL/\$f; done
+for f in $TOOLS $fac SHA256SUMS; do curl -kfsSLO $BASE_URL/\$f; done
 grep -v -e install -e sysupgrade SHA256SUMS > s.sum && sha256sum -c s.sum
-chmod +x slotcompose slotwrite bootflag
+chmod +x $TOOLS
 ./bootflag show                              # commit=0 next_active=0 active=0
 ./slotcompose --check-stock /dev/mtd2
 ./slotcompose $fac /dev/mtd2 slotb.bin
@@ -715,7 +724,7 @@ Firmware, and a popup) and install it with one click. By hand: use
 | install.sh | installer for the stock firmware's shell |
 | install-from-pc.sh | offline helper for a Linux or macOS PC on the box's LAN |
 | install-from-pc.ps1 | the same for a Windows PC (PowerShell) |
-| slotcompose, slotwrite, bootflag | static MIPS tools the installer runs (source: tools/flash) |
+| ${TOOLS// /, } | static MIPS tools the installer runs (source: tools/flash) |
 | $fac | slot-B image without the stock loader (slotcompose adds the box's own) |
 | $sup | sysupgrade image for a box that already runs OpenWrt |
 | $VOICE_ADDON | voice add-on: Asterisk for the phone port (Settings > Phone installs it) |
@@ -735,9 +744,9 @@ stage_readme() {
 	[ -f "$DIST/install.sh" ] || die "run the bundle stage first"
 	local isha
 	isha=$(sha256sum "$DIST/install.sh" | cut -d' ' -f1)
-	python3 - "$TOP/README.md" "$RELEASE" "$BASE_URL" "$isha" <<'PYEOF'
+	python3 - "$TOP/README.md" "$RELEASE" "$BASE_URL" "$(release_oneliner "$BASE_URL" "$isha")" <<'PYEOF'
 import re, sys
-p, rel, url, sha = sys.argv[1:]
+p, rel, url, oneliner = sys.argv[1:]
 s = open(p).read()
 # the PC helpers go through GitHub's latest-release link: each release's
 # copy is pinned to that release, so they always install the newest one
@@ -746,7 +755,7 @@ block = f"""<!-- one-liner:begin (ci/build.sh readme) -->
 Release **{rel}**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh {url}/install.sh && echo "{sha}  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+{oneliner}
 ```
 
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Pin a release into the installer templates.
 
-usage: stamp.py DIST RELEASE BASE_URL FACTORY_NAME
+usage: stamp.py DIST RELEASE BASE_URL FACTORY_NAME TOOL...
 
-DIST holds the release files (slotcompose, slotwrite, bootflag and the
-factory image FACTORY_NAME). Writes, in this order:
+DIST holds the release files: the static tools TOOL... (ci/build.sh TOOLS:
+slotcompose slotwrite bootflag) and the factory image FACTORY_NAME. Writes,
+in this order:
 
   DIST/install.sh          installer/install.sh with RELEASE, BASE_URL, the
                            factory name and size, and the SHA-256 of every
@@ -42,8 +43,8 @@ def stamp(src, dst, values):
     os.chmod(dst, 0o755)
 
 
-def main(dist, release, base_url, factory):
-    files = ["slotcompose", "slotwrite", "bootflag", factory]
+def main(dist, release, base_url, factory, *tools):
+    files = [*tools, factory]
     for f in files:
         if not os.path.isfile(os.path.join(dist, f)):
             sys.exit(f"stamp: {dist}/{f} missing")
@@ -52,11 +53,10 @@ def main(dist, release, base_url, factory):
         "BASE_URL": base_url.rstrip("/"),
         "FACTORY": factory,
         "SIZE_factory": str(os.path.getsize(os.path.join(dist, factory))),
-        "SHA256_slotcompose": sha(os.path.join(dist, "slotcompose")),
-        "SHA256_slotwrite": sha(os.path.join(dist, "slotwrite")),
-        "SHA256_bootflag": sha(os.path.join(dist, "bootflag")),
         "SHA256_factory": sha(os.path.join(dist, factory)),
     }
+    for t in tools:
+        v[f"SHA256_{t}"] = sha(os.path.join(dist, t))
     inst = os.path.join(dist, "install.sh")
     stamp(os.path.join(TOP, "installer", "install.sh"), inst, v)
     v["SHA256_install"] = sha(inst)
@@ -68,6 +68,6 @@ def main(dist, release, base_url, factory):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
+    if len(sys.argv) < 6:
         sys.exit(__doc__)
     main(*sys.argv[1:])
