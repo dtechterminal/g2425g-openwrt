@@ -2,10 +2,13 @@
 --- transport
 [transport-ims-tls]
 type=transport
-protocol=tlsv1_2
+protocol=tls
 bind=[2001:db8::2]
 cipher=AES128-SHA256
-method=tlsv1_2
+method=sslv23
+verify_server=yes
+allow_wildcard_certs=yes
+ca_list_file=/etc/ssl/certs/ca-certificates.crt
 --- endpoint
 [ims-jio]
 type=endpoint
@@ -22,7 +25,7 @@ rtp_symmetric=yes
 force_rport=yes
 sdp_owner=JioCall
 from_user=fakeuser
-outbound_proxy=sip:[2001:db8::1]:5061;lr
+outbound_proxy=sip:[2001:db8::1]:5061\;lr
 aors=ims-jio
 outbound_auth=ims-jio-auth
 --- aor
@@ -39,12 +42,12 @@ password=FAKEPW
 [ims-jio]
 type=registration
 transport=transport-ims-tls
-outbound_proxy=sip:[2001:db8::1]:5061;lr
+outbound_proxy=sip:[2001:db8::1]:5061\;lr
 server_uri=sip:pcscf.example.net:5061
 client_uri=sip:fakeuser@ims.example.net
 outbound_auth=ims-jio-auth
 contact_user=fakeuser
-contact_header_params=+sip.instance="<urn:uuid:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE>";+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"
+contact_header_params=+sip.instance="<urn:uuid:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE>"\;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"
 100rel=require
 --- dialplan
 [ims-out]
@@ -54,15 +57,18 @@ exten => _X.,1,Set(NUM=${EXTEN})
  same => n,Set(PJSIP_HEADER(add,P-Preferred-Identity)=<sip:fakeuser@ims.example.net>)
  same => n,Dial(PJSIP/${NUM}@ims-jio)
 --- summary
-{ "registrar": "pcscf.example.net:5061", "proxy": "[2001:db8::1]:5061", "public_id_masked": "+*******00", "token_present": true, "cipher": "AES128-SHA256" }
+{ "registrar": "pcscf.example.net:5061", "proxy": "[2001:db8::1]:5061", "public_id_masked": "+*******00", "token_present": true, "cipher": "AES128-SHA256", "tls_method": "sslv23", "verify_server": true }
 === no-token
 --- transport
 [transport-ims-tls]
 type=transport
-protocol=tlsv1_2
+protocol=tls
 bind=::
 cipher=AES128-SHA256
-method=tlsv1_2
+method=sslv23
+verify_server=yes
+allow_wildcard_certs=yes
+ca_list_file=/etc/ssl/certs/ca-certificates.crt
 --- endpoint
 [ims-jio]
 type=endpoint
@@ -77,7 +83,7 @@ rtp_symmetric=yes
 force_rport=yes
 sdp_owner=JioCall
 from_user=fakeuser
-outbound_proxy=sip:pcscf.example.net:5068;lr
+outbound_proxy=sip:pcscf.example.net:5068\;lr
 aors=ims-jio
 outbound_auth=ims-jio-auth
 --- aor
@@ -94,7 +100,7 @@ password=FAKEPW
 [ims-jio]
 type=registration
 transport=transport-ims-tls
-outbound_proxy=sip:pcscf.example.net:5068;lr
+outbound_proxy=sip:pcscf.example.net:5068\;lr
 server_uri=sip:pcscf.example.net:5061
 client_uri=sip:fakeuser@ims.example.net
 outbound_auth=ims-jio-auth
@@ -109,4 +115,4 @@ exten => _X.,1,Set(NUM=${EXTEN})
  same => n,Set(PJSIP_HEADER(add,P-Preferred-Identity)=<sip:fakeuser@ims.example.net>)
  same => n,Dial(PJSIP/${NUM}@ims-jio)
 --- summary
-{ "registrar": "pcscf.example.net:5061", "proxy": "pcscf.example.net:5068", "public_id_masked": "**********************et", "token_present": false, "cipher": "AES128-SHA256" }
+{ "registrar": "pcscf.example.net:5061", "proxy": "pcscf.example.net:5068", "public_id_masked": "**********************et", "token_present": false, "cipher": "AES128-SHA256", "tls_method": "sslv23", "verify_server": true }

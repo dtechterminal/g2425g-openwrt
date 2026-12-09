@@ -34,6 +34,7 @@
 //   sip_env_text(vals)                           -> the sip.env hand-off text
 //   naptr_target(text) / srv_target(text)        -> Jio P-CSCF from nslookup
 //   codec_summary(profile)                       -> the codec line for status
+//   tls_method(min, max)                         -> pjsip transport method= | null
 //   jio_pjsip_fragment(p, jio)                   -> { transport, endpoint, aor,
 //                                                     auth, registration, dialplan }
 //
@@ -44,8 +45,12 @@
 
 import {
 	PROVIDERS, ASTERISK_CODEC, IN_NATIONAL, JIO_HOST_RE, IMS_ENDPOINT, IMS_CONTEXT,
-	IMS_RUN_DIR, SIP_ENV, IMS_ENV_FIELDS, IMS_INTERVAL, ims_interval, ETC_DIR, catalog
+	IMS_RUN_DIR, SIP_ENV, IMS_ENV_FIELDS, IMS_INTERVAL, ims_interval, ETC_DIR, catalog, esc
 } from 'g2425g.voice';
+// SIP over TLS facts g2425g-voice owns once fix/sip-tls is in (CA_BUNDLE,
+// SIP_TLS_METHOD); read through the namespace so this module still loads
+// with a g2425g-voice that does not export them yet.
+import * as voice from 'g2425g.voice';
 
 // The profile ids: the keys of ims-profiles.json's "profiles" (tests check
 // they match). DEFAULT_PROFILE is what every unknown case falls back to.
@@ -168,6 +173,30 @@ export const VOICE_PJSIP = `${ETC_DIR}/pjsip.conf`;
 export const IMS_ID = IMS_ENDPOINT;
 export const IMS_AUTH = `${IMS_ID}-auth`;
 const IMS_TRANSPORT = 'transport-ims-tls';
+
+// The pjsip transport's TLS settings. Asterisk's transport protocol= takes
+// only udp, tcp, tls, ws or wss; the TLS version goes in method=, which
+// takes ONE version (tlsv1_2, tlsv1_3) or sslv23 (pjproject: every
+// version; OpenSSL 3 at its default security level then allows TLS 1.2
+// and 1.3 only). 'default' and 'unspecified' mean TLS 1.0 only in pjsip.
+// The CA bundle is the one file ca-bundle installs (g2425g-voice depends
+// on it); the fallbacks are voice.uc's CA_BUNDLE and SIP_TLS_METHOD from
+// fix/sip-tls, for a g2425g-voice without them.
+const CA_BUNDLE = voice.CA_BUNDLE ?? '/etc/ssl/certs/ca-certificates.crt';
+const TLS_ANY = voice.SIP_TLS_METHOD ?? 'sslv23';
+
+// pjsip method= for a profile's tls.min_version and optional max_version,
+// or null when pjsip cannot say it. A minimum of 1.2 with no maximum is
+// TLS 1.2 and 1.3 (what the reference client did: OpenSSL with a minimum
+// only), so TLS 1.3 and its post-quantum key exchange (X25519MLKEM768,
+// OpenSSL's default first group) are offered for when the operator turns
+// them on.
+export function tls_method(min, max) {
+	if (min == '1.3' && (max == null || max == '1.3')) return 'tlsv1_3';
+	if (min == '1.2' && max == '1.2') return 'tlsv1_2';
+	if (min == '1.2' && (max == null || max == '1.3')) return TLS_ANY;
+	return null;
+}
 
 // The run directory (tmpfs, 0700): the hand-off file sip.env (g2425g-voice
 // SIP_ENV) and the provisioner's markers, which cortex.ims and the init
@@ -318,13 +347,15 @@ export function load_profiles(path) {
 // naming the first one ims-profiles.json lacks.
 function jio_wire(jio) {
 	let w = {
-		cipher: jio?.tls?.cipher_openssl, tls: jio?.tls?.min_version,
+		cipher: jio?.tls?.cipher_openssl, tls: tls_method(jio?.tls?.min_version, jio?.tls?.max_version),
 		sdp_owner: jio?.sdp?.owner_username, contact: jio?.sip_register?.contact_header_params,
 		headers: jio?.sip_invite?.headers, prack: jio?.sip_invite?.prack
 	};
 	for (let k, v in w)
 		if (k == 'headers' ? (type(v) != 'object' || !length(v)) : (type(v) != 'string' || v == ''))
 			return k;
+	// the server's certificate is checked unless the profile says false
+	w.verify = jio.tls.verify_server !== false;
 	return w;
 }
 
@@ -355,20 +386,26 @@ export function jio_pjsip_fragment(p, jio) {
 	let codecs = (type(p.codecs) == 'array' && length(p.codecs))
 		? p.codecs : map(PROVIDERS.jio.codecs, (c) => ASTERISK_CODEC[c] ?? c);
 	let bind = p.bind_ipv6 ? `[${p.bind_ipv6}]` : '::';
-	let tls = 'tlsv' + replace(w.tls, '.', '_');	// "1.2" -> tlsv1_2
 	// "<device-token>" in the profile's Contact parameters; a parameter
-	// that carries it is left out when there is no token
+	// that carries it is left out when there is no token. Values with ';'
+	// (Contact parameters, ;lr) go through g2425g-voice esc(): in
+	// pjsip.conf a bare ';' starts a comment and drops the rest of the line.
 	let contact_params = join(';', map(
 		filter(split(w.contact, ';'), (x) => token || index(x, '<device-token>') < 0),
 		(x) => replace(x, '<device-token>', () => token)));
 
+	// cipher= limits TLS 1.2 to the profile's suite; TLS 1.3 keeps
+	// OpenSSL's suites and groups. The certificate check matches the
+	// reference client (OpenSSL's host name check, which takes wildcards;
+	// pjsip alone refuses them, RFC 5922).
 	let transport =
 		`[${IMS_TRANSPORT}]\n` +
 		'type=transport\n' +
-		`protocol=${tls}\n` +
+		'protocol=tls\n' +
 		`bind=${bind}\n` +
 		`cipher=${w.cipher}\n` +
-		`method=${tls}\n`;
+		`method=${w.tls}\n` +
+		(w.verify ? `verify_server=yes\nallow_wildcard_certs=yes\nca_list_file=${CA_BUNDLE}\n` : 'verify_server=no\n');
 
 	let endpoint =
 		`[${IMS_ID}]\n` +
@@ -384,7 +421,7 @@ export function jio_pjsip_fragment(p, jio) {
 		'force_rport=yes\n' +
 		`sdp_owner=${w.sdp_owner}\n` +	// o=<owner> ... (username only; see notes)
 		`from_user=${p.auth_user}\n` +
-		`outbound_proxy=sip:${p.proxy};lr\n` +
+		`outbound_proxy=${esc(`sip:${p.proxy};lr`)}\n` +
 		`aors=${IMS_ID}\n` +
 		`outbound_auth=${IMS_AUTH}\n`;
 
@@ -404,12 +441,12 @@ export function jio_pjsip_fragment(p, jio) {
 		`[${IMS_ID}]\n` +
 		'type=registration\n' +
 		`transport=${IMS_TRANSPORT}\n` +
-		`outbound_proxy=sip:${p.proxy};lr\n` +
+		`outbound_proxy=${esc(`sip:${p.proxy};lr`)}\n` +
 		`server_uri=sip:${p.registrar}\n` +
 		`client_uri=sip:${p.public_id}\n` +
 		`outbound_auth=${IMS_AUTH}\n` +
 		`contact_user=${p.auth_user}\n` +
-		`contact_header_params=${contact_params}\n` +
+		`contact_header_params=${esc(contact_params)}\n` +
 		`100rel=${w.prack}\n`;
 
 	// Dialplan: India's national numbers (g2425g-voice IN_NATIONAL: the
@@ -433,7 +470,7 @@ export function jio_pjsip_fragment(p, jio) {
 			registrar: p.registrar, proxy: p.proxy,
 			public_id_masked: mask_msisdn(p.msisdn ?? p.public_id),
 			token_present: token != null,
-			cipher: w.cipher,
+			cipher: w.cipher, tls_method: w.tls, verify_server: w.verify,
 		}
 	};
 }

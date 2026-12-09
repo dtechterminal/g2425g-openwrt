@@ -227,7 +227,15 @@ ok(index(all, '+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"') >=
 ok(index(all, '+sip.instance="<urn:uuid:AAAAAAAA') >= 0, 'quirk: +sip.instance token');
 ok(index(all, 'contact_header_params=') >= 0, 'quirk: contact_header_params carries the tags');
 ok(index(all, 'cipher=AES128-SHA256') >= 0, 'quirk: legacy TLS cipher');
-ok(index(all, 'protocol=tlsv1_2') >= 0, 'quirk: TLS 1.2 transport');
+ok(index(frag.transport, '\nprotocol=tls\n') > 0 && index(all, 'protocol=tlsv') < 0, 'transport: protocol=tls (Asterisk takes udp/tcp/tls/ws/wss only)');
+ok(index(frag.transport, `\nmethod=${ims.tls_method(JIO.tls.min_version, JIO.tls.max_version)}\n`) > 0, 'transport: method= from the profile\'s TLS versions');
+ok(index(frag.transport, '\nverify_server=yes\nallow_wildcard_certs=yes\nca_list_file=/etc/ssl/certs/ca-certificates.crt\n') > 0 &&
+	index(frag.transport, 'ca_list_path') < 0, 'transport: server certificate checked against the CA bundle file');
+ok(frag.summary.tls_method == ims.tls_method(JIO.tls.min_version, JIO.tls.max_version) && frag.summary.verify_server === true, 'summary: TLS method and certificate check');
+// ';' starts a comment in pjsip.conf: the ;lr and the Contact parameters stay escaped
+ok(index(frag.endpoint, 'outbound_proxy=sip:[2001:db8::1]:5061\\;lr\n') >= 0 && index(frag.registration, 'outbound_proxy=sip:[2001:db8::1]:5061\\;lr\n') >= 0,
+	'escaping: outbound_proxy keeps ;lr');
+ok(index(frag.registration, '"\\;+g.3gpp.icsi-ref=') > 0 && match(frag.registration, /[^\\];/) == null, 'escaping: no bare ; in the registration');
 ok(index(all, 'P-Access-Network-Info)=GPON') >= 0, 'quirk: P-Access-Network-Info GPON');
 ok(index(all, 'P-Preferred-Identity)=') >= 0, 'quirk: P-Preferred-Identity');
 ok(index(all, 'username=FAKESERIAL0001') >= 0, 'quirk: Digest username = serial');
@@ -265,6 +273,25 @@ ok(ims.jio_pjsip_fragment({ auth_user: 'x' }).error != null, 'fragment rejects i
 	let alt = ims.jio_pjsip_fragment(rec, { ...JIO, sdp: { owner_username: 'Example' }, tls: { cipher_openssl: 'X', min_version: '1.3' } });
 	ok(index(alt.endpoint, '\nsdp_owner=Example\n') > 0 && index(alt.transport, '\ncipher=X\nmethod=tlsv1_3\n') > 0,
 		'fragment renders the profile\'s values');
+	let pin = ims.jio_pjsip_fragment(rec, { ...JIO, tls: { ...JIO.tls, max_version: '1.2' } });
+	ok(index(pin.transport, '\nprotocol=tls\n') > 0 && index(pin.transport, '\nmethod=tlsv1_2\n') > 0, 'profile max_version 1.2 pins TLS 1.2');
+	let nov = ims.jio_pjsip_fragment(rec, { ...JIO, tls: { ...JIO.tls, verify_server: false } });
+	ok(index(nov.transport, '\nverify_server=no\n') > 0 && index(nov.transport, 'ca_list_file') < 0 && nov.summary.verify_server === false,
+		'profile verify_server false: no certificate check');
+	let old_tls = ims.jio_pjsip_fragment(rec, { ...JIO, tls: { ...JIO.tls, min_version: '1.1' } });
+	ok(old_tls.error == 'ims-profiles.json has no Jio tls' && old_tls.transport == null, `profile with a TLS version pjsip cannot say => error (${old_tls.error})`);
+}
+
+// --- tls_method: the profile's TLS versions -> pjsip method= ---------------
+// sslv23 is pjproject's "every version" (OpenSSL 3 keeps TLS 1.2 and 1.3);
+// never 'default'/'unspecified' (TLS 1.0 only in pjsip)
+{
+	const ANY = voice.SIP_TLS_METHOD ?? 'sslv23';
+	ok(ims.tls_method('1.2') == ANY && ims.tls_method('1.2', '1.3') == ANY, 'tls_method: 1.2 and up => TLS 1.2 and 1.3');
+	ok(ims.tls_method('1.2', '1.2') == 'tlsv1_2', 'tls_method: 1.2 only');
+	ok(ims.tls_method('1.3') == 'tlsv1_3' && ims.tls_method('1.3', '1.3') == 'tlsv1_3', 'tls_method: 1.3 only');
+	ok(ims.tls_method('1.0') == null && ims.tls_method('1.1') == null && ims.tls_method(null) == null &&
+	   ims.tls_method('1.3', '1.2') == null && ims.tls_method('1.2', '1.1') == null, 'tls_method: anything else => null');
 }
 
 // --- golden: the Jio fragment is byte for byte what it was (tests/golden) ---

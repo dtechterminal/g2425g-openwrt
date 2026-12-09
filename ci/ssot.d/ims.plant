@@ -3,3 +3,5 @@
 	mkdir -p /var/run/g2425g-ims
 	' same => n,Set(NUM=${IF($["${NUM:0:1}" != "+" & ${LEN(${NUM})} = 10]?+91${NUM}:${NUM})})\n' +
 	ims_mode() { uci -q get g2425g-ims.main.mode || echo off; }
+	'protocol=tlsv1_2\n' +
+		'ca_list_path=/etc/ssl/certs\n';
