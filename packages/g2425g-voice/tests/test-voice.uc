@@ -514,6 +514,46 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(voice.voice_dns(cfg, { ...ifc, dns: [ '203.0.113.53; rm -rf /' ] }) == '', 'voice_dns: a server that is not an address is dropped');
 }
 
+/* voice_firewall: calls from a voice VLAN get in (documentation values) */
+{
+	let acc = { enabled: '1', registrar: 'sip.example.net', user: '5551234', auth_user: '5551234', password: 'x', transport: 'udp' };
+	let cfg = { main: { enabled: '1', wan_interface: 'voip' },
+		accounts: { sip0: acc, sip1: { ...acc, enabled: '0', transport: 'tcp' } } };
+	let ifc = { name: 'voip', device: 'eth9.100' };
+	let t = voice.voice_firewall(cfg, ifc);
+
+	ok(index(t, 'iifname "eth9.100" udp dport 5060 counter accept') >= 0, 'voice_firewall: SIP on the voice device');
+	ok(index(t, 'iifname "eth9.100" udp dport 10000-10200 counter accept') >= 0, 'voice_firewall: RTP range on the voice device');
+	ok(index(t, 'tcp dport') < 0, 'voice_firewall: a disabled account opens nothing');
+	ok(index(voice.voice_firewall({ ...cfg, accounts: { sip0: { ...acc, transport: 'tls' } } }, ifc), 'tcp dport 5061 ') >= 0,
+	   'voice_firewall: TLS is the SIP port + 1');
+	ok(voice.voice_firewall({ ...cfg, main: { enabled: '1', wan_interface: 'wan' } }, { ...ifc, name: 'wan' }) == '',
+	   'voice_firewall: nothing for the Internet connection');
+	ok(voice.voice_firewall({ ...cfg, main: { wan_interface: 'voip' } }, ifc) == '', 'voice_firewall: nothing with the phone service off');
+	ok(voice.voice_firewall({ ...cfg, accounts: {} }, ifc) == '' && voice.voice_firewall(cfg, null) == '',
+	   'voice_firewall: nothing without accounts or interface');
+	ok(voice.voice_firewall(cfg, { ...ifc, device: 'x"; flush ruleset' }) == '', 'voice_firewall: a device that is not a name is dropped');
+	ok(index(voice.VOICE_FW_INCLUDE, '/usr/share/nftables.d/chain-pre/input_wan/') == 0, 'voice_firewall: include in the WAN input chain');
+}
+
+/* the LAN softphone (a phone app's calling account): dials out like the
+ * handset and rings with the line on incoming calls */
+{
+	let acc = { enabled: '1', registrar: 'sip.example.net', user: '5551234', auth_user: '5551234', password: 'x',
+		transport: 'udp', line: 'line0' };
+	let base = { main: { enabled: '1' }, lines: { line0: { enabled: '1' } }, accounts: { sip0: acc },
+		softphone: { enabled: '1', password: 'fake-soft-pw', extension: '100', line_extension: '200', line: 'line0' } };
+	let ex = voice.render(base, { lan: { ip: '192.0.2.1', cidr: '192.0.2.0/24' } }).files['extensions.conf'];
+	let ctx = (name) => { let i = index(ex, `\n[${name}]\n`); let e = index(substr(ex, i + 2), '\n['); return substr(ex, i, e < 0 ? length(ex) : e + 2); };
+
+	ok(index(ctx('softphone'), 'include => line0-out\n') >= 0, 'softphone: dials out through the line\'s rules');
+	ok(index(ctx('from-sip0'), 'Set(T=&EN75XX/0)') >= 0 && index(ctx('from-sip0'), 'PJSIP_DIAL_CONTACTS(softphone)') >= 0 &&
+	   index(ctx('from-sip0'), 'Dial(${T:1},60)') >= 0, 'softphone: incoming calls ring it with the line');
+	ok(index(ctx('from-sip0'), 'n(none),Hangup(21)') >= 0, 'softphone: nothing signed in and no line: busy');
+	let noline = voice.render({ ...base, lines: {} }, { lan: { ip: '192.0.2.1', cidr: '192.0.2.0/24' } }).files['extensions.conf'];
+	ok(index(noline, 'include => line0-out') < 0, 'softphone: no line, no outgoing rules (tests only)');
+}
+
 /* qualify: off for a server that never answers OPTIONS */
 {
 	let acc = { enabled: '1', registrar: 'sip.example.net', user: '5551234', auth_user: '5551234', password: 'x', transport: 'udp' };

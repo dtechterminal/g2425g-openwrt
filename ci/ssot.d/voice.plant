@@ -42,3 +42,4 @@ const CALLS_MAX = 200;
 if (+v >= 60 && +v <= 86400) ok = true;
 let line = a.line != '' ? a.line : 'line0';
 const offer = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
+let fw = '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-voice.nft';
