@@ -177,6 +177,16 @@ expect_fail "dead-man text drifted in release-pipeline.md" 'release-pipeline.md 
 fresh; sed -i 's/^ADDON_KB=.*/ADDON_KB=lots/' "$tmp/t/packages/g2425g-voice/files/voice-paths.sh"
 expect_fail "ADDON_KB not a number" 'no ADDON_KB=N line'
 
+# TLS on OpenSSL (post-quantum key exchange): the diffconfig keeps every line
+fresh; sed -i 's/^CONFIG_LIBCURL_OPENSSL=y$/CONFIG_LIBCURL_MBEDTLS=y/' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "libcurl back on mbedTLS" "lacks 'CONFIG_LIBCURL_OPENSSL=y'"
+fresh; sed -i 's/^CONFIG_PACKAGE_libopenssl=y$/CONFIG_PACKAGE_libopenssl=m/' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "libopenssl back to the add-on" "lacks 'CONFIG_PACKAGE_libopenssl=y'"
+fresh; sed -i '/^CONFIG_PACKAGE_libustream-openssl=y$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "libustream-openssl dropped" "lacks 'CONFIG_PACKAGE_libustream-openssl=y'"
+fresh; sed -i '/^# CONFIG_PACKAGE_libustream-mbedtls is not set$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "libustream-mbedtls left to the target default" "lacks '# CONFIG_PACKAGE_libustream-mbedtls is not set'"
+
 fresh; rm "$tmp/t/update.uc"
 expect_pass "no cortex feed yet: lint leaves the updater names to prepare"
 
@@ -279,9 +289,10 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 	KEX=$(for k in $SSH_KEX; do echo "${k%%:*}"; done)
 	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1) [KEX name left out of dropbear]
 	# [FEEDS: the apk feed list's feed names, default OpenWrt ones; #name:
-	# commented out; "none": no list]
+	# commented out; "none": no list] [TLS: openssl (default), mbedtls
+	# (libcurl and ustream on mbedTLS) or nopq (libssl without ML-KEM)]
 	fixture() {
-		local fl=$1 key=$2 kl=$3 ubi=$4 drop=${5:-} feeds=${6:-base luci packages} r=$tmp/root bin=$ow/bin/targets/econet/en7528 f k
+		local fl=$1 key=$2 kl=$3 ubi=$4 drop=${5:-} feeds=${6:-base luci packages} tls=${7:-openssl} r=$tmp/root bin=$ow/bin/targets/econet/en7528 f k
 		fresh; rm -rf -- "$ow" "$r"
 		mkdir -p "$bin" "$ow/staging_dir/host/bin" "$tmp/t/tools/flash/build/mipsel"
 		ln -s "$(command -v unsquashfs)" "$ow/staging_dir/host/bin/unsquashfs4"
@@ -295,6 +306,14 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 		done
 		cp "$tmp/t/tools/flash/build/mipsel/bootflag" "$r/usr/sbin/g2425g-bootflag"
 		for k in $KEX; do [ "$k" = "$drop" ] || printf 'x\0%s\0' "$k"; done >"$r/usr/sbin/dropbear"
+		mkdir -p "$r/lib" "$r/usr/lib"
+		local grp=X25519MLKEM768 dep=libssl.so.3
+		[ "$tls" != nopq ] || grp=X25519
+		[ "$tls" != mbedtls ] || dep=libmbedtls.so.21
+		printf 'groups %s\n' "$grp" >"$r/usr/lib/libssl.so.3"
+		printf 'NEEDED %s\n' "$dep" >"$r/lib/libustream-ssl.so"
+		printf 'NEEDED %s\n' "$dep" >"$r/usr/lib/libcurl.so.4.8.0"
+		ln -s libcurl.so.4.8.0 "$r/usr/lib/libcurl.so.4"
 		printf 'RELEASE=test\nFLAVOUR=%s\n' "$fl" >"$r/etc/g2425g-release"
 		[ "$key" = 0 ] || echo 'ssh-ed25519 AAAAtest test' >"$r/etc/dropbear/authorized_keys"
 		if [ "$feeds" != none ]; then
@@ -361,6 +380,8 @@ PYEOF
 	check_fail release "check: dropbear without the curve25519 fallback" 'does not offer curve25519-sha256'
 	fixture release 0 0x400000 1 diffie-hellman-group14-sha256
 	check_fail release "check: dropbear without the group14 fallback" 'does not offer diffie-hellman-group14-sha256'
+	fixture release 0 0x400000 1 "" "" mbedtls; check_fail release "check: libcurl and ustream on mbedTLS" 'is not built on OpenSSL'
+	fixture release 0 0x400000 1 "" "" nopq; check_fail release "check: libssl without ML-KEM" 'does not offer X25519MLKEM768'
 elif [ -n "${CI:-}" ]; then
 	# CI installs squashfs-tools (test.yml, release.yml): a skip there would
 	# hide the image checks

@@ -24,7 +24,7 @@
 // Which P-CSCF names are Jio's is g2425g-voice's JIO_HOST_RE (ims.naptr_target,
 // ims.srv_target); the run directory's files are ims.RUN.
 //
-// ucode has no TLS, so curl (libcurl/mbedTLS, already in the image) does every
+// ucode has no TLS, so curl (libcurl/OpenSSL, already in the image) does every
 // HTTPS leg; ucode builds the requests, parses the responses and owns the
 // secrets in memory only. VERDICT (see notes): a pure-ucode HTTPS+XML+Digest
 // client is impractical (no TLS in ucode); ucode+curl is the lightest native

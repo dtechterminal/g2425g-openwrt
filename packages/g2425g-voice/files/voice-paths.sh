@@ -44,8 +44,9 @@ CALL_TRACE_METHODS="INVITE ACK CANCEL BYE UPDATE PRACK REFER INFO"
 CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 
 # the overlay space (KB) the voice add-on needs; ci/build.sh keeps the tar
-# under it
-ADDON_KB=8000
+# under it. The tar is about 4080 KB since libopenssl moved into the image
+# (it was 5940 KB with ADDON_KB 8000); the same 2060 KB margin on top.
+ADDON_KB=6140
 
 # the uci path of the one country the user picks at setup (ISO 3166-1
 # alpha-2): the single source of truth every country-derived setting is kept

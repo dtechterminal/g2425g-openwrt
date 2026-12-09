@@ -1,0 +1,6 @@
+# topic tls: TLS key exchange. libcurl, ustream (uhttpd, uclient-fetch, apk)
+# and Asterisk use OpenSSL with its default groups, which put the
+# post-quantum hybrid X25519MLKEM768 first (ci/build.sh TLS_CONFIG and
+# TLS_PQ_GROUP check the build). A curve or group list pinned in shipped
+# code would silently drop it, so none may be written anywhere.
+--curves([^a-z0-9_-]|$)|CURLOPT_SSL_EC_CURVES|set1_(groups|curves)(_list)?\(|ssl_ec_curves|^[[:space:]]*Groups[[:space:]]*=	TLS groups: OpenSSL default (X25519MLKEM768 first; ci/build.sh TLS_PQ_GROUP), never a pinned list	-	-	push(args, '--curves', 'X25519');

@@ -14,7 +14,7 @@ if (r.value.port in [ '80', '443', '8088' ])
 repo=$(uci -q get cortex-update.main.repo)
 base="https://github.com/$repo/releases/download/$release"
 release=$(sed -n 's/^RELEASE=//p' /etc/g2425g-release)
-ADDON_KB=8000
+ADDON_KB=6140
 	printf '{"state":"%s","detail":"%s","time":%s}\n' "$1" "$2" "$(date +%s)" > "$STATE_DIR/state.json.tmp"
 	for led in green:pon green:auth green:wan-online green:voip green:tel-1; do
 	for k in green_pon green_auth green_wan_online green_voip green_tel_1; do

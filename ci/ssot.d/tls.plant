@@ -1,0 +1,4 @@
+curl -s --curves X25519 https://example.net/
+curl_easy_setopt(c, CURLOPT_SSL_EC_CURVES, "X25519");
+	SSL_CTX_set1_groups_list(ctx, "X25519:P-256");
+Groups = X25519

@@ -29,7 +29,12 @@ CONFIG_LIBCURL_FTP=y
 CONFIG_LIBCURL_HTTP=y
 CONFIG_LIBCURL_HTTP2=y
 CONFIG_LIBCURL_HTTP_AUTH=y
-CONFIG_LIBCURL_MBEDTLS=y
+# TLS is OpenSSL (3.5) for libcurl and ustream: it offers the post-quantum
+# hybrid key exchange X25519MLKEM768 by default (mbedTLS 3.6 has no ML-KEM).
+# That covers DNS over HTTPS, TR-069, updates, IMS provisioning, uclient-fetch
+# and the web UI (uhttpd). ci/build.sh prepare_config checks these lines
+# survive defconfig and that the built OpenSSL has ML-KEM.
+CONFIG_LIBCURL_OPENSSL=y
 CONFIG_LIBCURL_PROXY=y
 CONFIG_LIBCURL_UNIX_SOCKETS=y
 CONFIG_LIBCURL_ZLIB=y
@@ -188,7 +193,8 @@ CONFIG_PACKAGE_kmod-sched-ets=y
 CONFIG_PACKAGE_kmod-udptunnel4=y
 CONFIG_PACKAGE_kmod-udptunnel6=y
 CONFIG_PACKAGE_kmod-wireguard=y
-CONFIG_PACKAGE_libatomic=m
+# libopenssl needs libatomic on mipsel (no 64-bit atomics)
+CONFIG_PACKAGE_libatomic=y
 CONFIG_PACKAGE_libcap=m
 CONFIG_PACKAGE_libcap-ng=y
 CONFIG_PACKAGE_libcurl=y
@@ -200,7 +206,8 @@ CONFIG_PACKAGE_liblucihttp=y
 CONFIG_PACKAGE_liblucihttp-ucode=y
 CONFIG_PACKAGE_libncurses=m
 CONFIG_PACKAGE_libnghttp2=y
-CONFIG_PACKAGE_libopenssl=m
+# in the image (libcurl, libustream-openssl, and the voice add-on's Asterisk)
+CONFIG_PACKAGE_libopenssl=y
 CONFIG_PACKAGE_libpj=m
 CONFIG_PACKAGE_libpjlib-util=m
 CONFIG_PACKAGE_libpjmedia=m
@@ -215,6 +222,12 @@ CONFIG_PACKAGE_librrd1=y
 CONFIG_PACKAGE_librt=y
 CONFIG_PACKAGE_libsqlite3=m
 CONFIG_PACKAGE_libstdcpp=m
+# uhttpd, uclient-fetch and apk's fetches use ustream's OpenSSL backend.
+# libustream-mbedtls is a target default package: without the "not set"
+# line defconfig keeps it (it conflicts with libustream-openssl).
+# luci-ssl is left out on purpose: it hard-depends on libustream-mbedtls.
+CONFIG_PACKAGE_libustream-openssl=y
+# CONFIG_PACKAGE_libustream-mbedtls is not set
 CONFIG_PACKAGE_libuuid=y
 CONFIG_PACKAGE_libxml2=m
 CONFIG_PACKAGE_luci=y
@@ -245,7 +258,6 @@ CONFIG_PACKAGE_luci-mod-system=y
 CONFIG_PACKAGE_luci-proto-ipv6=y
 CONFIG_PACKAGE_luci-proto-ppp=y
 CONFIG_PACKAGE_luci-proto-wireguard=y
-CONFIG_PACKAGE_luci-ssl=y
 CONFIG_PACKAGE_luci-theme-bootstrap=y
 CONFIG_PACKAGE_luci-theme-cortex=y
 CONFIG_PACKAGE_miniupnpd-nftables=y

@@ -102,6 +102,16 @@ VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-
 # binary must have each name (the image check).
 SSH_KEX="mlkem768x25519-sha256:MLKEM768 sntrup761x25519-sha512:SNTRUP761
 curve25519-sha256:CURVE25519 diffie-hellman-group14-sha256:DH_GROUP14_SHA256"
+# TLS: OpenSSL for libcurl and ustream, for its post-quantum hybrid key
+# exchange (X25519MLKEM768, on by default; mbedTLS has no ML-KEM). The
+# diffconfig must carry these lines (lint), defconfig must keep them
+# (prepare), the built OpenSSL must have ML-KEM (image, bundle) and the
+# image's libcurl and libustream must link it (check).
+TLS_CONFIG='CONFIG_PACKAGE_libopenssl=y
+CONFIG_PACKAGE_libustream-openssl=y
+# CONFIG_PACKAGE_libustream-mbedtls is not set
+CONFIG_LIBCURL_OPENSSL=y'
+TLS_PQ_GROUP=X25519MLKEM768
 
 log() { printf '\n### %s\n' "$*"; }
 die() { printf 'ci/build.sh: %s\n' "$*" >&2; exit 1; }
@@ -298,6 +308,8 @@ prepare_config() {
 	if grep -q '^CONFIG_PACKAGE_libopenssl=[ym]$' "$c"; then
 		grep -qx 'CONFIG_OPENSSL_WITH_DTLS=y' "$c" || die "libopenssl without DTLS: web phone calls would fail"
 	fi
+	# defconfig keeps libustream-mbedtls (a target default) unless told not to
+	check_tls_config "$c"
 	# defconfig drops a package it cannot find without a word: the web UI
 	# comes from the cortex feed
 	local p
@@ -355,6 +367,7 @@ stage_image() {
 	install -D -m 0755 "$TOP/tools/flash/build/mipsel/kernelwrite" "$OPENWRT_DIR/files/usr/sbin/g2425g-kernelwrite"
 	log "image"
 	owmake -j"$JOBS" || owmake -j1 V=s
+	check_openssl_pq
 }
 
 u32le() { od -An -tu4 -j "$2" -N4 "$1" | tr -d ' '; }
@@ -372,7 +385,7 @@ check_image() {
 	tar -xOf "$sup" "sysupgrade-$DEVICE/root" > "$tmp/root"
 	"$OPENWRT_DIR/staging_dir/host/bin/unsquashfs4" -no-progress -d "$tmp/r" "$tmp/root" \
 		etc/dropbear etc/uci-defaults etc/g2425g-release lib/preinit lib/g2425g/wifi-cal.sh usr/share/rpcd sbin/g2425g-deadman sbin/mtd usr/sbin \
-		etc/apk/repositories.d >/dev/null
+		etc/apk/repositories.d lib/libustream-ssl.so usr/lib/libssl.so.3 'usr/lib/libcurl.so*' >/dev/null
 	if [ "$FLAVOUR" = release ]; then
 		[ ! -e "$tmp/r/etc/dropbear/authorized_keys" ] || [ ! -s "$tmp/r/etc/dropbear/authorized_keys" ] ||
 			die "release image contains etc/dropbear/authorized_keys"
@@ -405,7 +418,13 @@ check_image() {
 		grep -aqF -- "${k%%:*}" "$tmp/r/usr/sbin/dropbear" ||
 			die "the image's dropbear does not offer ${k%%:*} (SSH_KEX)"
 	done
-	echo "rootfs: authorized_keys $( [ -s "$tmp/r/etc/dropbear/authorized_keys" ] && echo present || echo absent), overlay files present, dropbear key exchange: $(for k in $SSH_KEX; do printf '%s ' "${k%%:*}"; done)"
+	# TLS is OpenSSL with the post-quantum group (TLS_CONFIG)
+	grep -qa "$TLS_PQ_GROUP" "$tmp/r/usr/lib/libssl.so.3" 2>/dev/null ||
+		die "the image's libssl.so.3 does not offer $TLS_PQ_GROUP (or is missing)"
+	for f in lib/libustream-ssl.so usr/lib/libcurl.so.4; do
+		grep -qa 'libssl\.so\.3' "$tmp/r/$f" 2>/dev/null || die "the image's /$f is not built on OpenSSL (libssl.so.3)"
+	done
+	echo "rootfs: authorized_keys $( [ -s "$tmp/r/etc/dropbear/authorized_keys" ] && echo present || echo absent), overlay files present, dropbear key exchange: $(for k in $SSH_KEX; do printf '%s ' "${k%%:*}"; done), TLS on OpenSSL ($TLS_PQ_GROUP)"
 	rm -rf "$tmp"
 }
 
@@ -420,6 +439,7 @@ stage_bundle() {
 	local bin=$OPENWRT_DIR/bin/targets/$TARGET
 	local fac=$IMG_PREFIX-squashfs-factory.bin sup=$IMG_PREFIX-squashfs-sysupgrade.bin
 	stage_check "$fac" "$sup"
+	check_openssl_pq
 
 	log "bundle $RELEASE -> $DIST"
 	rm -rf "$DIST"
@@ -527,6 +547,27 @@ addon_kb() {
 	n=$(sed -n 's/^ADDON_KB=\([0-9][0-9]*\)$/\1/p' "$TOP/packages/g2425g-voice/files/voice-paths.sh")
 	[ -n "$n" ] || die "packages/g2425g-voice/files/voice-paths.sh: no ADDON_KB=N line"
 	echo "$n"
+}
+
+# check_tls_config FILE: FILE has every TLS_CONFIG line
+check_tls_config() {
+	local l
+	while IFS= read -r l; do
+		grep -qxF -- "$l" "$1" ||
+			die "${1#"$TOP"/} lacks '$l': libcurl and ustream must use OpenSSL ($TLS_PQ_GROUP key exchange)"
+	done <<<"$TLS_CONFIG"
+}
+
+# check_openssl_pq: the OpenSSL this build staged has ML-KEM and offers
+# TLS_PQ_GROUP by default
+check_openssl_pq() {
+	local h l
+	h=$(find "$OPENWRT_DIR"/staging_dir/target-*/usr/include/openssl -maxdepth 1 -name configuration.h 2>/dev/null | head -n 1)
+	[ -n "$h" ] || die "no OpenSSL configuration.h in the staging dir (build stage)"
+	! grep -q 'OPENSSL_NO_ML_KEM' "$h" || die "OpenSSL was built without ML-KEM ($h): no $TLS_PQ_GROUP"
+	l=$(find "$OPENWRT_DIR"/staging_dir/target-*/usr/lib -maxdepth 1 -name libssl.so.3 2>/dev/null | head -n 1)
+	[ -n "$l" ] && grep -qa "$TLS_PQ_GROUP" "$l" || die "the staged libssl.so.3 does not offer $TLS_PQ_GROUP"
+	echo "openssl: ML-KEM built in, $TLS_PQ_GROUP in the default groups"
 }
 
 # The release dead-man window in minutes. LIMIT in sbin/g2425g-deadman is
@@ -711,6 +752,7 @@ stage_lint() {
 	grep -q "dead-man $m min" "$TOP/notes/release-pipeline.md" ||
 		die "notes/release-pipeline.md does not say \"dead-man $m min\" (release LIMIT in sbin/g2425g-deadman)"
 	addon_kb >/dev/null
+	check_tls_config "$TOP/configs/g2425g-test.diffconfig"
 	grep -Eq "^UBI_AT=$UBI_AT_HEX([[:space:]]|\$)" "$TOP/installer/install.sh" ||
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
 	# the feed checks only on a feed at the pin: before prepare updates it,
@@ -725,7 +767,7 @@ stage_lint() {
 	[ ! -f "$OPENWRT_DIR/feeds.conf.default" ] || check_openwrt_feeds
 	check_ssh_kex "$TOP/configs/g2425g-test.diffconfig" configs/g2425g-test.diffconfig
 	check_ssh_kex_kept "$TOP/configs/debug.diffconfig" configs/debug.diffconfig
-	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract, own feeds off, SSH key exchange"
+	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, TLS on OpenSSL, $ua, slot contract, own feeds off, SSH key exchange"
 }
 
 # "## What's new in RELEASE": the commit subjects since the previous v* tag,
