@@ -3,6 +3,11 @@
 # (stages lint and base). Each case copies the files the checks read into
 # a scratch tree, breaks one thing and expects the lint to fail.
 set -euo pipefail
+# Each case names its own RELEASE. On a tag build CI also sets
+# GITHUB_REF_TYPE=tag, which makes build.sh treat RELEASE=test as a
+# release tag (check_release_tag): the v2026.12.31 build failed 11 cases
+# that way. The scratch builds are not that tag build.
+unset GITHUB_REF_TYPE GITHUB_REF_NAME
 
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
