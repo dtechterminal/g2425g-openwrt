@@ -147,17 +147,46 @@ fresh; sed -i '/= release \] && LIMIT=/d' "$tmp/t/configs/files/sbin/g2425g-dead
 expect_fail "release LIMIT line gone" "found 0"
 
 # --- feeds that are not OpenWrt's stay out of the image's apk feed list ---
+# (kconfig leaves a feed it is not told about on: CONFIG_FEED_<name> default y)
 fresh; sed -i '/^# CONFIG_FEED_cortex is not set$/d' "$tmp/t/configs/g2425g-test.diffconfig"
-expect_fail "diffconfig turns the cortex feed back on" "want '# CONFIG_FEED_cortex is not set'"
+expect_fail "diffconfig no longer turns the cortex feed off" "want '# CONFIG_FEED_cortex is not set'"
 
+# own_feeds_off: the same check prepare runs on .config after defconfig
 fresh; echo 'CONFIG_FEED_cortex=y' >>"$tmp/t/configs/g2425g-test.diffconfig"
-expect_fail "diffconfig has the cortex feed both off and on" "want '# CONFIG_FEED_cortex is not set'"
+expect_fail "diffconfig has the cortex feed both off and on" "CONFIG_FEED_cortex is on"
 
 fresh; echo 'src-git extra https://example.net/extra.git^deadbeefcafe' >>"$tmp/t/configs/feeds.conf"
 expect_fail "a new feed of our own, not off in the diffconfig" "want '# CONFIG_FEED_extra is not set'"
 
+# "ours" goes by feed name, not by URL: another repository under OpenWrt's
+# GitHub is still not published on downloads.openwrt.org
 fresh; echo 'src-git oldpackages https://github.com/openwrt/oldpackages.git^deadbeefcafe' >>"$tmp/t/configs/feeds.conf"
-expect_pass "a new OpenWrt feed stays in the apk feed list"
+expect_fail "a feed downloads.openwrt.org does not publish, from OpenWrt's GitHub" "want '# CONFIG_FEED_oldpackages is not set'"
+
+# and an upstream feed taken from git.openwrt.org instead stays in the list
+fresh; sed -i 's|^src-git packages https://github.com/openwrt/packages.git|src-git packages https://git.openwrt.org/feed/packages.git|' "$tmp/t/configs/feeds.conf"
+grep -q '^src-git packages https://git.openwrt.org/' "$tmp/t/configs/feeds.conf" &&
+	expect_pass "an upstream feed from git.openwrt.org stays in the apk feed list" ||
+	{ echo "sed did not change feeds.conf" >"$tmp/out"; bad "an upstream feed from git.openwrt.org stays in the apk feed list"; }
+
+# OPENWRT_FEEDS against the tree's feeds.conf.default (lint checks it when
+# the tree is there; a fixture of the upstream file here)
+fdefault() {
+	mkdir -p "$tmp/t/openwrt"
+	cat >"$tmp/t/openwrt/feeds.conf.default" <<'EOF2'
+src-git packages https://git.openwrt.org/feed/packages.git
+src-git luci https://git.openwrt.org/project/luci.git
+src-git routing https://git.openwrt.org/feed/routing.git
+src-git telephony https://git.openwrt.org/feed/telephony.git
+src-git video https://github.com/openwrt/video.git
+#src-git targets https://github.com/openwrt/targets.git
+EOF2
+}
+fresh; fdefault; expect_pass "OPENWRT_FEEDS matches the tree's feeds.conf.default"
+fresh; fdefault; echo 'src-git extras https://git.openwrt.org/feed/extras.git' >>"$tmp/t/openwrt/feeds.conf.default"
+expect_fail "upstream adds a feed that OPENWRT_FEEDS lacks" 'is not the feed list of'
+fresh; fdefault; sed -i '/^src-git video /d' "$tmp/t/openwrt/feeds.conf.default"
+expect_fail "upstream drops a feed that OPENWRT_FEEDS still has" 'is not the feed list of'
 
 # --- FLAVOUR=dev needs a key, checked before prepare changes anything ---
 run() { "$@" >"$tmp/out" 2>&1; }
@@ -197,7 +226,7 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 		printf 'bootflag fixture\n' >"$tmp/t/tools/flash/build/mipsel/bootflag"
 		mkdir -p "$r/etc/dropbear" "$r/etc/uci-defaults" "$r/lib/preinit" "$r/sbin" \
 			"$r/usr/sbin" "$r/usr/share/rpcd/ucode" "$r/usr/share/rpcd/acl.d"
-		for f in etc/uci-defaults/99-g2425g-slotb-test lib/preinit/15_early_ssh sbin/g2425g-deadman \
+		for f in etc/uci-defaults/99-g2425g-slotb-test etc/uci-defaults/93-g2425g-apk-feeds lib/preinit/15_early_ssh sbin/g2425g-deadman \
 			usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json; do
 			echo x >"$r/$f"
 		done
@@ -249,7 +278,12 @@ PYEOF
 	fixture dev 0 0x400000 1; check_fail release "check: stamp flavour differs" 'is not test (release)'
 	fixture release 0 0x400000 1 "base cortex luci"; check_fail release "check: apk feed list names the cortex feed" 'names feed cortex'
 	fixture release 0 0x400000 1 "base #cortex luci"; check_pass release "check: cortex feed commented out in the apk feed list"
-	fixture release 0 0x400000 1 none; check_pass release "check: image without an apk feed list"
+	fixture release 0 0x400000 1 none; check_fail release "check: image without an apk feed list" 'has no /etc/apk/repositories.d/distfeeds.list'
+	fixture release 0 0x400000 1; rm -f "$tmp/root/etc/uci-defaults/93-g2425g-apk-feeds"
+	mksquashfs "$tmp/root" "$tmp/rootfs" -noappend -all-root -quiet >/dev/null
+	mkdir -p "$tmp/sup/sysupgrade-$DEV"; cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
+	tar -C "$tmp/sup" -cf "$ow/bin/targets/econet/en7528/$PFX-sysupgrade.bin" "sysupgrade-$DEV"; rm -rf -- "$tmp/sup"
+	check_fail release "check: image without the target-feed script" 'image is missing /etc/uci-defaults/93-g2425g-apk-feeds'
 else
 	echo "skip check-stage fixtures (mksquashfs/unsquashfs not installed)"
 fi

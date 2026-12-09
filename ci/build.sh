@@ -50,11 +50,11 @@ set -euo pipefail
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 cd "$TOP"
 
-# OpenWrt's own repositories on GitHub: the base (OPENWRT_URL) and the feeds
-# downloads.openwrt.org publishes packages for. A feed in configs/feeds.conf
-# from anywhere else is this build's own (own_feeds).
-OPENWRT_GH=https://github.com/openwrt
-OPENWRT_URL=${OPENWRT_URL:-$OPENWRT_GH/openwrt.git}
+OPENWRT_URL=${OPENWRT_URL:-https://github.com/openwrt/openwrt.git}
+# The feeds downloads.openwrt.org publishes packages for: the feeds of
+# OpenWrt's feeds.conf.default (check_openwrt_feeds), by name. Any other
+# feed in configs/feeds.conf is this build's own (own_feeds).
+OPENWRT_FEEDS="packages luci routing telephony video"
 OPENWRT_BASE=43276866f7fd98951943de8110351b317e382f82
 DEVICE=nokia_g-2425g
 TARGET=econet/en7528
@@ -293,11 +293,7 @@ prepare_config() {
 		grep -qx "$p" "$c" || die "${p%=y} is not in the image after defconfig (cortex feed not installed?)"
 	done
 	# and the image's apk feed list leaves out the feeds that are ours
-	local own
-	own=$(own_feeds)
-	for p in $own; do
-		! grep -q "^CONFIG_FEED_$p=" "$c" || die "CONFIG_FEED_$p is on after defconfig: the image's apk feed list would name feed $p"
-	done
+	own_feeds_off "$c" "after defconfig"
 	log "config: $(grep -c '^CONFIG_PACKAGE_.*=y$' "$c") packages in the image, $(grep -c '^CONFIG_PACKAGE_.*=m$' "$c" || true) as modules"
 }
 
@@ -305,6 +301,7 @@ stage_prepare() {
 	stage_lint
 	need_dev_key
 	prepare_tree
+	check_openwrt_feeds
 	prepare_feeds
 	check_updater_assets
 	check_cortex_depends
@@ -373,20 +370,20 @@ check_image() {
 	fi
 	grep -qx "RELEASE=$RELEASE" "$tmp/r/etc/g2425g-release" && grep -qx "FLAVOUR=$FLAVOUR" "$tmp/r/etc/g2425g-release" ||
 		die "the image's /etc/g2425g-release is not $RELEASE ($FLAVOUR)"
-	for f in etc/uci-defaults/99-g2425g-slotb-test lib/preinit/15_early_ssh sbin/g2425g-deadman \
+	for f in etc/uci-defaults/99-g2425g-slotb-test etc/uci-defaults/93-g2425g-apk-feeds lib/preinit/15_early_ssh sbin/g2425g-deadman \
 	         usr/sbin/g2425g-bootflag usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json; do
 		[ -s "$tmp/r/$f" ] || die "image is missing /$f"
 	done
 	# apk on the box reads this list; a feed downloads.openwrt.org does not
-	# have is a 404 on every "apk update" (own_feeds)
+	# have is a 404 on every "apk update" (own_feeds; the target feed line is
+	# commented out on the box by uci-defaults/93-g2425g-apk-feeds)
 	df=$tmp/r/etc/apk/repositories.d/distfeeds.list
+	[ -s "$df" ] || die "image has no /etc/apk/repositories.d/distfeeds.list (apk feed list)"
 	own=$(own_feeds)
-	if [ -f "$df" ]; then
-		for n in $own; do
-			! grep -Eq "^[^#].*/$n/packages\.adb\$" "$df" ||
-				die "the image's apk feed list (/etc/apk/repositories.d/distfeeds.list) names feed $n, which downloads.openwrt.org does not have"
-		done
-	fi
+	for n in $own; do
+		! grep -Eq "^[^#].*/$n/packages\.adb\$" "$df" ||
+			die "the image's apk feed list (/etc/apk/repositories.d/distfeeds.list) names feed $n, which downloads.openwrt.org does not have"
+	done
 	cmp -s "$tmp/r/usr/sbin/g2425g-bootflag" "$TOP/tools/flash/build/mipsel/bootflag" ||
 		die "the image's g2425g-bootflag is not this build's bootflag"
 	echo "rootfs: authorized_keys $( [ -s "$tmp/r/etc/dropbear/authorized_keys" ] && echo present || echo absent), overlay files present"
@@ -556,8 +553,8 @@ check_cortex_depends() {
 	done
 }
 
-# The feeds of configs/feeds.conf that are not OpenWrt's (the Cortex UI).
-# OpenWrt writes one apk feed line per enabled feed into the image
+# The feeds of configs/feeds.conf that downloads.openwrt.org does not
+# publish (not in OPENWRT_FEEDS; today the Cortex UI). OpenWrt writes one apk feed line per enabled feed into the image
 # (CONFIG_FEED_<name>, include/feeds.mk FeedSourcesAppendAPK), all under
 # downloads.openwrt.org, which has no packages for ours: every "apk update"
 # on the box would fail on it. The diffconfig turns each one off with
@@ -565,15 +562,38 @@ check_cortex_depends() {
 # stay as they are.
 own_feeds() {
 	[ -f "$TOP/configs/feeds.conf" ] || die "no configs/feeds.conf"
-	awk -v gh="$OPENWRT_GH/" '$1 ~ /^src-/ && index($3, gh) != 1 { print $2 }' "$TOP/configs/feeds.conf"
+	awk -v up=" $OPENWRT_FEEDS " '$1 ~ /^src-/ && index(up, " " $2 " ") == 0 { print $2 }' "$TOP/configs/feeds.conf"
+}
+# own_feeds_off CONFIG WHAT: no feed of ours is on in kconfig file CONFIG
+# (the diffconfig in lint, .config after defconfig in prepare)
+own_feeds_off() {
+	local n own
+	own=$(own_feeds)
+	for n in $own; do
+		! grep -q "^CONFIG_FEED_$n=" "$1" ||
+			die "$2: CONFIG_FEED_$n is on, so the image's apk feed list would name feed $n, which downloads.openwrt.org does not have"
+	done
 }
 check_own_feeds() {
 	local dc=$TOP/configs/g2425g-test.diffconfig n own
 	own=$(own_feeds)
 	for n in $own; do
-		grep -qx "# CONFIG_FEED_$n is not set" "$dc" && ! grep -q "^CONFIG_FEED_$n=" "$dc" ||
+		grep -qx "# CONFIG_FEED_$n is not set" "$dc" ||
 			die "configs/g2425g-test.diffconfig: want '# CONFIG_FEED_$n is not set' (feed $n is not on downloads.openwrt.org, so the image's apk feed list must not name it)"
 	done
+	own_feeds_off "$dc" configs/g2425g-test.diffconfig
+}
+# OPENWRT_FEEDS against the tree's feeds.conf.default (the feeds upstream
+# builds and publishes): run by prepare once the tree is there, and by lint
+# when it already is
+check_openwrt_feeds() {
+	local d=$OPENWRT_DIR/feeds.conf.default have want
+	[ -f "$d" ] || die "no $d"
+	have=$(awk '$1 ~ /^src-/ { print $2 }' "$d" | sort | xargs)
+	# shellcheck disable=SC2086
+	want=$(printf '%s\n' $OPENWRT_FEEDS | sort | xargs)
+	[ "$have" = "$want" ] ||
+		die "OPENWRT_FEEDS ($want) is not the feed list of $d ($have)"
 }
 
 check_updater_assets() {
@@ -657,6 +677,7 @@ stage_lint() {
 	fi
 	lint_contract
 	check_own_feeds
+	[ ! -f "$OPENWRT_DIR/feeds.conf.default" ] || check_openwrt_feeds
 	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract, own feeds off"
 }
 
