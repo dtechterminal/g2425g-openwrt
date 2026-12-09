@@ -1,0 +1,24 @@
+#!/bin/sh
+# The image's apk feed list without the target feed.
+#
+# OpenWrt's base-files always writes the target feed
+# (.../targets/<target>/<subtarget>/packages/packages.adb, include/feeds.mk
+# FeedSourcesAppendAPK) into /etc/apk/repositories.d/distfeeds.list.
+# downloads.openwrt.org builds no econet target, so that line is a 404 and
+# every "apk update" (and LuCI's package manager) reported a failed feed,
+# which teaches people to ignore feed errors. This comments it out. The
+# kernel modules of this image are not on downloads.openwrt.org either: they
+# come with the image. The package feeds (base, luci, packages, routing,
+# telephony, video) and their key in /etc/apk/keys stay as they are. The
+# feeds that are this build's own are already left out at build time
+# (ci/build.sh own_feeds, "# CONFIG_FEED_<name> is not set").
+#
+# When it runs: uci-defaults run on the first boot of an image and after
+# every sysupgrade; the list is rewritten by each image, so this runs again
+# on each one. A line already commented out is left alone, and the script
+# always exits 0 (it is removed after it runs).
+f=${IPKG_INSTROOT:-}/etc/apk/repositories.d/distfeeds.list
+[ -f "$f" ] || exit 0
+grep -q '^[^#].*/targets/[^/]*/[^/]*/packages/packages\.adb$' "$f" || exit 0
+sed -i 's|^\([^#].*/targets/[^/]*/[^/]*/packages/packages\.adb\)$|# \1|' "$f"
+exit 0
