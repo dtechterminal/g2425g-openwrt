@@ -43,9 +43,13 @@ CALL_TRACE_METHODS="INVITE ACK CANCEL BYE UPDATE PRACK REFER INFO"
 # servers against
 CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 
-# the overlay space (KB) the voice add-on needs; ci/build.sh keeps the tar
-# under it. The tar is about 4080 KB since libopenssl moved into the image
-# (it was 5940 KB with ADDON_KB 8000); the same 2060 KB margin on top.
+# the free overlay space (KB) the voice add-on install needs
+# (voice-addon.sh space_check, df -k /overlay); ci/build.sh keeps the tar
+# under it. It was 8000 with libopenssl3 and libatomic1 in the add-on (a
+# 5940 KB tar, about 7 MB installed); both are in the image now, and their
+# tar entries are 1860 KB, so 6140. The tar is about 4080 KB (estimated
+# from the apks; the release build prints the real size and fails at
+# ADDON_KB or more). The installed size is not measured yet.
 ADDON_KB=6140
 
 # the uci path of the one country the user picks at setup (ISO 3166-1

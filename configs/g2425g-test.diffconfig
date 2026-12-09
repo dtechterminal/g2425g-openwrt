@@ -30,10 +30,11 @@ CONFIG_LIBCURL_HTTP=y
 CONFIG_LIBCURL_HTTP2=y
 CONFIG_LIBCURL_HTTP_AUTH=y
 # TLS is OpenSSL (3.5) for libcurl and ustream: it offers the post-quantum
-# hybrid key exchange X25519MLKEM768 by default (mbedTLS 3.6 has no ML-KEM).
-# That covers DNS over HTTPS, TR-069, updates, IMS provisioning, uclient-fetch
-# and the web UI (uhttpd). ci/build.sh prepare_config checks these lines
-# survive defconfig and that the built OpenSSL has ML-KEM.
+# hybrid key exchange by default (ci/build.sh TLS_PQ_GROUP; mbedTLS 3.6 has
+# no ML-KEM). That covers DNS over HTTPS, TR-069, updates, IMS provisioning,
+# uclient-fetch and the web UI (uhttpd). ci/build.sh (TLS_CONFIG) checks these
+# lines in lint and after defconfig, and check that the image's OpenSSL has
+# ML-KEM and its libcurl and libustream use it.
 CONFIG_LIBCURL_OPENSSL=y
 CONFIG_LIBCURL_PROXY=y
 CONFIG_LIBCURL_UNIX_SOCKETS=y

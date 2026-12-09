@@ -103,10 +103,15 @@ VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-
 SSH_KEX="mlkem768x25519-sha256:MLKEM768 sntrup761x25519-sha512:SNTRUP761
 curve25519-sha256:CURVE25519 diffie-hellman-group14-sha256:DH_GROUP14_SHA256"
 # TLS: OpenSSL for libcurl and ustream, for its post-quantum hybrid key
-# exchange (X25519MLKEM768, on by default; mbedTLS has no ML-KEM). The
+# exchange (TLS_PQ_GROUP below, on by default; mbedTLS has no ML-KEM). The
 # diffconfig must carry these lines (lint), defconfig must keep them
-# (prepare), the built OpenSSL must have ML-KEM (image, bundle) and the
-# image's libcurl and libustream must link it (check).
+# (prepare), and check (and bundle) makes sure the staged OpenSSL has
+# ML-KEM, the image's libcrypto implements TLS_PQ_GROUP, its libssl lists it
+# and its libcurl and libustream link libssl. libssl holds the name even
+# without ML-KEM (OpenSSL's default group list is plain text); only
+# libcrypto's copies are compiled out with OPENSSL_NO_ML_KEM. The pinned
+# feed must not pin TLS groups or versions either (ci/ssot.d/tls.tsv).
+# TLS_PQ_GROUP is the one home of the group name in ci/ (test-lint reads it).
 TLS_CONFIG='CONFIG_PACKAGE_libopenssl=y
 CONFIG_PACKAGE_libustream-openssl=y
 # CONFIG_PACKAGE_libustream-mbedtls is not set
@@ -304,7 +309,7 @@ prepare_config() {
 	fi
 	grep -q "^CONFIG_TARGET_econet_en7528_DEVICE_$DEVICE=y" "$c" || die "device not selected after defconfig"
 	check_ssh_kex "$c" "the .config after defconfig"
-	# the web phone (WebRTC) needs DTLS-SRTP from the add-on's libopenssl
+	# the web phone (WebRTC) needs DTLS-SRTP from the image's libopenssl
 	if grep -q '^CONFIG_PACKAGE_libopenssl=[ym]$' "$c"; then
 		grep -qx 'CONFIG_OPENSSL_WITH_DTLS=y' "$c" || die "libopenssl without DTLS: web phone calls would fail"
 	fi
@@ -329,6 +334,7 @@ stage_prepare() {
 	prepare_feeds
 	check_updater_assets
 	check_cortex_depends
+	check_cortex_tls
 	check_release_tag
 	prepare_files
 	prepare_config
@@ -367,7 +373,6 @@ stage_image() {
 	install -D -m 0755 "$TOP/tools/flash/build/mipsel/kernelwrite" "$OPENWRT_DIR/files/usr/sbin/g2425g-kernelwrite"
 	log "image"
 	owmake -j"$JOBS" || owmake -j1 V=s
-	check_openssl_pq
 }
 
 u32le() { od -An -tu4 -j "$2" -N4 "$1" | tr -d ' '; }
@@ -385,7 +390,7 @@ check_image() {
 	tar -xOf "$sup" "sysupgrade-$DEVICE/root" > "$tmp/root"
 	"$OPENWRT_DIR/staging_dir/host/bin/unsquashfs4" -no-progress -d "$tmp/r" "$tmp/root" \
 		etc/dropbear etc/uci-defaults etc/g2425g-release lib/preinit lib/g2425g/wifi-cal.sh usr/share/rpcd sbin/g2425g-deadman sbin/mtd usr/sbin \
-		etc/apk/repositories.d lib/libustream-ssl.so usr/lib/libssl.so.3 'usr/lib/libcurl.so*' >/dev/null
+		etc/apk/repositories.d lib/libustream-ssl.so usr/lib/libssl.so.3 usr/lib/libcrypto.so.3 'usr/lib/libcurl.so*' >/dev/null
 	if [ "$FLAVOUR" = release ]; then
 		[ ! -e "$tmp/r/etc/dropbear/authorized_keys" ] || [ ! -s "$tmp/r/etc/dropbear/authorized_keys" ] ||
 			die "release image contains etc/dropbear/authorized_keys"
@@ -418,9 +423,13 @@ check_image() {
 		grep -aqF -- "${k%%:*}" "$tmp/r/usr/sbin/dropbear" ||
 			die "the image's dropbear does not offer ${k%%:*} (SSH_KEX)"
 	done
-	# TLS is OpenSSL with the post-quantum group (TLS_CONFIG)
+	# TLS is OpenSSL with the post-quantum group (TLS_CONFIG): libcrypto
+	# implements it (its copies of the name exist only with ML-KEM), libssl
+	# lists it in the default groups (the name is there either way)
+	grep -qa "$TLS_PQ_GROUP" "$tmp/r/usr/lib/libcrypto.so.3" 2>/dev/null ||
+		die "the image's libcrypto.so.3 does not implement $TLS_PQ_GROUP (OpenSSL without ML-KEM, or missing)"
 	grep -qa "$TLS_PQ_GROUP" "$tmp/r/usr/lib/libssl.so.3" 2>/dev/null ||
-		die "the image's libssl.so.3 does not offer $TLS_PQ_GROUP (or is missing)"
+		die "the image's libssl.so.3 does not list $TLS_PQ_GROUP in its default groups (or is missing)"
 	for f in lib/libustream-ssl.so usr/lib/libcurl.so.4; do
 		grep -qa 'libssl\.so\.3' "$tmp/r/$f" 2>/dev/null || die "the image's /$f is not built on OpenSSL (libssl.so.3)"
 	done
@@ -433,13 +442,13 @@ stage_check() {
 	local bin=$OPENWRT_DIR/bin/targets/$TARGET
 	[ -f "$bin/$1" ] && [ -f "$bin/$2" ] || die "images missing in $bin (build stage)"
 	check_image "$bin/$1" "$bin/$2"
+	check_openssl_pq
 }
 
 stage_bundle() {
 	local bin=$OPENWRT_DIR/bin/targets/$TARGET
 	local fac=$IMG_PREFIX-squashfs-factory.bin sup=$IMG_PREFIX-squashfs-sysupgrade.bin
 	stage_check "$fac" "$sup"
-	check_openssl_pq
 
 	log "bundle $RELEASE -> $DIST"
 	rm -rf "$DIST"
@@ -558,16 +567,35 @@ check_tls_config() {
 	done <<<"$TLS_CONFIG"
 }
 
-# check_openssl_pq: the OpenSSL this build staged has ML-KEM and offers
-# TLS_PQ_GROUP by default
+# check_openssl_pq: the OpenSSL this build staged was configured with
+# ML-KEM (check_image looks at the libraries in the image). A glob loop,
+# not find | head: under pipefail a find on a missing dir would end the
+# script before die says why.
 check_openssl_pq() {
-	local h l
-	h=$(find "$OPENWRT_DIR"/staging_dir/target-*/usr/include/openssl -maxdepth 1 -name configuration.h 2>/dev/null | head -n 1)
-	[ -n "$h" ] || die "no OpenSSL configuration.h in the staging dir (build stage)"
+	local h='' f
+	for f in "$OPENWRT_DIR"/staging_dir/target-*/usr/include/openssl/configuration.h; do
+		[ -f "$f" ] && { h=$f; break; }
+	done
+	[ -n "$h" ] || die "no OpenSSL configuration.h in $OPENWRT_DIR/staging_dir/target-* (build stage)"
 	! grep -q 'OPENSSL_NO_ML_KEM' "$h" || die "OpenSSL was built without ML-KEM ($h): no $TLS_PQ_GROUP"
-	l=$(find "$OPENWRT_DIR"/staging_dir/target-*/usr/lib -maxdepth 1 -name libssl.so.3 2>/dev/null | head -n 1)
-	[ -n "$l" ] && grep -qa "$TLS_PQ_GROUP" "$l" || die "the staged libssl.so.3 does not offer $TLS_PQ_GROUP"
-	echo "openssl: ML-KEM built in, $TLS_PQ_GROUP in the default groups"
+	echo "openssl: configured with ML-KEM ($TLS_PQ_GROUP)"
+}
+
+# check_cortex_tls: the cortex feed (the web UI and the cortex-* services,
+# most of the curl callers) pins no TLS group or version either: every
+# rule of ci/ssot.d/tls.tsv over its shipped files (not tests). The feed
+# has no owners for these, so any hit fails.
+CORTEX_FEED=${CORTEX_FEED:-$OPENWRT_DIR/feeds/cortex}
+check_cortex_tls() {
+	local pkgs=$CORTEX_FEED/packages rules=$TOP/ci/ssot.d/tls.tsv pat rest hits
+	[ -d "$pkgs" ] || die "no $pkgs (cortex feed not checked out)"
+	[ -f "$rules" ] || die "no $rules"
+	while IFS=$'\t' read -r pat rest; do
+		case $pat in '' | '#'*) continue ;; esac
+		hits=$(grep -rnE -I --exclude-dir=tests --exclude-dir=test --exclude-dir=.git -e "$pat" "$pkgs" || true)
+		[ -z "$hits" ] || die "the cortex feed pins TLS groups or versions, which can drop $TLS_PQ_GROUP (ci/ssot.d/tls.tsv):
+$hits"
+	done <"$rules"
 }
 
 # The release dead-man window in minutes. LIMIT in sbin/g2425g-deadman is
@@ -757,10 +785,11 @@ stage_lint() {
 		die "installer/install.sh does not put UBI at $UBI_AT_HEX (tools/flash/common.h)"
 	# the feed checks only on a feed at the pin: before prepare updates it,
 	# the old checkout is not what this build ships (prepare checks again)
-	local ua="updater assets and UI depends after the feeds"
+	local ua="updater assets, UI depends and UI TLS after the feeds"
 	if [ -f "$CORTEX_UPDATE_UC" ] && feed_at_pin; then
 		check_updater_assets; check_release_tag; ua="updater assets"
 		if [ -f "$CORTEX_APP_MK" ]; then check_cortex_depends; ua="$ua, UI depends"; fi
+		if [ -d "$CORTEX_FEED/packages" ]; then check_cortex_tls; ua="$ua, UI TLS"; fi
 	fi
 	lint_contract
 	check_own_feeds

@@ -27,9 +27,9 @@
 # on the router
 ROOT=${ADDON_TEST_ROOT:-}
 
-# STATE_DIR, ADDON_STATE, ADDON_LOCK, ADDON_KB (installed, the add-on
-# takes about 5 MB of the overlay: UBIFS compresses the 10 MB of files;
-# the tar is about 4 MB; libopenssl is in the image), ASTERISK_BIN, MODULE_DIR, CA_BUNDLE and write_state()
+# STATE_DIR, ADDON_STATE, ADDON_LOCK, ADDON_KB (free overlay space the
+# install needs; see voice-paths.sh), ASTERISK_BIN, MODULE_DIR, CA_BUNDLE
+# and write_state()
 . "$ROOT/usr/share/g2425g-voice/paths.sh"
 
 ADDON=voice-addon.tar

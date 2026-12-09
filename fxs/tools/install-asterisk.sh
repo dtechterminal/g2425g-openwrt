@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install Asterisk for the G-2425G phone port. Runs ON THE BOX.
 #
-# Asterisk is not in the image (about 5 MB of packages with libopenssl,
-# sqlite and libxml2; see notes/research/voice-tr069.md). Copy these apks
+# Asterisk is not in the image (about 3.5 MB of packages with sqlite and
+# libxml2; libopenssl is in the image; see notes/research/voice-tr069.md). Copy these apks
 # from the SAME build as the running image
 # (openwrt/bin/packages/mipsel_24kc/{base,telephony,packages}) into one
 # directory on the box, then run this script on it:
@@ -11,8 +11,8 @@
 #   asterisk-res-http-websocket asterisk-res-rtp-asterisk
 #   asterisk-bridge-simple asterisk-codec-ulaw asterisk-codec-alaw
 #   asterisk-app-playtones asterisk-chan-en75xx, libpj*, and the
-#   dependencies the image lacks (libopenssl3, libsqlite3-0, libxml2-16,
-#   libcap, libedit, libncurses6, terminfo, libatomic1, libstdcpp6)
+#   dependencies the image lacks (libsqlite3-0, libxml2-16, libcap,
+#   libedit, libncurses6, terminfo, libstdcpp6)
 #
 #   sh install-asterisk.sh /tmp/apks
 #

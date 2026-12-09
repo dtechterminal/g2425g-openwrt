@@ -24,13 +24,17 @@ notes/release-pipeline.md configs/files/lib/g2425g/flavour.sh
 packages/g2425g-voice/files/voice-paths.sh
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
-configs/g2425g-test.diffconfig configs/feeds.conf configs/debug.diffconfig"
+configs/g2425g-test.diffconfig configs/feeds.conf configs/debug.diffconfig ci/ssot.d/tls.tsv"
 
 # the SSH key exchange list (name:SYMBOL pairs) as build.sh SSH_KEX has it,
 # on one line or several
 SSH_KEX_SRC=$(awk '/^SSH_KEX="/ { f = 1 } f { print } f && /[^=]"$/ { exit }' "$TOP/ci/build.sh")
 SSH_KEX=$(eval "$SSH_KEX_SRC"; printf '%s' "$SSH_KEX")
 [ -n "$SSH_KEX" ] || { echo "ci/test-lint.sh: no SSH_KEX in ci/build.sh" >&2; exit 1; }
+
+# the post-quantum group name, from its one home in ci/build.sh
+PQ=$(sed -n 's/^TLS_PQ_GROUP=//p' "$TOP/ci/build.sh")
+[ -n "$PQ" ] || { echo "no TLS_PQ_GROUP in ci/build.sh"; exit 1; }
 
 pass=0 fail=0
 fresh() {
@@ -51,9 +55,12 @@ EOF
 	# and luci-app-cortex's dependencies as the feed's Makefile has them
 	printf '%s\n' 'LUCI_DEPENDS:=+luci-base +luci-theme-cortex +luci-proto-wireguard +luci-lib-uqr' \
 		'LUCI_PKGARCH:=all' >"$tmp/t/app.mk"
+	# and a cortex feed package with a curl call that pins nothing
+	mkdir -p "$tmp/t/feed/packages/cortex-x/files" "$tmp/t/feed/packages/cortex-x/tests"
+	printf '%s\n' "let args = [ 'curl', '-s', '--tlsv1.2', url ];" >"$tmp/t/feed/packages/cortex-x/files/x.uc"
 }
 REL=test
-lint() { CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js CORTEX_APP_MK=$tmp/t/app.mk RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
+lint() { CORTEX_FEED=$tmp/t/feed CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js CORTEX_APP_MK=$tmp/t/app.mk RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; sed 's/^/     /' "$tmp/out"; }
 expect_pass() { if lint; then ok "$1"; else bad "$1"; fi; }
@@ -186,6 +193,13 @@ fresh; sed -i '/^CONFIG_PACKAGE_libustream-openssl=y$/d' "$tmp/t/configs/g2425g-
 expect_fail "libustream-openssl dropped" "lacks 'CONFIG_PACKAGE_libustream-openssl=y'"
 fresh; sed -i '/^# CONFIG_PACKAGE_libustream-mbedtls is not set$/d' "$tmp/t/configs/g2425g-test.diffconfig"
 expect_fail "libustream-mbedtls left to the target default" "lacks '# CONFIG_PACKAGE_libustream-mbedtls is not set'"
+# and the cortex feed (most of the curl callers) pins no group or version
+fresh; printf '%s\n' "push(args, '--curves', 'X25519');" >>"$tmp/t/feed/packages/cortex-x/files/x.uc"
+expect_fail "cortex feed pins curl curves" 'the cortex feed pins TLS groups or versions'
+fresh; printf '%s\n' "push(args, '--tls-max', '1.2');" >>"$tmp/t/feed/packages/cortex-x/files/x.uc"
+expect_fail "cortex feed caps curl at TLS 1.2" 'the cortex feed pins TLS groups or versions'
+fresh; printf '%s\n' "push(args, '--curves', 'X25519');" >"$tmp/t/feed/packages/cortex-x/tests/t.uc"
+expect_pass "cortex feed tests may pin curves"
 
 fresh; rm "$tmp/t/update.uc"
 expect_pass "no cortex feed yet: lint leaves the updater names to prepare"
@@ -290,7 +304,12 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1) [KEX name left out of dropbear]
 	# [FEEDS: the apk feed list's feed names, default OpenWrt ones; #name:
 	# commented out; "none": no list] [TLS: openssl (default), mbedtls
-	# (libcurl and ustream on mbedTLS) or nopq (libssl without ML-KEM)]
+	# (libcurl and ustream on mbedTLS) or nopq (libssl without ML-KEM)] [TLS: openssl (default),
+	# mbedtls (libcurl and ustream on mbedTLS), nopq (OpenSSL without
+	# ML-KEM as a real build has it: libssl still names the group in its
+	# default list, libcrypto does not), nomlkem (the staged
+	# configuration.h says OPENSSL_NO_ML_KEM) or nostaging (no staged
+	# OpenSSL headers)]
 	fixture() {
 		local fl=$1 key=$2 kl=$3 ubi=$4 drop=${5:-} feeds=${6:-base luci packages} tls=${7:-openssl} r=$tmp/root bin=$ow/bin/targets/econet/en7528 f k
 		fresh; rm -rf -- "$ow" "$r"
@@ -307,10 +326,16 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 		cp "$tmp/t/tools/flash/build/mipsel/bootflag" "$r/usr/sbin/g2425g-bootflag"
 		for k in $KEX; do [ "$k" = "$drop" ] || printf 'x\0%s\0' "$k"; done >"$r/usr/sbin/dropbear"
 		mkdir -p "$r/lib" "$r/usr/lib"
-		local grp=X25519MLKEM768 dep=libssl.so.3
-		[ "$tls" != nopq ] || grp=X25519
+		local impl=$PQ dep=libssl.so.3 inc=$ow/staging_dir/target-mipsel_24kc_musl/usr/include/openssl
+		[ "$tls" != nopq ] || impl=X25519
 		[ "$tls" != mbedtls ] || dep=libmbedtls.so.21
-		printf 'groups %s\n' "$grp" >"$r/usr/lib/libssl.so.3"
+		printf 'default groups ?*%s / ?*X25519\n' "$PQ" >"$r/usr/lib/libssl.so.3"
+		printf 'kem %s\n' "$impl" >"$r/usr/lib/libcrypto.so.3"
+		if [ "$tls" != nostaging ]; then
+			mkdir -p "$inc"
+			printf '# define OPENSSL_CONFIGURATION_H\n' >"$inc/configuration.h"
+			[ "$tls" != nomlkem ] || printf '# ifndef OPENSSL_NO_ML_KEM\n#  define OPENSSL_NO_ML_KEM\n# endif\n' >>"$inc/configuration.h"
+		fi
 		printf 'NEEDED %s\n' "$dep" >"$r/lib/libustream-ssl.so"
 		printf 'NEEDED %s\n' "$dep" >"$r/usr/lib/libcurl.so.4.8.0"
 		ln -s libcurl.so.4.8.0 "$r/usr/lib/libcurl.so.4"
@@ -381,7 +406,9 @@ PYEOF
 	fixture release 0 0x400000 1 diffie-hellman-group14-sha256
 	check_fail release "check: dropbear without the group14 fallback" 'does not offer diffie-hellman-group14-sha256'
 	fixture release 0 0x400000 1 "" "" mbedtls; check_fail release "check: libcurl and ustream on mbedTLS" 'is not built on OpenSSL'
-	fixture release 0 0x400000 1 "" "" nopq; check_fail release "check: libssl without ML-KEM" 'does not offer X25519MLKEM768'
+	fixture release 0 0x400000 1 "" "" nopq; check_fail release "check: OpenSSL without ML-KEM (libssl still names it)" "libcrypto.so.3 does not implement $PQ"
+	fixture release 0 0x400000 1 "" "" nomlkem; check_fail release "check: staged OpenSSL configured without ML-KEM" 'OpenSSL was built without ML-KEM'
+	fixture release 0 0x400000 1 "" "" nostaging; check_fail release "check: no staged OpenSSL headers says why" 'no OpenSSL configuration.h'
 elif [ -n "${CI:-}" ]; then
 	# CI installs squashfs-tools (test.yml, release.yml): a skip there would
 	# hide the image checks

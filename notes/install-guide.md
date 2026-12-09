@@ -353,10 +353,10 @@ uci set g2425g-voice.main.enabled=1; uci commit g2425g-voice
 
 Asterisk itself is not in the image (flash space). Each release publishes it as
 `voice-addon.tar`: Settings → Phone → Phone Service shows **Install voice add-on (about
-5 MB)** while Asterisk is missing. The router downloads this release's add-on from GitHub
+7 MB)** while Asterisk is missing. The router downloads this release's add-on from GitHub
 over HTTPS, checks it against the release's `SHA256SUMS`, and installs it with `apk` from
 the add-on's own package index, which is signed with the same build key as the image
-(`/etc/apk/keys`). It needs about 6 MB free in the overlay and takes about 5 MB. A
+(`/etc/apk/keys`). It needs about 8 MB free in the overlay and takes about 7 MB. A
 sysupgrade removes it. When the phone service is on, the router installs the new release's
 add-on by itself after the update, once it is online, and starts the phone service again;
 if that fails (three tries), the button comes back with the reason. Without
