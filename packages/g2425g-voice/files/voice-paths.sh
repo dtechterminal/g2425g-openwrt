@@ -39,6 +39,10 @@ CALL_TRACE=/var/log/asterisk/calltrace.log
 CALL_TRACE_MAX=196608
 CALL_TRACE_METHODS="INVITE ACK CANCEL BYE UPDATE PRACK REFER INFO"
 
+# the CA bundle (ca-bundle) that HTTPS downloads and SIP over TLS check
+# servers against
+CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+
 # the overlay space (KB) the voice add-on needs; ci/build.sh keeps the tar
 # under it
 ADDON_KB=8000

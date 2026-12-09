@@ -83,6 +83,8 @@ ok(match(wp_warn({ ...wpf, webphone: { enabled: '1' } }, wpo), /webphone: no pas
 ok(match(wp_warn({ ...wpf, webphone: { ...wpf.webphone, extension: '600' } }, wpo), /webphone: invalid \(extension\)/), 'web phone: test extension refused');
 ok(match(wp_warn({ ...wpf, webphone: { ...wpf.webphone, port: '443' } }, wpo), /webphone: invalid \(port\)/), 'web phone: web UI port refused');
 ok(match(wp_warn(wpf, { ...wpo, lan: null }), /webphone: no LAN address/), 'web phone: no LAN address, skipped');
+ok(!match(voice.render(wpf, wpo).files['http.conf'], /tls(cipher|disablev|clientmethod|servercipherorder)|sslcipher/),
+	'web phone: no TLS cipher or version override (OpenSSL defaults, X25519MLKEM768)');
 let wp_off = voice.render({ ...wpf, webphone: { ...wpf.webphone, enabled: '0' } }, wpo);
 let wp_none = voice.render({ ...wpf, webphone: null }, wpo);
 ok(wp_off.files['pjsip.conf'] == wp_none.files['pjsip.conf'] && wp_off.files['extensions.conf'] == wp_none.files['extensions.conf'] &&
@@ -125,6 +127,10 @@ ok(index(adv.files['pjsip.conf'], 'bind=198.51.100.2:5060') < 0 && index(adv.fil
 ok(index(adv.files['pjsip.conf'], 'media_address=198.51.100.2\nbind_rtp_to_media_address=yes') >= 0, 'account RTP on the WAN address');
 ok(index(adv.files['pjsip.conf'], 'type=acl') < 0, 'no LAN ACL when accounts exist');
 ok(index(adv.files['pjsip.conf'], 'bind=0.0.0.0') < 0, 'nothing binds to 0.0.0.0 with bind=lan');
+ok(index(adv.files['pjsip.conf'], `[transport-wan-tls]\ntype=transport\nprotocol=tls\nbind=198.51.100.2:5071\n` +
+	`method=${voice.SIP_TLS_METHOD}\nverify_server=yes\nca_list_file=${voice.CA_BUNDLE}\n`) >= 0 &&
+	voice.SIP_TLS_METHOD == 'sslv23' && !match(adv.files['pjsip.conf'], /ca_list_path|method=tlsv|cipher=|curves=/),
+	'TLS transport: TLS 1.2 and 1.3 (sslv23), CA bundle file, OpenSSL default groups');
 ok(index(adv.files['extensions.conf'], 'exten => 201,1,Dial(EN75XX/0,30)') >= 0 && index(adv.files['extensions.conf'], 'exten => 101,1,Dial(PJSIP/softphone,30)') >= 0, 'softphone extensions configurable');
 
 let bas = fx('basic');

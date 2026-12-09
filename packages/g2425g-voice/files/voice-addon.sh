@@ -29,7 +29,7 @@ ROOT=${ADDON_TEST_ROOT:-}
 
 # STATE_DIR, ADDON_STATE, ADDON_LOCK, ADDON_KB (installed, the add-on
 # takes about 7 MB of the overlay: UBIFS compresses the 14 MB of files;
-# the tar is about 6 MB), ASTERISK_BIN, MODULE_DIR and write_state()
+# the tar is about 6 MB), ASTERISK_BIN, MODULE_DIR, CA_BUNDLE and write_state()
 . "$ROOT/usr/share/g2425g-voice/paths.sh"
 
 ADDON=voice-addon.tar
@@ -37,7 +37,7 @@ RUN=$ROOT$STATE_DIR
 STATE=$ROOT$ADDON_STATE
 WORK=$ROOT/tmp/g2425g-voice-addon
 LOCK=$ROOT$ADDON_LOCK
-CA=/etc/ssl/certs/ca-certificates.crt
+CA=$CA_BUNDLE
 # the releases: the GitHub repository cortex-update checks
 # (cortex-update.settings.repo), else this one; a release tag (ci/build.sh
 # and the release workflow publish an add-on for v<digits>... tags only)

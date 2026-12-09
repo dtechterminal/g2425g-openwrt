@@ -44,3 +44,8 @@ let line = a.line != '' ? a.line : 'line0';
 const offer = [ 'evs', 'amrwb', 'amr', 'alaw', 'ulaw' ];
 let fw = '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-voice.nft';
 uci -q get cortex.setup.country
+CA=/etc/ssl/certs/ca-certificates.crt
+			p += 'method=tlsv1_2\nverify_server=yes\nca_list_path=/etc/ssl/certs\n';
+p += 'method=default\n';
+h += 'tlsdisablev12=yes\ntlsprotocol=tlsv1_2\n';
+p += 'curves=X25519\n';

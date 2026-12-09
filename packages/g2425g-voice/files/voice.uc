@@ -476,6 +476,18 @@ const NUMBER_REGEXP = regexp(NUMBER_RE);
  * own listen port is main.sip_port */
 export const SIP_PORT_DEFAULT = { udp: '5060', tcp: '5060', tls: '5061' };
 
+/* SIP over TLS (the pjsip transport of a tls account): the CA bundle the
+ * server's certificate is checked against (the one file ca-bundle installs;
+ * it ships no hashed /etc/ssl/certs links, so ca_list_path finds nothing)
+ * and the method. 'sslv23' is pjproject's "every version" (TLS_method with
+ * no SSL_OP_NO_* flags): OpenSSL 3 at its default security level refuses
+ * SSL 3, TLS 1.0 and 1.1, so this is TLS 1.2 and 1.3, and TLS 1.3 brings
+ * OpenSSL's default key exchange groups (X25519MLKEM768 first). Not
+ * 'default' or 'unspecified' (pjsip maps both to TLS 1.0 only), not a
+ * tlsv1_* (one version). Shell: voice-paths.sh CA_BUNDLE */
+export const CA_BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
+export const SIP_TLS_METHOD = 'sslv23';
+
 export function remote_port(transport) {
 	return SIP_PORT_DEFAULT[transport] ?? SIP_PORT_DEFAULT.udp;
 }
@@ -1179,7 +1191,7 @@ export function render(cfg, opts) {
 
 		p += `\n[${n}]\ntype=transport\nprotocol=${t}\nbind=${uri_host(used[n][0])}:${port}\n`;
 		if (t == 'tls')
-			p += 'method=tlsv1_2\nverify_server=yes\nca_list_path=/etc/ssl/certs\n';
+			p += `method=${SIP_TLS_METHOD}\nverify_server=yes\nca_list_file=${CA_BUNDLE}\n`;
 	}
 
 	/* LAN-only setups: refuse SIP from anywhere but the LAN */

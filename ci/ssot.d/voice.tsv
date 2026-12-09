@@ -54,3 +54,11 @@ CALLS_MAX|CALL_LOG_MAX *= *[0-9]	call log size: voice.CALL_LOG_MAX (shell: voice
 'line0'	default line: voice.DEFAULT_LINE	g2425g-voice/files/voice.uc|g2425g-voice/files/g2425g-voice.config|g2425g-ims/files/g2425g-ims.config
 'evs', 'amrwb', 'amr', 'alaw', 'ulaw'	provider codec order: voice.PROVIDERS / DEFAULT_CODECS	g2425g-voice/files/voice.uc
 cortex\.setup\.country	the one country the user picks at setup: voice.COUNTRY_UCI (shell: COUNTRY_UCI); its copies (wireless.*.country, the tone region) are kept in sync from it	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh
+# SIP over TLS: the CA bundle (also the shipped g2425g-cwmp UCI default, which cannot import)
+ca-certificates\.crt	CA bundle: voice.CA_BUNDLE (shell: voice-paths.sh CA_BUNDLE)	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh|g2425g-cwmp/files/g2425g-cwmp.config
+# the SIP TLS method and CA: no one-version or TLS-1.0 method, no CA dir (ca-bundle ships no hash links);
+# g2425g-ims keeps its own TLS version per IMS profile
+method=(tlsv1|default|unspecified)|ca_list_path=	SIP TLS method and CA: voice.SIP_TLS_METHOD, voice.CA_BUNDLE (ca_list_file)	g2425g-ims/files/ims.uc|g2425g-ims/files/ims-profiles.json
+# TLS 1.3 key exchange: Asterisk (http.conf for the web phone, pjsip.conf) uses OpenSSL's default groups,
+# X25519MLKEM768 first; a cipher, protocol or group override in the generator could drop it
+(tlscipher|sslcipher|tlsprotocol|tlsclientmethod|sslclientmethod|tlsdisablev1[12]?|tlsservercipherorder)=|(^|[^A-Za-z_])(cipher|ciphers|curves|groups|sigalgs)=	no TLS cipher/protocol/group override: OpenSSL defaults keep X25519MLKEM768 (voice.SIP_TLS_METHOD)	-	packages/g2425g-voice/*	h += 'tlscipher=ECDHE-RSA-AES128-GCM-SHA256\n';
