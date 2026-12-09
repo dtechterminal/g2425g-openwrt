@@ -5,3 +5,4 @@
 	ims_mode() { uci -q get g2425g-ims.main.mode || echo off; }
 	'protocol=tlsv1_2\n' +
 		'ca_list_path=/etc/ssl/certs\n';
+		`outbound_proxy=${esc(`sip:${p.proxy};lr`)}\n` +

@@ -229,12 +229,20 @@ ok(index(all, 'contact_header_params=') >= 0, 'quirk: contact_header_params carr
 ok(index(all, 'cipher=AES128-SHA256') >= 0, 'quirk: legacy TLS cipher');
 ok(index(frag.transport, '\nprotocol=tls\n') > 0 && index(all, 'protocol=tlsv') < 0, 'transport: protocol=tls (Asterisk takes udp/tcp/tls/ws/wss only)');
 ok(index(frag.transport, `\nmethod=${ims.tls_method(JIO.tls.min_version, JIO.tls.max_version)}\n`) > 0, 'transport: method= from the profile\'s TLS versions');
-ok(index(frag.transport, '\nverify_server=yes\nallow_wildcard_certs=yes\nca_list_file=/etc/ssl/certs/ca-certificates.crt\n') > 0 &&
+// the CA bundle is g2425g-voice's (fallback as in ims.uc until it exports it)
+const CA_BUNDLE = voice.CA_BUNDLE ?? '/etc/ssl/certs/ca-certificates.crt';
+ok(index(frag.transport, `\nverify_server=yes\nallow_wildcard_certs=yes\nca_list_file=${CA_BUNDLE}\n`) > 0 &&
 	index(frag.transport, 'ca_list_path') < 0, 'transport: server certificate checked against the CA bundle file');
 ok(frag.summary.tls_method == ims.tls_method(JIO.tls.min_version, JIO.tls.max_version) && frag.summary.verify_server === true, 'summary: TLS method and certificate check');
 // ';' starts a comment in pjsip.conf: the ;lr and the Contact parameters stay escaped
-ok(index(frag.endpoint, 'outbound_proxy=sip:[2001:db8::1]:5061\\;lr\n') >= 0 && index(frag.registration, 'outbound_proxy=sip:[2001:db8::1]:5061\\;lr\n') >= 0,
-	'escaping: outbound_proxy keeps ;lr');
+// every URI that goes out through the TLS transport says ;transport=tls
+// (a plain sip:host:port is UDP to pjsip, which the TLS transport refuses)
+ok(index(frag.endpoint, 'outbound_proxy=sip:[2001:db8::1]:5061\\;transport=tls\\;lr\n') >= 0 &&
+	index(frag.registration, 'outbound_proxy=sip:[2001:db8::1]:5061\\;transport=tls\\;lr\n') >= 0,
+	'transport: outbound_proxy says ;transport=tls and keeps ;lr (escaped)');
+ok(index(frag.registration, 'server_uri=sip:pcscf.example.test:5061\\;transport=tls\n') >= 0,
+	'transport: server_uri says ;transport=tls (escaped), so the Contact is TLS too');
+ok(match(frag.endpoint, /[^\\];/) == null, 'escaping: no bare ; in the endpoint');
 ok(index(frag.registration, '"\\;+g.3gpp.icsi-ref=') > 0 && match(frag.registration, /[^\\];/) == null, 'escaping: no bare ; in the registration');
 ok(index(all, 'P-Access-Network-Info)=GPON') >= 0, 'quirk: P-Access-Network-Info GPON');
 ok(index(all, 'P-Preferred-Identity)=') >= 0, 'quirk: P-Preferred-Identity');

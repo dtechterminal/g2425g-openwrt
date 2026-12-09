@@ -25,7 +25,7 @@ rtp_symmetric=yes
 force_rport=yes
 sdp_owner=JioCall
 from_user=fakeuser
-outbound_proxy=sip:[2001:db8::1]:5061\;lr
+outbound_proxy=sip:[2001:db8::1]:5061\;transport=tls\;lr
 aors=ims-jio
 outbound_auth=ims-jio-auth
 --- aor
@@ -42,8 +42,8 @@ password=FAKEPW
 [ims-jio]
 type=registration
 transport=transport-ims-tls
-outbound_proxy=sip:[2001:db8::1]:5061\;lr
-server_uri=sip:pcscf.example.net:5061
+outbound_proxy=sip:[2001:db8::1]:5061\;transport=tls\;lr
+server_uri=sip:pcscf.example.net:5061\;transport=tls
 client_uri=sip:fakeuser@ims.example.net
 outbound_auth=ims-jio-auth
 contact_user=fakeuser
@@ -83,7 +83,7 @@ rtp_symmetric=yes
 force_rport=yes
 sdp_owner=JioCall
 from_user=fakeuser
-outbound_proxy=sip:pcscf.example.net:5068\;lr
+outbound_proxy=sip:pcscf.example.net:5068\;transport=tls\;lr
 aors=ims-jio
 outbound_auth=ims-jio-auth
 --- aor
@@ -100,8 +100,8 @@ password=FAKEPW
 [ims-jio]
 type=registration
 transport=transport-ims-tls
-outbound_proxy=sip:pcscf.example.net:5068\;lr
-server_uri=sip:pcscf.example.net:5061
+outbound_proxy=sip:pcscf.example.net:5068\;transport=tls\;lr
+server_uri=sip:pcscf.example.net:5061\;transport=tls
 client_uri=sip:fakeuser@ims.example.net
 outbound_auth=ims-jio-auth
 contact_user=fakeuser

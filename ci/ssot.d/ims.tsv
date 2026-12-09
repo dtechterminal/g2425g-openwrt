@@ -17,3 +17,4 @@ jio\\\.com	Jio's host names: voice.JIO_HOST_RE (ims.naptr_target, srv_target)	-	
 sip0	IMS hand-off account: voice.IMS_HANDOFF	g2425g-ims/files/g2425g-ims.config	packages/g2425g-ims/*	let account = handoff?.account ?? 'sip0';
 Reliance Jio	Jio's name: voice.PROVIDERS.jio.label	g2425g-ims/files/ims-profiles.json	packages/g2425g-ims/*	isp: prof == 'jio' ? 'Reliance Jio' : 'standard/other',
 protocol=tlsv|ca_list_path=	pjsip TLS transport: protocol=tls, method= from ims.tls_method() (the profile's tls versions), CA from ca_list_file (ca-bundle ships no hash links)	-	packages/g2425g-ims/*	'protocol=tlsv1_2\n' +
+sip:\$\{p\.(proxy|registrar)\}	IMS URIs through the TLS transport: ims.uc ims_uri() (adds ;transport=tls; a plain sip:host:port is UDP to pjsip)	-	packages/g2425g-ims/*	`server_uri=sip:${p.registrar}\n` +

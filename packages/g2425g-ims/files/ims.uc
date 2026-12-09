@@ -173,6 +173,15 @@ export const VOICE_PJSIP = `${ETC_DIR}/pjsip.conf`;
 export const IMS_ID = IMS_ENDPOINT;
 export const IMS_AUTH = `${IMS_ID}-auth`;
 const IMS_TRANSPORT = 'transport-ims-tls';
+// The transport's protocol=, and the ;transport= every URI that goes out
+// through it carries: a plain sip:host:port URI makes pjsip and Asterisk's
+// resolver pick UDP, which the TLS transport refuses (the REGISTER, the
+// INVITE and the registration's Contact then fail).
+const IMS_PROTOCOL = 'tls';
+
+function ims_uri(hostport) {
+	return `sip:${hostport};transport=${IMS_PROTOCOL}`;
+}
 
 // The pjsip transport's TLS settings. Asterisk's transport protocol= takes
 // only udp, tcp, tls, ws or wss; the TLS version goes in method=, which
@@ -388,7 +397,7 @@ export function jio_pjsip_fragment(p, jio) {
 	let bind = p.bind_ipv6 ? `[${p.bind_ipv6}]` : '::';
 	// "<device-token>" in the profile's Contact parameters; a parameter
 	// that carries it is left out when there is no token. Values with ';'
-	// (Contact parameters, ;lr) go through g2425g-voice esc(): in
+	// (Contact parameters, ;transport, ;lr) go through g2425g-voice esc(): in
 	// pjsip.conf a bare ';' starts a comment and drops the rest of the line.
 	let contact_params = join(';', map(
 		filter(split(w.contact, ';'), (x) => token || index(x, '<device-token>') < 0),
@@ -401,7 +410,7 @@ export function jio_pjsip_fragment(p, jio) {
 	let transport =
 		`[${IMS_TRANSPORT}]\n` +
 		'type=transport\n' +
-		'protocol=tls\n' +
+		`protocol=${IMS_PROTOCOL}\n` +
 		`bind=${bind}\n` +
 		`cipher=${w.cipher}\n` +
 		`method=${w.tls}\n` +
@@ -421,7 +430,7 @@ export function jio_pjsip_fragment(p, jio) {
 		'force_rport=yes\n' +
 		`sdp_owner=${w.sdp_owner}\n` +	// o=<owner> ... (username only; see notes)
 		`from_user=${p.auth_user}\n` +
-		`outbound_proxy=${esc(`sip:${p.proxy};lr`)}\n` +
+		`outbound_proxy=${esc(`${ims_uri(p.proxy)};lr`)}\n` +
 		`aors=${IMS_ID}\n` +
 		`outbound_auth=${IMS_AUTH}\n`;
 
@@ -441,8 +450,8 @@ export function jio_pjsip_fragment(p, jio) {
 		`[${IMS_ID}]\n` +
 		'type=registration\n' +
 		`transport=${IMS_TRANSPORT}\n` +
-		`outbound_proxy=${esc(`sip:${p.proxy};lr`)}\n` +
-		`server_uri=sip:${p.registrar}\n` +
+		`outbound_proxy=${esc(`${ims_uri(p.proxy)};lr`)}\n` +
+		`server_uri=${esc(ims_uri(p.registrar))}\n` +
 		`client_uri=sip:${p.public_id}\n` +
 		`outbound_auth=${IMS_AUTH}\n` +
 		`contact_user=${p.auth_user}\n` +
