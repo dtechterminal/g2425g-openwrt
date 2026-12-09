@@ -3,6 +3,11 @@ CONFIG_TARGET_econet_en7528=y
 CONFIG_TARGET_econet_en7528_DEVICE_nokia_g-2425g=y
 CONFIG_BUSYBOX_CUSTOM=y
 CONFIG_BUSYBOX_CONFIG_DEVMEM=y
+# The cortex feed (configs/feeds.conf) is ours: downloads.openwrt.org has no
+# packages for it, so it stays out of the image's apk feed list
+# (/etc/apk/repositories.d/distfeeds.list). ci/build.sh own_feeds checks that
+# every feed not from OpenWrt is off here.
+# CONFIG_FEED_cortex is not set
 CONFIG_IMAGEOPT=y
 CONFIG_KERNEL_DETECT_HUNG_TASK=y
 CONFIG_KERNEL_DEVMEM=y
