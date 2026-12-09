@@ -1,0 +1,2 @@
+uci set uhttpd.main.redirect_https=0
+[ "$(uci -q get uhttpd.main.g2425g_https_redirect)" = 1 ] && exit 0

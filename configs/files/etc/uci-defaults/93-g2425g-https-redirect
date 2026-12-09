@@ -1,0 +1,46 @@
+#!/bin/sh
+# G-2425G: the web interface on plain HTTP (:80) redirects to HTTPS (:443).
+#
+# Stock OpenWrt ships uhttpd.main.redirect_https '0', so http://<router>/
+# served the whole web interface, the login and the session cookie in plain
+# text. The TLS on :443 (and any post-quantum key exchange added there
+# later) protected nothing for someone who typed http://. With the redirect,
+# uhttpd answers every plain-HTTP request with "307 Temporary Redirect" to
+# the same path on https://, and the browser shows the self-signed
+# certificate warning once per address.
+#
+# What uhttpd does (client.c tls_redirect_check, listen.c uh_first_tls_port):
+# - it redirects only when it has a TLS listener of the same address family
+#   (IPv4 or IPv6). The init adds the HTTPS listeners only once the
+#   certificate exists (px5g makes it at the first start), so if it cannot
+#   be made, :80 keeps serving the web interface instead of redirecting to
+#   nothing.
+# - loopback is not exempt, and a request without a Host header is served
+#   as before. 307 keeps the method and body (a POST to /ubus stays a POST).
+# Nothing on the router fetches its own web interface: the boot-healthy test
+# (g2425g-bootcount) checks dropbear and the LAN address only, and the web
+# phone (Asterisk, 127.0.0.1:8088 and WSS :8089) and the TR-069 connection
+# request (easycwmp) have their own servers.
+# tools/test/https-redirect/test.sh checks the cases below.
+#
+# :80 stays open: it is what turns http:// into https://.
+#
+# When it runs: uci-defaults run on the first boot of an image and again
+# after every sysupgrade, including one that keeps settings. The first image
+# with this script turns the redirect on for every config, including an
+# existing one: stock writes '0' itself, so a '0' chosen by hand cannot be
+# told from the default. After that the marker
+# (uhttpd.main.g2425g_https_redirect, in the same kept config) stops it, so
+# a later choice is kept, and a sysupgrade without kept settings starts
+# again from the redirect on.
+# Off: LuCI's System > Administration > HTTP(S) Access, "Redirect to HTTPS"
+# (writes '0'), or `uci set uhttpd.main.redirect_https=0; uci commit uhttpd;
+# /etc/init.d/uhttpd restart`.
+
+[ "$(uci -q get uhttpd.main)" = uhttpd ] || exit 0
+[ "$(uci -q get uhttpd.main.g2425g_https_redirect)" = 1 ] && exit 0
+
+uci set uhttpd.main.redirect_https='1'
+uci set uhttpd.main.g2425g_https_redirect='1'
+uci commit uhttpd
+exit 0

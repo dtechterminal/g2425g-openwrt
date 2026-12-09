@@ -45,7 +45,9 @@ rrdg_() { cpu env LD_LIBRARY_PATH=$(L $1) sh -c "for i in 1 2 3 4 5 6 7 8 9 10; 
 # nlbwmon runs as the client when called as "nlbw"
 for b in 16 32; do mkdir -p $D/n$b; ln -sf $D/m$b/nlbwmon $D/n$b/nlbw; done
 nlbw_() { cpu env LD_LIBRARY_PATH=$(L $1) sh -c "for i in \$(seq 20); do $D/n$1/nlbw -c json >/dev/null || exit 1; done"; }
-curl_() { cpu env LD_LIBRARY_PATH=$(L $1) sh -c "for i in \$(seq 50); do $(L $1)/curl -s -o /dev/null http://127.0.0.1/luci-static/resources/luci.js || exit 1; done"; }
+# no Host header: uhttpd redirects plain HTTP to HTTPS (93-g2425g-https-redirect)
+# only for requests that carry one, so this still fetches the file itself
+curl_() { cpu env LD_LIBRARY_PATH=$(L $1) sh -c "for i in \$(seq 50); do $(L $1)/curl -sf --http1.0 -H 'Host:' -o /dev/null http://127.0.0.1/luci-static/resources/luci.js || exit 1; done"; }
 pj_() { LD_LIBRARY_PATH=$(L $1) nice -n 5 bin/pjbench 2000 | sed 's/.*cpu_s=\([0-9.]*\).*/\1/' | awk '{printf "%d", $1*1000}'; }
 # the Wi-Fi netdevs if any are up, else the phys (libiwinfo accepts phy names too)
 IFS_W=$(for n in /sys/class/net/*; do [ -d $n/wireless ] || [ -d $n/phy80211 ] && basename $n; done | tr '\n' ' ')
