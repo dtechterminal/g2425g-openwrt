@@ -19,7 +19,7 @@ notes/release-pipeline.md configs/files/lib/g2425g/flavour.sh
 packages/g2425g-voice/files/voice-paths.sh
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
-configs/g2425g-test.diffconfig"
+configs/g2425g-test.diffconfig configs/feeds.conf"
 
 pass=0 fail=0
 fresh() {
@@ -146,6 +146,19 @@ expect_fail "release LIMIT not numeric" 'not a number of seconds ($X)'
 fresh; sed -i '/= release \] && LIMIT=/d' "$tmp/t/configs/files/sbin/g2425g-deadman"
 expect_fail "release LIMIT line gone" "found 0"
 
+# --- feeds that are not OpenWrt's stay out of the image's apk feed list ---
+fresh; sed -i '/^# CONFIG_FEED_cortex is not set$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig turns the cortex feed back on" "want '# CONFIG_FEED_cortex is not set'"
+
+fresh; echo 'CONFIG_FEED_cortex=y' >>"$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig has the cortex feed both off and on" "want '# CONFIG_FEED_cortex is not set'"
+
+fresh; echo 'src-git extra https://example.net/extra.git^deadbeefcafe' >>"$tmp/t/configs/feeds.conf"
+expect_fail "a new feed of our own, not off in the diffconfig" "want '# CONFIG_FEED_extra is not set'"
+
+fresh; echo 'src-git oldpackages https://github.com/openwrt/oldpackages.git^deadbeefcafe' >>"$tmp/t/configs/feeds.conf"
+expect_pass "a new OpenWrt feed stays in the apk feed list"
+
 # --- FLAVOUR=dev needs a key, checked before prepare changes anything ---
 run() { "$@" >"$tmp/out" 2>&1; }
 ow=$tmp/ow
@@ -174,9 +187,10 @@ else bad "dev prepare with authorized_keys (wrong error)"; fi
 if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 	DEV=nokia_g-2425g
 	PFX=openwrt-econet-en7528-$DEV-squashfs
-	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1)
+	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1) [FEEDS: the apk feed list's
+	# feed names, default OpenWrt ones; #name: commented out; "none": no list]
 	fixture() {
-		local fl=$1 key=$2 kl=$3 ubi=$4 r=$tmp/root bin=$ow/bin/targets/econet/en7528
+		local fl=$1 key=$2 kl=$3 ubi=$4 feeds=${5:-base luci packages} r=$tmp/root bin=$ow/bin/targets/econet/en7528 f
 		fresh; rm -rf -- "$ow" "$r"
 		mkdir -p "$bin" "$ow/staging_dir/host/bin" "$tmp/t/tools/flash/build/mipsel"
 		ln -s "$(command -v unsquashfs)" "$ow/staging_dir/host/bin/unsquashfs4"
@@ -190,6 +204,19 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 		cp "$tmp/t/tools/flash/build/mipsel/bootflag" "$r/usr/sbin/g2425g-bootflag"
 		printf 'RELEASE=test\nFLAVOUR=%s\n' "$fl" >"$r/etc/g2425g-release"
 		[ "$key" = 0 ] || echo 'ssh-ed25519 AAAAtest test' >"$r/etc/dropbear/authorized_keys"
+		if [ "$feeds" != none ]; then
+			mkdir -p "$r/etc/apk/repositories.d"
+			{
+				echo '# Add your custom feeds to /etc/apk/repositories.d/customfeeds.list'
+				echo 'https://downloads.example.net/targets/econet/en7528/packages/packages.adb'
+				for f in $feeds; do
+					case $f in
+					'#'*) echo "# https://downloads.example.net/packages/mipsel_24kc/${f#?}/packages.adb" ;;
+					*) echo "https://downloads.example.net/packages/mipsel_24kc/$f/packages.adb" ;;
+					esac
+				done
+			} >"$r/etc/apk/repositories.d/distfeeds.list"
+		fi
 		mksquashfs "$r" "$tmp/rootfs" -noappend -all-root -quiet >/dev/null
 		mkdir -p "$tmp/sup/sysupgrade-$DEV"
 		cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
@@ -220,6 +247,9 @@ PYEOF
 	fixture release 0 0x5f0001 1; check_fail release "check: kernel over HDR2_MAX_KERNEL" 'stock bootram cannot load it'
 	fixture release 0 0x400000 0; check_fail release "check: no UBI at the slot offset" 'no UBI at 0x700000'
 	fixture dev 0 0x400000 1; check_fail release "check: stamp flavour differs" 'is not test (release)'
+	fixture release 0 0x400000 1 "base cortex luci"; check_fail release "check: apk feed list names the cortex feed" 'names feed cortex'
+	fixture release 0 0x400000 1 "base #cortex luci"; check_pass release "check: cortex feed commented out in the apk feed list"
+	fixture release 0 0x400000 1 none; check_pass release "check: image without an apk feed list"
 else
 	echo "skip check-stage fixtures (mksquashfs/unsquashfs not installed)"
 fi
