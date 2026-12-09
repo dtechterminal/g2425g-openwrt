@@ -26,6 +26,12 @@ configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
 configs/g2425g-test.diffconfig configs/feeds.conf configs/debug.diffconfig"
 
+# the SSH key exchange list (name:SYMBOL pairs) as build.sh SSH_KEX has it,
+# on one line or several
+SSH_KEX_SRC=$(awk '/^SSH_KEX="/ { f = 1 } f { print } f && /[^=]"$/ { exit }' "$TOP/ci/build.sh")
+SSH_KEX=$(eval "$SSH_KEX_SRC"; printf '%s' "$SSH_KEX")
+[ -n "$SSH_KEX" ] || { echo "ci/test-lint.sh: no SSH_KEX in ci/build.sh" >&2; exit 1; }
+
 pass=0 fail=0
 fresh() {
 	rm -rf -- "$tmp/t"
@@ -109,8 +115,39 @@ expect_fail "diffconfig dropped the curve25519 fallback" 'no CONFIG_DROPBEAR_CUR
 fresh; echo '# CONFIG_DROPBEAR_MLKEM768 is not set' >>"$tmp/t/configs/debug.diffconfig"
 expect_fail "debug.diffconfig turned ML-KEM768 off" 'debug.diffconfig turns CONFIG_DROPBEAR_MLKEM768 off'
 
+fresh; sed -i '/^CONFIG_DROPBEAR_DH_GROUP14_SHA256=y$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig dropped the group14 fallback" 'no CONFIG_DROPBEAR_DH_GROUP14_SHA256=y'
+
+# kconfig keeps the last assignment: a later "off" wins over an earlier =y
+fresh; echo '# CONFIG_DROPBEAR_MLKEM768 is not set' >>"$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig turned ML-KEM768 off after selecting it" 'no CONFIG_DROPBEAR_MLKEM768=y'
+
 fresh; echo 'CONFIG_DROPBEAR_SNTRUP761=y' >>"$tmp/t/configs/debug.diffconfig"
 expect_pass "debug.diffconfig repeating a key exchange as =y"
+
+fresh; printf '%s\n' 'CONFIG_DROPBEAR_MLKEM768=y' '# CONFIG_DROPBEAR_MLKEM768 is not set' >>"$tmp/t/configs/debug.diffconfig"
+expect_fail "debug.diffconfig turned ML-KEM768 off after =y" 'debug.diffconfig turns CONFIG_DROPBEAR_MLKEM768 off'
+
+fresh; printf '%s\n' '# CONFIG_DROPBEAR_CURVE25519 is not set' 'CONFIG_DROPBEAR_CURVE25519=y' >>"$tmp/t/configs/debug.diffconfig"
+expect_pass "debug.diffconfig turning curve25519 back on"
+
+# prepare runs the same check_ssh_kex on the .config after defconfig: run it
+# (with build.sh's own SSH_KEX and die) on .config-shaped fixtures
+kexcfg() {
+	local c=$tmp/dotconfig k
+	for k in $SSH_KEX; do echo "CONFIG_DROPBEAR_${k#*:}=y"; done >"$c"
+	[ -z "${1:-}" ] || sed -i "s/^CONFIG_DROPBEAR_$1=y\$/# CONFIG_DROPBEAR_$1 is not set/" "$c"
+	sed -i '1i CONFIG_PACKAGE_dropbear=y' "$c"
+	bash -c "set -euo pipefail; $SSH_KEX_SRC
+$(sed -n '/^die()/p; /^ssh_kex_last()/,/^}/p; /^check_ssh_kex()/,/^}/p' "$TOP/ci/build.sh")
+check_ssh_kex '$c' 'the .config after defconfig'" >"$tmp/out" 2>&1
+}
+if kexcfg; then ok "prepare: .config with every key exchange"; else bad "prepare: .config with every key exchange"; fi
+for k in $SSH_KEX; do
+	if kexcfg "${k#*:}"; then bad "prepare: .config without ${k%%:*} (passed)"
+	elif grep -q "no CONFIG_DROPBEAR_${k#*:}=y" "$tmp/out"; then ok "prepare: .config without ${k%%:*}"
+	else bad "prepare: .config without ${k%%:*} (wrong error)"; fi
+done
 
 fresh; printf '%s\n' 'LUCI_DEPENDS:=+luci-base +luci-theme-cortex \' '	+luci-proto-wireguard \' '	+luci-lib-uqr' >"$tmp/t/app.mk"
 expect_pass "LUCI_DEPENDS over continuation lines"
@@ -239,9 +276,7 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 	DEV=nokia_g-2425g
 	PFX=openwrt-econet-en7528-$DEV-squashfs
 	# the key exchange names the image's dropbear must have: build.sh SSH_KEX
-	KEX=$(sed -n '/^SSH_KEX="/,/"$/p' "$TOP/ci/build.sh" | tr -d '"' | sed 's/^SSH_KEX=//' |
-		tr ' ' '\n' | sed -n 's/:.*//p')
-	[ -n "$KEX" ] || { echo "no SSH_KEX in ci/build.sh" >"$tmp/out"; bad "SSH_KEX found"; }
+	KEX=$(for k in $SSH_KEX; do echo "${k%%:*}"; done)
 	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1) [KEX name left out of dropbear]
 	# [FEEDS: the apk feed list's feed names, default OpenWrt ones; #name:
 	# commented out; "none": no list]
@@ -324,6 +359,13 @@ PYEOF
 	check_fail release "check: dropbear without sntrup761" 'does not offer sntrup761x25519-sha512'
 	fixture release 0 0x400000 1 curve25519-sha256
 	check_fail release "check: dropbear without the curve25519 fallback" 'does not offer curve25519-sha256'
+	fixture release 0 0x400000 1 diffie-hellman-group14-sha256
+	check_fail release "check: dropbear without the group14 fallback" 'does not offer diffie-hellman-group14-sha256'
+elif [ -n "${CI:-}" ]; then
+	# CI installs squashfs-tools (test.yml, release.yml): a skip there would
+	# hide the image checks
+	echo "mksquashfs/unsquashfs not installed" >"$tmp/out"
+	bad "check-stage fixtures (squashfs-tools missing in CI)"
 else
 	echo "skip check-stage fixtures (mksquashfs/unsquashfs not installed)"
 fi

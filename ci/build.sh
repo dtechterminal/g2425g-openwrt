@@ -650,22 +650,28 @@ check_release_tag() {
 		die "release tag '$RELEASE' is not a v-tag the updater accepts ($re)"
 }
 
+# ssh_kex_last CONFIG SYMBOL: the last line of CONFIG that sets
+# CONFIG_DROPBEAR_SYMBOL (=value or "is not set"); kconfig keeps the last one
+ssh_kex_last() {
+	grep -E "^(# )?CONFIG_DROPBEAR_$2([= ]|\$)" "$1" | tail -n1 || true
+}
 # check_ssh_kex CONFIG WHAT: CONFIG (a diffconfig or .config) selects every
 # SSH_KEX symbol
 check_ssh_kex() {
 	local k
 	for k in $SSH_KEX; do
-		grep -qx "CONFIG_DROPBEAR_${k#*:}=y" "$1" ||
+		[ "$(ssh_kex_last "$1" "${k#*:}")" = "CONFIG_DROPBEAR_${k#*:}=y" ] ||
 			die "$2 has no CONFIG_DROPBEAR_${k#*:}=y: dropbear would not offer ${k%%:*} (SSH_KEX)"
 	done
 }
 # check_ssh_kex_kept CONFIG WHAT: a config layered on the test config
 # (debug.diffconfig) turns no SSH_KEX symbol off
 check_ssh_kex_kept() {
-	local k
+	local k l
 	[ -f "$1" ] || return 0
 	for k in $SSH_KEX; do
-		! grep -Eq "^(# )?CONFIG_DROPBEAR_${k#*:}([= ])" "$1" || grep -qx "CONFIG_DROPBEAR_${k#*:}=y" "$1" ||
+		l=$(ssh_kex_last "$1" "${k#*:}")
+		[ -z "$l" ] || [ "$l" = "CONFIG_DROPBEAR_${k#*:}=y" ] ||
 			die "$2 turns CONFIG_DROPBEAR_${k#*:} off: dropbear would not offer ${k%%:*} (SSH_KEX)"
 	done
 }
