@@ -24,7 +24,7 @@ notes/release-pipeline.md configs/files/lib/g2425g/flavour.sh
 packages/g2425g-voice/files/voice-paths.sh
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
-configs/g2425g-test.diffconfig configs/feeds.conf configs/debug.diffconfig ci/ssot.d/tls.tsv"
+configs/g2425g-test.diffconfig configs/feeds.conf configs/debug.diffconfig ci/ssot.d/tls.tsv tools/release/lib.sh"
 
 # the SSH key exchange list (name:SYMBOL pairs) as build.sh SSH_KEX has it,
 # on one line or several
@@ -50,6 +50,13 @@ export function parse_version(v) {
 	const m = match(v ?? '', /^v([0-9]{1,9}(\.[0-9]{1,9}){0,5})$/);
 }
 EOF
+	# and the release signature checker's format (luci-cortex cortex-sigverify.c)
+	cat >"$tmp/t/sigverify.c" <<'EOF'
+#define HEADER "g2425g-signature v1"
+#define SIG_MAX 65536			/* the signature file */
+	[ALG_ED25519] = { "ed25519", "ED25519", 64 },
+	[ALG_MLDSA65] = { "ml-dsa-65", "ML-DSA-65", 3309 },
+EOF
 	# and the notes heading as the feed's cortex/update.js has it
 	printf '%s\n' "const NOTES_HEADING = \"## What's new\";" >"$tmp/t/update.js"
 	# and luci-app-cortex's dependencies as the feed's Makefile has them
@@ -60,7 +67,7 @@ EOF
 	printf '%s\n' "let args = [ 'curl', '-s', '--tlsv1.2', url ];" >"$tmp/t/feed/packages/cortex-x/files/x.uc"
 }
 REL=test
-lint() { CORTEX_FEED=$tmp/t/feed CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js CORTEX_APP_MK=$tmp/t/app.mk RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
+lint() { CORTEX_SIGVERIFY_C=$tmp/t/sigverify.c CORTEX_FEED=$tmp/t/feed CORTEX_UPDATE_UC=$tmp/t/update.uc CORTEX_UPDATE_JS=$tmp/t/update.js CORTEX_APP_MK=$tmp/t/app.mk RELEASE=$REL "$tmp/t/ci/build.sh" lint >"$tmp/out" 2>&1; }
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; sed 's/^/     /' "$tmp/out"; }
 expect_pass() { if lint; then ok "$1"; else bad "$1"; fi; }
@@ -207,6 +214,25 @@ expect_pass "no cortex feed yet: lint leaves the updater names to prepare"
 fresh; sed -i "s/^export const SUMS = '.*';/export const SUMS = 'sha256sums';/" \
 	"$tmp/t/update.uc"
 expect_fail "updater SUMS renamed" "SUMS 'sha256sums'"
+
+# the release signature (update.uc SIG, SIG_MAX; cortex-sigverify.c)
+sig_feed() { sed -i "/^export const SUMS = /a export const SIG = 'SHA256SUMS.sig';\nexport const SIG_MAX = 65536;" "$tmp/t/update.uc"; }
+fresh; expect_pass "a feed without SIG (before release signatures)"
+if grep -q "has no SIG" "$tmp/out"; then ok "no SIG: lint says it was not checked"; else bad "no SIG: lint says it was not checked"; fi
+fresh; sig_feed; expect_pass "a feed with SIG and the same format"
+fresh; sig_feed; sed -i "s/^export const SIG = '.*';/export const SIG = 'SHA256SUMS.asc';/" "$tmp/t/update.uc"
+expect_fail "updater SIG renamed" "SIG 'SHA256SUMS.asc'"
+fresh; sig_feed; sed -i "s/^export const SIG = '.*';/export const SIG = SIG_NAME;/" "$tmp/t/update.uc"
+expect_fail "updater SIG not a plain string" "cannot read SIG"
+fresh; sig_feed; sed -i 's/^export const SIG_MAX = .*/export const SIG_MAX = 4096;/' "$tmp/t/update.uc"
+expect_fail "updater SIG_MAX drifted" "SIG_MAX 4096"
+fresh; sig_feed; sed -i 's/signature v1/signature v2/' "$tmp/t/sigverify.c"
+expect_fail "checker header drifted" "HEADER 'g2425g-signature v2'"
+fresh; sig_feed; sed -i 's/^#define SIG_MAX .*/#define SIG_MAX 32768/' "$tmp/t/sigverify.c"
+expect_fail "checker SIG_MAX drifted" "cortex-sigverify.c SIG_MAX '32768'"
+fresh; sig_feed; sed -i '/ml-dsa-65/d' "$tmp/t/sigverify.c"
+expect_fail "checker lost an algorithm" "does not check ml-dsa-65"
+fresh; sig_feed; rm "$tmp/t/sigverify.c"; expect_pass "a feed with SIG but no checker source: noted"
 
 fresh; sed -i 's|/tmp/deadman.state|/tmp/deadman.st|g' "$tmp/t/configs/files/usr/share/rpcd/ucode/g2425g-slot.uc"
 expect_fail "contract name drifted in g2425g-slot.uc" 'g2425g-slot.uc does not mention /tmp/deadman.state'

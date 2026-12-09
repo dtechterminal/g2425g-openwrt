@@ -5,3 +5,9 @@ echo "## What's new in $RELEASE"
 if (w.boot_fail_num > 8) {
 PKG_SOURCE_URL:=https://github.com/Sirherobrine23/airoha_voip.git
 for f in packages luci routing telephony video; do
+gh release upload "$TAG" SHA256SUMS.sig --clobber
+printf 'g2425g-signature v1\n'
+SIG_ALGS="ed25519 ml-dsa-65"
+OPENSSL_IMAGE=alpine:3.22
+KEY_DIR=$HOME/.config/g2425g-release
+cp packages/cortex-update/files/keys/*.pem keys/

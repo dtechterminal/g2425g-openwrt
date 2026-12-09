@@ -144,7 +144,8 @@ cd /tmp
 U=https://github.com/dtechterminal/g2425g-openwrt/releases/download/<tag>
 F=openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
 for f in slotcompose slotwrite bootflag $F SHA256SUMS; do curl -kfsSLO "$U/$f"; done
-# verify: compare SHA256SUMS with the release page (or download it on a PC over TLS)
+# verify: compare SHA256SUMS with the release page (or download it on a PC over TLS;
+# on a PC, tools/release/verify.sh checks it against the release's SHA256SUMS.sig)
 grep -e slot -e bootflag -e factory SHA256SUMS > s.sum && sha256sum -c s.sum
 chmod 755 slotcompose slotwrite bootflag
 
@@ -266,7 +267,10 @@ cd dist && sh install.sh --help      # install.sh in dist/ pins this build's fil
 
 Copy `dist/` to the box (or serve it, see §4) and run `sh install.sh --bundle .`
 there. `ci/build.sh readme` puts a release's one-liners into this README.
-Tagging `v*` on GitHub runs the same script in Actions and publishes the release.
+Tagging `v*` on GitHub runs the same script in Actions and publishes the release as a
+pre-release. The owner then signs it on his PC (`tools/release/sign.sh <tag>`) and promotes
+it (`gh workflow run release.yml -f promote=<tag>`, which checks the signature first); only
+then do boxes see it. Details: [release pipeline](release-pipeline.md).
 
 ### Image flavours
 

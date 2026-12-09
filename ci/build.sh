@@ -20,6 +20,9 @@
 #   readme   (only when named) put this release's one-liners in README.md
 #   tckey    (only when named) print the host-tools/toolchain cache key
 #   base     (only when named) print the pinned OpenWrt base commit
+#   facts    (only when named) print the release facts tools/release reads
+#            (name=value lines: repo, asset names, the cortex feed's URL
+#            and pin)
 #   lint     (also run by prepare) drift checks that need no OpenWrt tree:
 #            slot geometry, the dead-man window text, the slot contract
 #            file names, the SSH key exchange the diffconfig selects;
@@ -89,6 +92,13 @@ release_oneliner() {
 # the release notes' section the box's update popup shows: cortex/update.js
 # NOTES_HEADING in the cortex feed must start the same (check_updater_assets)
 NOTES_HEADING="## What's new"
+# The release's checksum file and the owner's hybrid signature over it
+# (Ed25519 + ML-DSA-65, format v1 in tools/release/lib.sh). CI publishes a
+# tag as a pre-release; the owner adds SIG_ASSET with tools/release/sign.sh
+# and then promotes it. cortex-update's update.uc SUMS and SIG must match
+# (check_updater_assets).
+SUMS_ASSET=SHA256SUMS
+SIG_ASSET=SHA256SUMS.sig
 # The voice add-on: release images carry no Asterisk (flash budget); these
 # =m packages and the libraries they pull in that the image lacks are built
 # anyway and published as voice-addon.tar (Settings > Phone installs it)
@@ -685,14 +695,25 @@ check_openwrt_feeds() {
 }
 
 check_updater_assets() {
-	local u=$CORTEX_UPDATE_UC asset sums board re head
+	local u=$CORTEX_UPDATE_UC asset sums sig board re head
 	[ -f "$u" ] || die "no $u (cortex feed not checked out)"
 	asset=$(sed -n "s/^export const ASSET = '\([^']*\)';.*/\1/p" "$u")
 	sums=$(sed -n "s/^export const SUMS = '\([^']*\)';.*/\1/p" "$u")
 	board=$(sed -n "s/^export const BOARD = '\([^']*\)';.*/\1/p" "$u")
 	[ "$asset" = "$IMG_PREFIX-squashfs-sysupgrade.bin" ] ||
 		die "update.uc ASSET '$asset' is not the sysupgrade image this build makes ($IMG_PREFIX-squashfs-sysupgrade.bin)"
-	[ "$sums" = SHA256SUMS ] || die "update.uc SUMS '$sums' is not SHA256SUMS"
+	[ "$sums" = "$SUMS_ASSET" ] || die "update.uc SUMS '$sums' is not $SUMS_ASSET"
+	# SIG: a feed from before release signatures (the cortex pin up to
+	# 431b5fb) has none; then there is nothing to compare yet
+	sig=$(sed -n "s/^export const SIG = '\([^']*\)';.*/\1/p" "$u")
+	if [ -n "$sig" ]; then
+		[ "$sig" = "$SIG_ASSET" ] || die "update.uc SIG '$sig' is not $SIG_ASSET"
+		check_signature_format
+	elif grep -q '^export const SIG[[:space:]]*=' "$u"; then
+		die "update.uc: cannot read SIG"
+	else
+		echo "note: update.uc has no SIG (cortex feed from before release signatures): not checked" >&2
+	fi
 	[ "$board" = "${DEVICE//_/,}" ] || die "update.uc BOARD '$board' is not this build's board (${DEVICE//_/,})"
 	re=$(release_tag_re)
 	[ -n "$re" ] || die "update.uc parse_version: no v-tag regex found"
@@ -700,6 +721,29 @@ check_updater_assets() {
 		head=$(sed -n 's/^const NOTES_HEADING = "\([^"]*\)";.*/\1/p' "$CORTEX_UPDATE_JS")
 		[ "$head" = "$NOTES_HEADING" ] || die "update.js NOTES_HEADING '$head' is not this build's '$NOTES_HEADING'"
 	fi
+}
+
+# The signature format the box checks (luci-cortex cortex-sigverify, the
+# C checker cortex-update runs) is the one tools/release/lib.sh signs: the
+# header line, the size limit (also update.uc SIG_MAX, the download cap)
+# and the algorithms. Checked when the feed has the checker.
+CORTEX_SIGVERIFY_C=${CORTEX_SIGVERIFY_C:-$OPENWRT_DIR/feeds/cortex/packages/cortex-sigverify/src/cortex-sigverify.c}
+check_signature_format() {
+	local lib=$TOP/tools/release/lib.sh c=$CORTEX_SIGVERIFY_C h m algs a v
+	h=$(sed -n "s/^SIG_HEADER='\([^']*\)'\$/\1/p" "$lib")
+	m=$(sed -n 's/^SIG_MAX=\([0-9]*\).*/\1/p' "$lib")
+	algs=$(sed -n "s/^SIG_ALGS='\([^']*\)'\$/\1/p" "$lib")
+	[ -n "$h" ] && [ -n "$m" ] && [ -n "$algs" ] || die "tools/release/lib.sh: no SIG_HEADER, SIG_MAX or SIG_ALGS"
+	v=$(sed -n 's/^export const SIG_MAX = \([0-9]*\);.*/\1/p' "$CORTEX_UPDATE_UC")
+	[ -z "$v" ] || [ "$v" = "$m" ] || die "update.uc SIG_MAX $v is not tools/release/lib.sh SIG_MAX $m"
+	[ -f "$c" ] || { echo "note: no $c: signature format not checked" >&2; return 0; }
+	v=$(sed -n 's/^#define HEADER "\([^"]*\)".*/\1/p' "$c")
+	[ "$v" = "$h" ] || die "cortex-sigverify.c HEADER '$v' is not tools/release/lib.sh SIG_HEADER '$h'"
+	v=$(sed -n 's/^#define SIG_MAX[[:space:]]*\([0-9]*\).*/\1/p' "$c")
+	[ "$v" = "$m" ] || die "cortex-sigverify.c SIG_MAX '$v' is not tools/release/lib.sh SIG_MAX $m"
+	for a in $algs; do
+		grep -q "{ \"$a\"," "$c" || die "cortex-sigverify.c does not check $a (tools/release/lib.sh SIG_ALGS)"
+	done
 }
 
 # The v-tag rule, as cortex-update's parse_version has it (an ERE)
@@ -843,6 +887,7 @@ changelog_commits() {
 # in this repository's log). The feed is a full clone (src-git-full).
 CORTEX_SPLIT=dcce45e85cd83d34c08796bf815e84cf35cf7cc3
 cortex_pin() { sed -n 's|^src-git-full cortex [^^]*\^\([0-9a-f]*\).*|\1|p'; }
+cortex_url() { sed -n 's|^src-git-full cortex \([^^]*\)\^.*|\1|p'; }
 # the cortex files lint checks are this build's: given by hand (the lint
 # tests), or a feed checked out at configs/feeds.conf's pin
 feed_at_pin() {
@@ -946,7 +991,8 @@ Firmware, and a popup) and install it with one click. By hand: use
 | $fac | slot-B image without the stock loader (slotcompose adds the box's own) |
 | $sup | sysupgrade image for a box that already runs OpenWrt |
 | $VOICE_ADDON | voice add-on: Asterisk for the phone port (Settings > Phone installs it) |
-| SHA256SUMS | SHA-256 of every file |
+| $SUMS_ASSET | SHA-256 of every file |
+| $SIG_ASSET | the owner's signature of $SUMS_ASSET (Ed25519 and post-quantum ML-DSA-65), added before the release is marked latest |
 
 Kernel image 0x$(printf %x "$kl") bytes (the stock loader takes up to $KERNEL_MAX_HEX).
 Built from $(git -C "$TOP" rev-parse HEAD) on OpenWrt $OPENWRT_BASE.
@@ -997,6 +1043,15 @@ PYEOF
 	log "README.md one-liners set to $RELEASE"
 }
 
+# name=value lines for tools/release (sign.sh, check.sh): the release
+# facts live here, the tools do not repeat them
+stage_facts() {
+	local feeds=$TOP/configs/feeds.conf
+	printf 'repo=%s\nsums=%s\nsig=%s\nsysupgrade=%s\n' "$REPO" "$SUMS_ASSET" "$SIG_ASSET" \
+		"$IMG_PREFIX-squashfs-sysupgrade.bin"
+	printf 'cortex_url=%s\ncortex_pin=%s\n' "$(cortex_url <"$feeds")" "$(cortex_pin <"$feeds")"
+}
+
 stages=("$@")
 [ ${#stages[@]} -gt 0 ] || stages=(prepare build bundle)
 for s in "${stages[@]}"; do
@@ -1011,6 +1066,7 @@ for s in "${stages[@]}"; do
 	notes) changelog ;;
 	tckey) stage_tckey ;;
 	base) echo "$OPENWRT_BASE" ;;
+	facts) stage_facts ;;
 	lint) stage_lint ;;
 	*) die "unknown stage $s" ;;
 	esac

@@ -25,6 +25,7 @@ there. Do not type it out a second time.
 | WiFi factory EEPROMs: the `wifi-cal` block (offset, layout, cells) and where the EEPROMs come from (extfs, stock config UBI) | `configs/files/lib/g2425g/wifi-cal.sh` | `/lib/preinit/82_g2425g_wifi_cal` sources it. The device tree (patch 0052) and the flash tools are checked by `ci/ssot.d/hw-wifi.sh` |
 | Release: repo slug, tag format, asset names, notes heading, tools list | `ci/build.sh` and `voice-addon.sh` (on the router: `cortex-update.settings.repo`) | checked by `ci/ssot.d/release.*` and `ci/build.sh lint` |
 | SSH key exchange the image's dropbear must offer (post-quantum ML-KEM768 and sntrup761 hybrids, Curve25519 and DH group14 fallbacks) | `ci/build.sh` `SSH_KEX` | `configs/g2425g-test.diffconfig` selects each `CONFIG_DROPBEAR_*` symbol. `ci/build.sh` checks it in lint (diffconfig), prepare (`.config` after defconfig) and the image check (strings of the built `/usr/sbin/dropbear`). Guard: `ci/ssot.d/ssh.tsv` |
+| Release signature: format v1 header, size limit, algorithms (Ed25519 + ML-DSA-65), owner key directory, the luci-cortex keys path, the OpenSSL 3.5 container | `tools/release/lib.sh` (asset name `SIG_ASSET` in `ci/build.sh`) | `tools/release/*.sh` source it; `ci/build.sh lint` checks it against luci-cortex `update.uc` and `cortex-sigverify.c`; guarded by `ci/ssot.d/release.*` |
 
 The guard rules are the complete index: about 100 rules in `ci/ssot.d/*.tsv`.
 Column 2 of each rule says where its fact lives. Read them before adding a

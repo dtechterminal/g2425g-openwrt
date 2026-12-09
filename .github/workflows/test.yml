@@ -59,6 +59,16 @@ jobs:
             echo "::group::$t"; sh "$t"; echo "::endgroup::"
           done
 
+      # ubuntu-24.04 has OpenSSL 3.0, without ML-DSA: the loop above skips
+      # tools/test/release-sign, so it runs here in the Alpine image the
+      # promote job checks signatures in (OpenSSL 3.5, busybox applets)
+      - name: Release signature tools (OpenSSL 3.5 container)
+        run: |
+          img=$(. tools/release/lib.sh && echo "$OPENSSL_IMAGE")
+          docker run --rm -v "$PWD:/w:ro" "$img" sh -c '
+            apk add -q --no-cache openssl bash git coreutils >/dev/null &&
+            cd /w && TMPDIR=/tmp BUSYBOX=/bin/busybox sh tools/test/release-sign/test.sh'
+
       - name: Packages
         run: |
           for t in packages/*/tests/run.sh; do

@@ -1,9 +1,12 @@
 # Build the G-2425G OpenWrt release.
-#   tag v*             -> build, test and publish a GitHub release, marked
-#                         as the latest release (the one boxes update to)
-#                         The build job only reads the repo; the publish job
-#                         (contents: write) gets the checked bundle and
-#                         uploads it.
+#   tag v*             -> build, test and publish a GitHub release as a
+#                         pre-release: boxes only see the latest release,
+#                         so none is offered it yet. The build job only
+#                         reads the repo; the publish job (contents: write)
+#                         gets the checked bundle and uploads it.
+#                         The owner then signs SHA256SUMS on his PC
+#                         (tools/release/sign.sh TAG: Ed25519 + ML-DSA-65,
+#                         keys never on GitHub) and promotes it (below).
 #   push to main       -> build and test only (artifact). This keeps the
 #                         caches in main's scope: GitHub lets a run restore
 #                         caches from its own ref or the default branch, so
@@ -11,8 +14,10 @@
 #                         next tag, which then rebuilt the toolchain (~30 min).
 #                         Docs-only pushes (README, notes/) are skipped.
 #   workflow_dispatch  -> build and test; the bundle is a workflow artifact
-#   workflow_dispatch with promote=TAG -> no build: mark that existing
-#                         release as the latest (and not a pre-release)
+#   workflow_dispatch with promote=TAG -> no build: check that the release
+#                         has a signature that verifies under the keys the
+#                         firmware at TAG trusts (tools/release/check.sh),
+#                         then mark it as the latest (and not a pre-release)
 # All build logic is in ci/build.sh, which runs the same way on a PC.
 name: release
 
@@ -33,7 +38,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # a promote run has its own group: it neither cancels a main build nor
+  # is cancelled by the next push
+  group: release-${{ github.ref }}${{ inputs.promote && format('-promote-{0}', inputs.promote) || '' }}
   # a newer push to main supersedes a running main build; release tags never cancel
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
@@ -49,12 +56,32 @@ jobs:
     permissions:
       contents: write   # gh release edit
     steps:
+      - name: Check the tag name
+        env:
+          TAG: ${{ inputs.promote }}
+        run: |
+          case "$TAG" in v[0-9]*) ;; *) echo "not a release tag: $TAG"; exit 1;; esac
+          case "$TAG" in *[!A-Za-z0-9._+-]*) echo "bad tag name: $TAG"; exit 1;; esac
+
+      # the tag's own tools and configs/feeds.conf: the keys that firmware trusts
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.promote }}
+          persist-credentials: false
+
+      # ubuntu-24.04 has OpenSSL 3.0 (no ML-DSA): check.sh then runs the
+      # check in a pinned Alpine container (tools/release/lib.sh OPENSSL_IMAGE)
+      - name: Check the release signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.promote }}
+        run: tools/release/check.sh "$TAG"
+
       - name: Mark the release as the latest
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.promote }}
         run: |
-          case "$TAG" in v[0-9]*) ;; *) echo "not a release tag: $TAG"; exit 1;; esac
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,url
@@ -246,8 +273,10 @@ jobs:
             esac
             [ -f "$f" ] || { echo "missing asset: $f"; exit 1; }
           done
+          # a pre-release, never the latest: boxes are offered it only once
+          # the owner has signed it (tools/release/sign.sh) and promoted it
           # shellcheck disable=SC2086
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
             --title "OpenWrt for the Nokia G-2425G $TAG" \
             --notes-file release-notes.md \
             -- $files SHA256SUMS
@@ -271,5 +300,5 @@ jobs:
           git push origin "HEAD:refs/heads/$branch"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "README: install one-liner for $TAG" \
-            --body "Points the README's install one-liner at $TAG (install.sh as uploaded). Merge after the release is checked." ||
+            --body "Points the README's install one-liner at $TAG (install.sh as uploaded). Merge after the release is signed (tools/release/sign.sh $TAG) and promoted." ||
             echo "open it by hand: https://github.com/$GITHUB_REPOSITORY/compare/main...$branch"

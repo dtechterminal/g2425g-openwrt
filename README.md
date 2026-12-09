@@ -136,6 +136,8 @@ irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/ins
 boot is a one-shot trial, and after 9 failed boots in a row the box returns to stock.
 
 Updates come through Settings › System › Firmware. **Return to stock** is on the same page.
+New releases also carry `SHA256SUMS.sig`: the owner's signature of `SHA256SUMS`, made off GitHub
+with two keys, Ed25519 and the post-quantum ML-DSA-65 ([release pipeline](notes/release-pipeline.md)).
 
 **On fibre, unplug it before you go back to stock.** While the stock firmware runs with the fibre
 connected, your provider can push its own firmware into slot B and wipe OpenWrt. Plug it back in
