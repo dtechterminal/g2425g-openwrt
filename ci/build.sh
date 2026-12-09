@@ -725,15 +725,19 @@ check_updater_assets() {
 
 # The signature format the box checks (luci-cortex cortex-sigverify, the
 # C checker cortex-update runs) is the one tools/release/lib.sh signs: the
-# header line, the size limit (also update.uc SIG_MAX, the download cap)
-# and the algorithms. Checked when the feed has the checker.
+# header line, the size limits (SIG_MAX, also update.uc SIG_MAX, the
+# download cap; DATA_MAX, the signed file) and the algorithm table (name,
+# OpenSSL name, signature length). Checked when the feed has the checker.
 CORTEX_SIGVERIFY_C=${CORTEX_SIGVERIFY_C:-$OPENWRT_DIR/feeds/cortex/packages/cortex-sigverify/src/cortex-sigverify.c}
 check_signature_format() {
-	local lib=$TOP/tools/release/lib.sh c=$CORTEX_SIGVERIFY_C h m algs a v
-	h=$(sed -n "s/^SIG_HEADER='\([^']*\)'\$/\1/p" "$lib")
-	m=$(sed -n 's/^SIG_MAX=\([0-9]*\).*/\1/p' "$lib")
-	algs=$(sed -n "s/^SIG_ALGS='\([^']*\)'\$/\1/p" "$lib")
-	[ -n "$h" ] && [ -n "$m" ] && [ -n "$algs" ] || die "tools/release/lib.sh: no SIG_HEADER, SIG_MAX or SIG_ALGS"
+	local lib=$TOP/tools/release/lib.sh c=$CORTEX_SIGVERIFY_C f h m d algs a row v
+	# lib.sh is POSIX sh: its facts, read in a subshell
+	f=$(HOME=${HOME:-/} sh -c '. "$1" && printf "%s\n" "$SIG_HEADER" "$SIG_MAX" "$DATA_MAX" "$SIG_ALGS" &&
+		for a in $SIG_ALGS; do echo "{ \"$a\", \"$(alg_ossl "$a")\", $(alg_siglen "$a") }"; done' sh "$lib") ||
+		die "tools/release/lib.sh does not load"
+	{ read -r h; read -r m; read -r d; read -r algs; } <<<"$f"
+	[ -n "$h" ] && [ -n "$m" ] && [ -n "$d" ] && [ -n "$algs" ] ||
+		die "tools/release/lib.sh: no SIG_HEADER, SIG_MAX, DATA_MAX or SIG_ALGS"
 	v=$(sed -n 's/^export const SIG_MAX = \([0-9]*\);.*/\1/p' "$CORTEX_UPDATE_UC")
 	[ -z "$v" ] || [ "$v" = "$m" ] || die "update.uc SIG_MAX $v is not tools/release/lib.sh SIG_MAX $m"
 	[ -f "$c" ] || { echo "note: no $c: signature format not checked" >&2; return 0; }
@@ -741,8 +745,15 @@ check_signature_format() {
 	[ "$v" = "$h" ] || die "cortex-sigverify.c HEADER '$v' is not tools/release/lib.sh SIG_HEADER '$h'"
 	v=$(sed -n 's/^#define SIG_MAX[[:space:]]*\([0-9]*\).*/\1/p' "$c")
 	[ "$v" = "$m" ] || die "cortex-sigverify.c SIG_MAX '$v' is not tools/release/lib.sh SIG_MAX $m"
+	# DATA_MAX: a number or a product such as (1024 * 1024)
+	v=$(sed -n 's|^#define DATA_MAX[[:space:]]*\([0-9 ()*]*[0-9)]\).*|\1|p' "$c")
+	[ -n "$v" ] && [ "$((v))" = "$d" ] ||
+		die "cortex-sigverify.c DATA_MAX '$v' is not tools/release/lib.sh DATA_MAX $d"
 	for a in $algs; do
 		grep -q "{ \"$a\"," "$c" || die "cortex-sigverify.c does not check $a (tools/release/lib.sh SIG_ALGS)"
+		row=$(grep -m1 -o "{ \"$a\", \"[^\"]*\", [0-9]* }" "$c")
+		[ -n "$row" ] && grep -qxF -- "$row" <<<"$(grep -F "{ \"$a\"," <<<"$f")" ||
+			die "cortex-sigverify.c has $a as '$row', tools/release/lib.sh as '$(grep -F "{ \"$a\"," <<<"$f")'"
 	done
 }
 
@@ -1045,8 +1056,11 @@ PYEOF
 
 # name=value lines for tools/release (sign.sh, check.sh): the release
 # facts live here, the tools do not repeat them
+# (FACTS_FEEDS=file: the cortex feed from another feeds.conf, e.g. a
+# tag's, which check.sh passes)
 stage_facts() {
-	local feeds=$TOP/configs/feeds.conf
+	local feeds=${FACTS_FEEDS:-$TOP/configs/feeds.conf}
+	[ -f "$feeds" ] || die "no $feeds"
 	printf 'repo=%s\nsums=%s\nsig=%s\nsysupgrade=%s\n' "$REPO" "$SUMS_ASSET" "$SIG_ASSET" \
 		"$IMG_PREFIX-squashfs-sysupgrade.bin"
 	printf 'cortex_url=%s\ncortex_pin=%s\n' "$(cortex_url <"$feeds")" "$(cortex_pin <"$feeds")"

@@ -1,10 +1,12 @@
 #!/bin/sh
 # Host tests for the release signature tools (tools/release):
-#   keygen.sh  makes the key pairs, modes 700/600, never replaces a key
-#   sign.sh    signs a release's SHA256SUMS (format v1, lib.sh) with a
-#              stubbed gh: never GitHub
+#   keygen.sh  makes the key pairs, modes 700/600, never replaces a key;
+#              keygen.sh NAME makes the extra pairs of a key rotation
+#   sign.sh    signs a release's SHA256SUMS (format v1, lib.sh) with every
+#              key pair, with a stubbed gh: never GitHub
 #   verify.sh  the PC-side check, the way the box's cortex-sigverify does it
-#   check.sh   the promote job's check, keys from a local "feed" git repo
+#   check.sh   the promote job's check: keys of the firmware at the tag and
+#              of the latest release, from a local "feed" git repo
 #
 #   tools/test/release-sign/test.sh
 #
@@ -21,7 +23,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/g2425g-relsign.XXXXXX") || exit 1
 trap 'rm -rf -- "$T"' EXIT
 
 export HOME="$T/home"
-unset G2425G_RELEASE_KEYS GH_TOKEN GITHUB_TOKEN CHECK_FEED_URL CHECK_FEED_PIN
+unset G2425G_RELEASE_KEYS GH_TOKEN GITHUB_TOKEN CHECK_FEEDS_DIR
 . "$R/lib.sh"
 if ! need_openssl 2>"$T/why"; then
 	echo "SKIP release-sign: $(cat "$T/why")"
@@ -69,7 +71,9 @@ echo keep >"$T/home2/.config/g2425g-release/mldsa65.pub.pem"
 f "keygen refuses when one key file exists" "refusing to replace" env HOME="$T/home2" sh "$R/keygen.sh"
 t "keygen: nothing written next to the existing file" test ! -e "$T/home2/.config/g2425g-release/ed25519.key.pem"
 t "keygen: the existing file is untouched" test "$(cat "$T/home2/.config/g2425g-release/mldsa65.pub.pem")" = keep
-f "keygen takes no arguments" "usage" sh "$R/keygen.sh" extra
+f "keygen refuses a bad key name" "usage" sh "$R/keygen.sh" 'New/Key'
+f "keygen takes at most one name" "usage" sh "$R/keygen.sh" a b
+t "keygen: a bad name wrote nothing" test "$(cat "$KD"/*.pem | sha256sum)" = "$sums_before"
 
 # ---- key ids ----------------------------------------------------------
 for a in $SIG_ALGS; do
@@ -94,8 +98,13 @@ cp "$T/rel/$SUMS" "$T/SUMS.orig"
 cat >"$T/bin/gh" <<'EOF'
 #!/bin/sh
 # stub gh for the release-sign tests: "release view|download|upload" on
-# the directory $GH_REL, which stands for release $GH_TAG of $GH_REPO
+# the directory $GH_REL, which stands for release $GH_TAG of $GH_REPO;
+# "api repos/$GH_REPO/releases/latest" says $GH_LATEST
 echo "gh $*" >>"$GH_LOG"
+if [ "$1" = api ]; then
+	[ "$2" = "repos/$GH_REPO/releases/latest" ] || { echo "stub gh: api $2" >&2; exit 9; }
+	echo "$GH_LATEST"; exit 0
+fi
 [ "$1" = release ] || { echo "stub gh: not a release command" >&2; exit 9; }
 cmd=$2 tag=$3
 shift 3
@@ -179,13 +188,20 @@ f "sign refuses a $SUMS without the sysupgrade image" "does not list $SUP" sh "$
 { cat "$T/SUMS.orig"; echo 'not a checksum line'; } >"$T/rel/$SUMS"
 f "sign refuses a $SUMS with a line that is not a checksum" "not '<sha256>  <name>'" sh "$R/sign.sh" "$TAG" --dry-run
 cp "$T/SUMS.orig" "$T/rel/$SUMS"
-t "sign: a release that is not a pre-release is signed, with a note" sh "$R/sign.sh" "$TAG" --dry-run
-GH_PRE=false sh "$R/sign.sh" "$TAG" --dry-run >"$T/out" 2>"$T/err"; keep
+t "sign: a release that is not a pre-release is signed, with a note" env GH_PRE=false sh "$R/sign.sh" "$TAG" --dry-run
 t "sign: a release that is not a pre-release: the note says so" grep -q "not a pre-release" "$T/last.err"
 cp -a "$KD" "$T/kd-wrong"
 openssl genpkey -algorithm ED25519 -out "$T/kd-wrong/ed25519.key.pem" 2>/dev/null
 f "sign refuses a private key that is not the public key's" "does not belong" \
 	env G2425G_RELEASE_KEYS="$T/kd-wrong" sh "$R/sign.sh" "$TAG" --dry-run
+cp -a "$KD" "$T/kd-dup"
+cp "$T/kd-dup/ed25519.key.pem" "$T/kd-dup/ed25519-dup.key.pem"
+cp "$T/kd-dup/ed25519.pub.pem" "$T/kd-dup/ed25519-dup.pub.pem"
+f "sign refuses the same key twice" "same key as another pair" \
+	env G2425G_RELEASE_KEYS="$T/kd-dup" sh "$R/sign.sh" "$TAG" --dry-run
+rm "$T/kd-dup/ed25519-dup.pub.pem"
+f "sign refuses a private key without its public key" "no readable public key" \
+	env G2425G_RELEASE_KEYS="$T/kd-dup" sh "$R/sign.sh" "$TAG" --dry-run
 f "sign without keys says how to make them" "keygen.sh" env G2425G_RELEASE_KEYS="$T/none" sh "$R/sign.sh" "$TAG" --dry-run
 
 # ---- verify.sh --------------------------------------------------------
@@ -232,6 +248,9 @@ mk "$ED" "$ML"
 f "verify: no header is refused" "first line" $V "$T/trust" "$T/s" "$D"
 printf '%s\r\n%s\r\n%s\r\n' "$SIG_HEADER" "$ED" "$ML" >"$T/s"
 f "verify: CRLF line ends are refused" "LF line ends" $V "$T/trust" "$T/s" "$D"
+# a NUL byte: grep takes it for a line break, the box refuses it
+{ printf '%s\n%s' "$SIG_HEADER" "$ED"; printf '\000'; printf '\n%s\n' "$ML"; } >"$T/nul"
+f "verify: a NUL byte in a line is refused" "not printable ASCII" $V "$T/trust" "$T/nul" "$D"
 { printf '%s\n%s\n%s\n' "$SIG_HEADER" "$ED" "$ML"; head -c 70000 /dev/zero | tr '\0' '\n'; } >"$T/s"
 f "verify: a signature file over SIG_MAX is refused" "too large" $V "$T/trust" "$T/s" "$D"
 mk "$SIG_HEADER" "ed25519 $(keyid "$T/trust/ed25519-"*.pem)" "$ML"
@@ -258,12 +277,19 @@ if [ -n "${BUSYBOX:-}" ] && [ -x "$BUSYBOX" ]; then
 	mkdir "$T/bb"
 	for a in $("$BUSYBOX" --list); do ln -s "$BUSYBOX" "$T/bb/$a"; done
 	ln -sf "$(command -v openssl)" "$T/bb/openssl"
+	# a small busybox (e.g. initcpio's) may lack tr: then the host's
+	[ -e "$T/bb/tr" ] || ln -s "$(command -v tr)" "$T/bb/tr"
 	t "verify (busybox applets only): valid" env PATH="$T/bb" "$T/bb/sh" "$R/verify.sh" "$T/trust" "$S" "$D"
 	f "verify (busybox applets only): tampered refused" "does not verify" \
 		env PATH="$T/bb" "$T/bb/sh" "$R/verify.sh" "$T/trust" "$S" "$T/tampered"
 	mk "$SIG_HEADER" "slh-dsa-sha2-128s 0123456789abcdef c29tZXRoaW5n" "$O_ed25519" "$ED" "$ML"
 	t "verify (busybox applets only): other algorithms and keys ignored" \
 		env PATH="$T/bb" "$T/bb/sh" "$R/verify.sh" "$T/trust" "$T/s" "$D"
+	f "verify (busybox applets only): a NUL byte is refused" "not printable ASCII" \
+		env PATH="$T/bb" "$T/bb/sh" "$R/verify.sh" "$T/trust" "$T/nul" "$D"
+	cp -a "$T/bb" "$T/bb-notr" && rm "$T/bb-notr/tr"
+	f "verify without tr refuses (never passes unchecked)" "tr failed" \
+		env PATH="$T/bb-notr" "$T/bb-notr/sh" "$R/verify.sh" "$T/trust" "$S" "$D"
 else
 	echo "SKIP busybox cases (set BUSYBOX=/path/to/busybox)"
 fi
@@ -271,22 +297,72 @@ fi
 # ---- check.sh ---------------------------------------------------------
 t "check --keys: a signed release passes" sh "$R/check.sh" "$TAG" --keys "$T/trust"
 t "check --keys: says it is signed" grep -q "is signed" "$T/last.out"
-# the feed: a git repository with the keys at lib.sh FEED_KEYS
+f "check --keys: keys that are not the signer's are refused" "does not verify" sh "$R/check.sh" "$TAG" --keys "$T/other"
+
+# a key rotation: new pairs next to the old ones
+t "keygen NAME makes the new pairs of a rotation" sh "$R/keygen.sh" new
+f "keygen NAME refuses to replace them" "refusing to replace" sh "$R/keygen.sh" new
+mkdir "$T/kd-new" "$T/newpub"
+for a in $SIG_ALGS; do
+	s=$(alg_stem "$a")
+	t "keygen NAME: $s-new.key.pem is mode 600" test "$(stat -c %a "$KD/$s-new.key.pem")" = 600
+	cp "$KD/$s-new.key.pem" "$T/kd-new/$s.key.pem"
+	cp "$KD/$s-new.pub.pem" "$T/kd-new/$s.pub.pem"
+	cp "$KD/$s-new.pub.pem" "$T/newpub/$a-$(keyid "$KD/$s-new.pub.pem").pem"
+done
+
+# the feed: a git repository with commits of different trusted keys
 git init -q "$T/feed"
+commit() { git -C "$T/feed" add -A && git -C "$T/feed" -c user.name=test -c user.email=test@example.net commit -qm "$1" --allow-empty && git -C "$T/feed" rev-parse HEAD; }
 mkdir -p "$T/feed/$FEED_KEYS"
 cp "$T/trust"/*.pem "$T/feed/$FEED_KEYS/"
-git -C "$T/feed" add -A
-git -C "$T/feed" -c user.name=test -c user.email=test@example.net commit -qm keys
-pin=$(git -C "$T/feed" rev-parse HEAD)
-git -C "$T/feed" rm -rq "$FEED_KEYS"
-git -C "$T/feed" -c user.name=test -c user.email=test@example.net commit -qm "no keys"
-nokeys=$(git -C "$T/feed" rev-parse HEAD)
-t "check: keys from the feed at its pin" env CHECK_FEED_URL="file://$T/feed" CHECK_FEED_PIN="$pin" sh "$R/check.sh" "$TAG"
-f "check: a feed pin without keys is refused" "has no $FEED_KEYS" \
-	env CHECK_FEED_URL="file://$T/feed" CHECK_FEED_PIN="$nokeys" sh "$R/check.sh" "$TAG"
-f "check: a pin that is not a commit id is refused" "no cortex pin" \
-	env CHECK_FEED_URL="file://$T/feed" CHECK_FEED_PIN="main" sh "$R/check.sh" "$TAG"
-f "check: keys that are not the signer's are refused" "does not verify" sh "$R/check.sh" "$TAG" --keys "$T/other"
+pin_old=$(commit old)
+cp "$T/newpub"/*.pem "$T/feed/$FEED_KEYS/"
+pin_both=$(commit both)
+rm "$T/feed/$FEED_KEYS"/*.pem
+cp "$T/newpub"/*.pem "$T/feed/$FEED_KEYS/"
+pin_new=$(commit new)
+rm -r "${T:?}/feed/$FEED_KEYS"
+pin_none=$(commit none)
+# configs/feeds.conf of each tag (CHECK_FEEDS_DIR stands for git show)
+OLD=v2026.12.31
+mkdir "$T/feeds"
+feeds() { echo "src-git-full cortex file://$T/feed^$2" >"$T/feeds/$1"; }
+export CHECK_FEEDS_DIR="$T/feeds" GH_LATEST=$OLD
+
+# the signature uploaded above: the old pairs only
+feeds "$TAG" "$pin_old"; feeds "$OLD" "$pin_old"
+t "check: a release both firmwares' keys verify passes" sh "$R/check.sh" "$TAG"
+t "check: it checked the latest release's keys too" grep -q "boxes on $OLD" "$T/last.out"
+feeds "$OLD" "$pin_none"
+t "check: a latest release from before signatures is noted" sh "$R/check.sh" "$TAG"
+t "check: the note says those boxes do not check" grep -q "do not check signatures" "$T/last.out"
+t "check: a tag that is the latest release already" env GH_LATEST="$TAG" sh "$R/check.sh" "$TAG"
+t "check: the note says it is the latest" grep -q "already the latest" "$T/last.out"
+feeds "$TAG" "$pin_none"
+f "check: a tag whose firmware has no keys is refused" "trusts no release key" sh "$R/check.sh" "$TAG"
+echo "src-git-full cortex file://$T/feed^main" >"$T/feeds/$TAG"
+f "check: a pin that is not a commit id is refused" "no cortex pin" sh "$R/check.sh" "$TAG"
+f "check: a tag that is not in the checkout is refused" "not in this checkout" \
+	env -u CHECK_FEEDS_DIR GH_TAG=v2026.12.99 sh "$R/check.sh" v2026.12.99
+
+# rotation: firmware TAG trusts only the new keys, the boxes on OLD the old
+feeds "$TAG" "$pin_new"; feeds "$OLD" "$pin_old"
+f "check: signed with the old keys only, TAG trusts the new: refused" "under the keys of the firmware at $TAG" \
+	sh "$R/check.sh" "$TAG"
+t "sign with only the new pairs" env G2425G_RELEASE_KEYS="$T/kd-new" sh "$R/sign.sh" "$TAG" --clobber
+f "check: signed with the new keys only, boxes trust the old: refused (lockout)" "under the keys of the boxes on $OLD" \
+	sh "$R/check.sh" "$TAG"
+t "sign with every pair, old and new" sh "$R/sign.sh" "$TAG" --clobber
+for a in $SIG_ALGS; do
+	t "signature: two $a lines (old and new key)" test "$(grep -c "^$a " "$S")" = 2
+done
+t "check: signed with old and new keys passes" sh "$R/check.sh" "$TAG"
+feeds "$TAG" "$pin_both"
+t "check: TAG trusting both keys passes" sh "$R/check.sh" "$TAG"
+t "verify: boxes trusting only the new keys take it" $V "$T/newpub" "$S" "$D"
+t "verify: boxes trusting only the old keys take it" $V "$T/trust" "$S" "$D"
+
 cp "$T/tampered" "$T/rel/$SUMS"
 f "check: a $SUMS changed after signing is refused" "does not verify" sh "$R/check.sh" "$TAG" --keys "$T/trust"
 cp "$T/SUMS.orig" "$T/rel/$SUMS"

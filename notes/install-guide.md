@@ -269,8 +269,9 @@ Copy `dist/` to the box (or serve it, see §4) and run `sh install.sh --bundle .
 there. `ci/build.sh readme` puts a release's one-liners into this README.
 Tagging `v*` on GitHub runs the same script in Actions and publishes the release as a
 pre-release. The owner then signs it on his PC (`tools/release/sign.sh <tag>`) and promotes
-it (`gh workflow run release.yml -f promote=<tag>`, which checks the signature first); only
-then do boxes see it. Details: [release pipeline](release-pipeline.md).
+it (`gh workflow run release.yml -f promote=<tag>`, which checks the signature against the
+keys of the new firmware and of the boxes on the current release first); only then do boxes
+see it. Details: [release pipeline](release-pipeline.md).
 
 ### Image flavours
 

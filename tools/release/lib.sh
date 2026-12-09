@@ -4,8 +4,9 @@
 # header, size limits, algorithms, key file names and key directory.
 #
 # Format v1 (the box's checker, luci-cortex packages/cortex-sigverify,
-# reads the same; ci/build.sh checks its HEADER, SIG_MAX and algorithm
-# names against this file when the cortex feed has it):
+# reads the same; ci/build.sh checks its HEADER, SIG_MAX, DATA_MAX and
+# algorithm table (names, OpenSSL names, signature lengths) against this
+# file when the cortex feed has it):
 #   - the release asset ci/build.sh names SIG_ASSET, signing the exact
 #     bytes of the release's SHA256SUMS
 #   - ASCII text, LF line ends, at most SIG_MAX bytes; line 1 is SIG_HEADER
@@ -42,6 +43,23 @@ alg_ossl() { case $1 in ed25519) echo ED25519 ;; ml-dsa-65) echo ML-DSA-65 ;; es
 alg_siglen() { case $1 in ed25519) echo 64 ;; ml-dsa-65) echo 3309 ;; esac; }
 # base64 characters of one signature
 alg_b64len() { echo $((4 * (($(alg_siglen "$1") + 2) / 3))); }
+
+# The owner's key pairs in KEY_DIR: <stem>.key.pem + <stem>.pub.pem, and
+# during a key rotation also <stem>-<name>.key.pem + .pub.pem (keygen.sh
+# NAME makes those; <name> is KEY_NAME_RE). sign.sh signs with every pair.
+KEY_NAME_RE='[a-z0-9]{1,32}'
+# key_privs ALG: the private key files of ALG in KEY_DIR, one per line
+key_privs() {
+	local s k n
+	s=$(alg_stem "$1")
+	for k in "$KEY_DIR/$s.key.pem" "$KEY_DIR/$s"-*.key.pem; do
+		[ -f "$k" ] || continue
+		n=${k#"$KEY_DIR/$s"}
+		n=${n%.key.pem}
+		case $n in '') ;; -*) printf '%s\n' "${n#-}" | grep -Eqx -- "$KEY_NAME_RE" || continue ;; *) continue ;; esac
+		echo "$k"
+	done
+}
 
 # need_openssl: the openssl on PATH is OpenSSL (not LibreSSL) >= 3.5 and
 # has every SIG_ALGS algorithm; otherwise says why on stderr, returns 1

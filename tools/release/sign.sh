@@ -7,12 +7,15 @@
 # CI publishes a tag as a pre-release (release.yml). This downloads the
 # release's checksum file with gh (repository and asset names from
 # ci/build.sh facts), checks that it lists the sysupgrade image, signs its
-# exact bytes with every lib.sh SIG_ALGS private key in KEY_DIR (format v1,
-# lib.sh), checks the result with verify.sh, uploads it (gh release
-# upload) and checks the uploaded copy again. Then promote the release:
+# exact bytes with every key pair in KEY_DIR (lib.sh key_privs: at least
+# one per SIG_ALGS algorithm; during a key rotation old and new, one line
+# each; format v1, lib.sh), checks the result with verify.sh, uploads it
+# (gh release upload) and checks the uploaded copy again. Then promote the
+# release:
 #   gh workflow run release.yml -f promote=TAG
 # whose promote job checks the signature against the keys the firmware at
-# TAG trusts (check.sh) before it marks the release latest.
+# TAG trusts and the keys the boxes on the current latest release trust
+# (check.sh) before it marks the release latest.
 #
 #   --dry-run  sign and check, print the signature, upload nothing
 #   --clobber  replace a signature the release already has
@@ -43,18 +46,26 @@ fact() { printf '%s\n' "$facts" | sed -n "s/^$1=//p"; }
 repo=$(fact repo) sums=$(fact sums) sig=$(fact sig) sup=$(fact sysupgrade)
 [ -n "$repo" ] && [ -n "$sums" ] && [ -n "$sig" ] && [ -n "$sup" ] || die "ci/build.sh facts is incomplete"
 
-# the key pairs: each private key must belong to its public key
-for a in $SIG_ALGS; do
-	s=$(alg_stem "$a")
-	k=$KEY_DIR/$s.key.pem p=$KEY_DIR/$s.pub.pem
-	[ -r "$k" ] && [ -r "$p" ] || die "no $a key pair in $KEY_DIR (tools/release/keygen.sh makes one)"
-	[ "$(key_alg "$p")" = "$a" ] || die "$p is not a $a public key"
-	[ -n "$(pub_pem "$p")" ] && [ "$(pub_pem "$k")" = "$(pub_pem "$p")" ] || die "$k does not belong to $p"
-done
-
 w=$(mktemp -d "${TMPDIR:-/tmp}/g2425g-sign.XXXXXX")
 trap 'rm -rf -- "$w"' EXIT
 mkdir "$w/dl" "$w/out" "$w/pub" "$w/back"
+
+# the key pairs ("alg keyid private public" lines): every private key must
+# belong to its public key, no key twice
+: >"$w/pairs"
+for a in $SIG_ALGS; do
+	key_privs "$a" >"$w/privs"
+	[ -s "$w/privs" ] || die "no $a key pair in $KEY_DIR (tools/release/keygen.sh makes one)"
+	while IFS= read -r k; do
+		p=${k%.key.pem}.pub.pem
+		[ -r "$k" ] && [ -r "$p" ] || die "$k has no readable public key $p"
+		[ "$(key_alg "$p")" = "$a" ] || die "$p is not a $a public key"
+		[ -n "$(pub_pem "$p")" ] && [ "$(pub_pem "$k")" = "$(pub_pem "$p")" ] || die "$k does not belong to $p"
+		id=$(keyid "$p")
+		! grep -q " $id " "$w/pairs" || die "$p is the same key as another pair in $KEY_DIR"
+		printf '%s %s %s\n' "$a" "$id" "$k" >>"$w/pairs"
+	done <"$w/privs"
+done
 
 # the release: a pre-release with the checksum file and no signature yet
 info=$(gh release view "$tag" --repo "$repo" --json isPrerelease,assets \
@@ -76,16 +87,14 @@ cut -c67- "$f" | grep -qxF "$sup" || die "$sums of $tag does not list $sup"
 
 {
 	echo "$SIG_HEADER"
-	for a in $SIG_ALGS; do
-		s=$(alg_stem "$a")
-		id=$(keyid "$KEY_DIR/$s.pub.pem")
-		openssl pkeyutl -sign -rawin -inkey "$KEY_DIR/$s.key.pem" -in "$f" -out "$w/$s.bin" ||
-			die "openssl could not sign with the $a key"
-		printf '%s %s %s\n' "$a" "$id" "$(openssl base64 -A -in "$w/$s.bin")"
-		cp "$KEY_DIR/$s.pub.pem" "$w/pub/$a-$id.pem"
-	done
+	while read -r a id k; do
+		openssl pkeyutl -sign -rawin -inkey "$k" -in "$f" -out "$w/sig.bin" ||
+			die "openssl could not sign with $k"
+		printf '%s %s %s\n' "$a" "$id" "$(openssl base64 -A -in "$w/sig.bin")"
+		cp "${k%.key.pem}.pub.pem" "$w/pub/$a-$id.pem"
+	done <"$w/pairs"
 } >"$w/out/$sig"
-rm -f "$w"/*.bin
+rm -f "$w/sig.bin"
 sh "$HERE/verify.sh" "$w/pub" "$w/out/$sig" "$f" >&2 || die "the new signature does not verify: not uploaded"
 
 if [ -n "$dry" ]; then
@@ -100,5 +109,5 @@ gh release download "$tag" --repo "$repo" --pattern "$sums" --pattern "$sig" --d
 	die "cannot download $sig back from $tag"
 cmp -s "$w/out/$sig" "$w/back/$sig" || die "the uploaded $sig differs from the one signed here"
 sh "$HERE/verify.sh" "$w/pub" "$w/back/$sig" "$w/back/$sums" >&2 || die "the uploaded $sig does not verify"
-echo "sign: $tag signed ($SIG_ALGS). Promote it with:"
+echo "sign: $tag signed ($(cut -d' ' -f1,2 "$w/pairs" | tr '\n' ',' | sed 's/,$//; s/,/, /g')). Promote it with:"
 echo "  gh workflow run release.yml --repo $repo -f promote=$tag"

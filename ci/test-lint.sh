@@ -54,6 +54,7 @@ EOF
 	cat >"$tmp/t/sigverify.c" <<'EOF'
 #define HEADER "g2425g-signature v1"
 #define SIG_MAX 65536			/* the signature file */
+#define DATA_MAX (1024 * 1024)		/* the signed file */
 	[ALG_ED25519] = { "ed25519", "ED25519", 64 },
 	[ALG_MLDSA65] = { "ml-dsa-65", "ML-DSA-65", 3309 },
 EOF
@@ -232,6 +233,14 @@ fresh; sig_feed; sed -i 's/^#define SIG_MAX .*/#define SIG_MAX 32768/' "$tmp/t/s
 expect_fail "checker SIG_MAX drifted" "cortex-sigverify.c SIG_MAX '32768'"
 fresh; sig_feed; sed -i '/ml-dsa-65/d' "$tmp/t/sigverify.c"
 expect_fail "checker lost an algorithm" "does not check ml-dsa-65"
+fresh; sig_feed; sed -i 's/^#define DATA_MAX .*/#define DATA_MAX (512 * 1024)/' "$tmp/t/sigverify.c"
+expect_fail "checker DATA_MAX drifted" "DATA_MAX '(512 \* 1024)'"
+fresh; sig_feed; sed -i 's/^#define DATA_MAX .*/#define DATA_MAX 1048576/' "$tmp/t/sigverify.c"
+expect_pass "checker DATA_MAX as a plain number"
+fresh; sig_feed; sed -i 's/"ML-DSA-65", 3309/"ML-DSA-65", 3293/' "$tmp/t/sigverify.c"
+expect_fail "checker signature length drifted" "has ml-dsa-65 as"
+fresh; sig_feed; sed -i 's/"ED25519", 64/"ED448", 64/' "$tmp/t/sigverify.c"
+expect_fail "checker OpenSSL name drifted" "has ed25519 as"
 fresh; sig_feed; rm "$tmp/t/sigverify.c"; expect_pass "a feed with SIG but no checker source: noted"
 
 fresh; sed -i 's|/tmp/deadman.state|/tmp/deadman.st|g' "$tmp/t/configs/files/usr/share/rpcd/ucode/g2425g-slot.uc"

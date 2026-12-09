@@ -31,7 +31,11 @@ trap 'rm -rf -- "$w"' EXIT
 [ "$(wc -c <"$data")" -le "$DATA_MAX" ] || die "$data is too large (over $DATA_MAX bytes)"
 cr=$(printf '\r')
 ! LC_ALL=C grep -q "$cr" "$sig" || die "$sig does not have LF line ends"
-! LC_ALL=C grep -q '[^ -~]' "$sig" || die "$sig is not printable ASCII text"
+# every byte LF or printable ASCII (tr, not grep: grep takes NUL for a
+# line break and would let it through, which the box refuses). tr writes
+# to a file so that a missing or failing tr refuses, never passes
+LC_ALL=C tr -d '\n -~' <"$sig" >"$w/nonascii" || { rc=2; die "tr failed: cannot check $sig"; }
+[ ! -s "$w/nonascii" ] || die "$sig is not printable ASCII text"
 [ "$(head -n 1 "$sig")" = "$SIG_HEADER" ] || die "the first line is not \"$SIG_HEADER\""
 
 # the trusted keys: "alg keyid file" lines
@@ -73,4 +77,5 @@ done <"$w/lines"
 for a in $SIG_ALGS; do
 	grep -qx -- "$a" "$w/ok" || die "no $a signature by a trusted key verifies"
 done
-echo "verify: $sig is a valid signature of $data ($(sort -u "$w/ok" | tr '\n' ' ' | sed 's/ $//'))"
+# shellcheck disable=SC2046
+echo "verify: $sig is a valid signature of $data ($(echo $(sort -u "$w/ok")))"

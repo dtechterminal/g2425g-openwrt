@@ -12,7 +12,7 @@ The owner was away when this was built (2026-12-01), so the choices are recorded
 | stamping | `ci/stamp.py` | writes release name, base URL, factory size and every SHA-256 into the two scripts; refuses if a placeholder is left |
 | build | `ci/build.sh` | prepare / toolchain / image / bundle / readme, plus lint, check, base, tckey, notes; same script in Actions and locally |
 | drift checks | `ci/build.sh lint`, `ci/test-lint.sh` | lint runs at the start of prepare and on its own; `ci/test-lint.sh` (CI host tests) breaks one thing at a time in a scratch tree and expects lint, the dev-key check or the image check (`check` stage, on fixture images) to fail |
-| CI | `.github/workflows/release.yml` | two jobs. **build** (`contents: read`, checkout with `persist-credentials: false`): host tests, prepare, toolchain, image, bundle; uploads the checked `dist/` as an artifact. **publish** (`v*` tags only, `needs: build`, `contents: write`): downloads that artifact, `sha256sum -c SHA256SUMS`, refuses any listed name that is not a plain file name, uploads exactly those files plus SHA256SUMS **as a pre-release** (boxes are not offered it yet), then opens a pull request with the README one-liner (`readme/<tag>`). push to `main` (except README/`notes/`-only pushes): build only (artifact), which keeps the caches in main's scope where every tag run can restore them (caches saved on a tag ref are invisible to the next tag); `workflow_dispatch`: build only (artifact); with `promote=TAG`: check out TAG, check the release signature (`tools/release/check.sh`), then mark that release latest. Only `GITHUB_TOKEN` |
+| CI | `.github/workflows/release.yml` | two jobs. **build** (`contents: read`, checkout with `persist-credentials: false`): host tests, prepare, toolchain, image, bundle; uploads the checked `dist/` as an artifact. **publish** (`v*` tags only, `needs: build`, `contents: write`): downloads that artifact, `sha256sum -c SHA256SUMS`, refuses any listed name that is not a plain file name, uploads exactly those files plus SHA256SUMS **as a pre-release** (boxes are not offered it yet), then opens a pull request with the README one-liner (`readme/<tag>`). push to `main` (except README/`notes/`-only pushes): build only (artifact), which keeps the caches in main's scope where every tag run can restore them (caches saved on a tag ref are invisible to the next tag); `workflow_dispatch`: build only (artifact); with `promote=TAG`: check the release signature (`tools/release/check.sh` from the dispatched ref, with all tags fetched) against the keys of the firmware at TAG and of the current latest release, then mark that release latest. Only `GITHUB_TOKEN` |
 | release signature | `tools/release/` | `keygen.sh` (once: the owner's Ed25519 and ML-DSA-65 key pairs), `sign.sh TAG` (owner's PC: signs the release's SHA256SUMS, uploads SHA256SUMS.sig), `verify.sh` (the check the box's `cortex-sigverify` does), `check.sh TAG` (the promote job's check); `lib.sh` holds the format. Host test: `tools/test/release-sign/test.sh` |
 | Keep / Return | `configs/files/usr/share/rpcd/ucode/g2425g-slot.uc` + ACL; `luci-app-cortex` `cortex/slot.js` | rpcd object `g2425g.slot` (status, keep, revert, keepalive), dry run unless `dry_run: false`; Firmware tab in Settings > System and a dashboard banner during a trial boot |
 
@@ -30,21 +30,52 @@ The owner was away when this was built (2026-12-01), so the choices are recorded
   line per signature. Lines of other algorithms are ignored, so a later
   release can add e.g. SLH-DSA without breaking older boxes; lines naming
   an untrusted key are ignored, so keys can be rotated by signing with old
-  and new keys for a while. The keys the box trusts live in luci-cortex
-  (`packages/cortex-update/files/keys`, named `<alg>-<keyid>.pem`), not in
-  this repository: `check.sh` fetches them at the cortex pin of the tag it
-  checks. The asset name has one home, `ci/build.sh` `SIG_ASSET`, checked
-  against update.uc `SIG`; the format's header, size limit and algorithms
-  are checked against `cortex-sigverify.c` (both skipped, with a note, for a
-  cortex pin from before signatures).
+  and new keys for a while (below). The keys the box trusts live in
+  luci-cortex (`packages/cortex-update/files/keys`, named
+  `<alg>-<keyid>.pem`), not in this repository: `check.sh` fetches them at
+  the cortex pin of a tag's `configs/feeds.conf`. The asset name has one
+  home, `ci/build.sh` `SIG_ASSET`, checked against update.uc `SIG`; the
+  format's header, size limits (`SIG_MAX`, `DATA_MAX`) and algorithm table
+  (names, OpenSSL names, signature lengths) are checked against
+  `cortex-sigverify.c` (both skipped, with a note, for a cortex pin from
+  before signatures).
+- **Two key sets at promote.** The boxes offered a new release are the ones
+  on the release that is latest now, and they check it with *their* keys.
+  So `check.sh TAG` needs the signature to verify under the keys of the
+  firmware at TAG (they check the release after it) **and** under the keys
+  of the current latest release (they check this one). Checking only TAG's
+  keys would let a key change lock every box in the field out of updates.
+  The second check is skipped, with a note, while the latest release is from
+  before signatures (those boxes check none).
+- **Key rotation.** `tools/release/keygen.sh NAME` makes new pairs next to
+  the old ones (`<stem>-NAME.key.pem`, `.pub.pem`); `sign.sh` signs with
+  every pair in the key directory, one line each. Order: (1) make the new
+  pairs; (2) add the new public keys to luci-cortex, keep the old ones, bump
+  `configs/feeds.conf`; (3) release and sign with old and new keys; (4) only
+  once that release is latest (boxes trust both), drop the old public keys
+  in luci-cortex and release again, still signed by both; (5) after that
+  release is latest, move the old pairs out of the key directory. The
+  promote check refuses any step taken too early.
+- **Rolling back "latest".** A release from before signatures (every tag up
+  to v2026.12.31) has no `SHA256SUMS.sig`, so the promote job refuses it.
+  Pointing latest back at one is a deliberate owner step by hand:
+  `gh release edit <tag> --prerelease=false --latest`. Boxes never
+  downgrade (cortex-update does not offer a version older than the one
+  installed); it only changes what new installs get. For a signed
+  older release, `gh workflow run release.yml -f promote=<tag>` works,
+  since the job runs the dispatched ref's tools.
+- **Merge order.** This needs the luci-cortex keys in the pinned feed: a
+  tag whose cortex pin has no `packages/cortex-update/files/keys` stays a
+  pre-release the promote job refuses. Merge the luci-cortex signature
+  change first, bump `configs/feeds.conf`, then tag.
 - **Release order.** Tag → CI builds and publishes a **pre-release** (the
   box asks GitHub for `/releases/latest`, which never returns a pre-release,
   so no box sees it) → the owner runs `tools/release/sign.sh <tag>` on his
   PC (it checks the new signature before and after the upload) → the owner
   runs `gh workflow run release.yml -f promote=<tag>`; the promote job
-  checks out the tag and runs `tools/release/check.sh <tag>`, and only marks
-  the release latest when SHA256SUMS.sig verifies under the keys that
-  firmware trusts. Then merge the `readme/<tag>` pull request. GitHub's
+  runs `tools/release/check.sh <tag>`, and only marks the release latest
+  when SHA256SUMS.sig verifies under the keys that firmware trusts and the
+  keys the boxes on the current latest release trust. Then merge the `readme/<tag>` pull request. GitHub's
   ubuntu-24.04 runners have OpenSSL 3.0 (no ML-DSA), so `check.sh` and the
   host test run in a digest-pinned Alpine 3.22 container (OpenSSL 3.5,
   `lib.sh` `OPENSSL_IMAGE`) there. The owner's PC needs OpenSSL 3.5 or later.
