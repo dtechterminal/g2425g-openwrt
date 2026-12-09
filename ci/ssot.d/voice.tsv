@@ -36,6 +36,7 @@ line\[0-9\]	line section names: voice.LINE_RE / valid_line()	g2425g-voice/files/
 7547	connection-request port: voice.CWMP_CONNREQ_PORT	g2425g-voice/files/voice.uc|g2425g-cwmp/files/g2425g-cwmp.config|g2425g-cwmp/files/cwmp-paths.sh
 # g2425g-cwmp's shell side: paths.sh (checked by ci/ssot.d/tr069.sh)
 30-g2425g-cwmp\.nft	CWMP firewall includes: voice.CWMP_FW_INCLUDES	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp-paths.sh
+30-g2425g-voice\.nft	voice firewall include: voice.VOICE_FW_INCLUDE	g2425g-voice/files/voice.uc
 # g2425g-ims.init keeps its RUN_DIR (checked by ci/ssot.d/ims.sh)
 /var/run/g2425g-ims	IMS run dir and sip.env: voice.IMS_RUN_DIR, SIP_ENV	g2425g-voice/files/voice.uc|g2425g-ims/files/g2425g-ims.init
 ims-(in|out)	IMS dialplan contexts: voice.IMS_CONTEXT	g2425g-voice/files/voice.uc

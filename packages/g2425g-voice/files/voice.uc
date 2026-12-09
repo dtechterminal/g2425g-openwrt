@@ -438,6 +438,10 @@ export function cidr4_ok(v) {
 export const CWMP_FW_INCLUDES = [ '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-cwmp.nft',
 	'/usr/share/nftables.d/chain-pre/input_lan/30-g2425g-cwmp.nft' ];
 
+/* the fw4 include voice-generate writes for calls from a voice network
+ * (voice_firewall()); removed when there is none */
+export const VOICE_FW_INCLUDE = '/usr/share/nftables.d/chain-pre/input_wan/30-g2425g-voice.nft';
+
 /* g2425g-cwmp's runtime state (root: a test sandbox, else '') */
 export function cwmp_paths(root) {
 	let s = `${root ?? ''}/var/run/g2425g-cwmp`, e = `${root ?? ''}/etc/g2425g-cwmp`;
@@ -456,6 +460,8 @@ export function cwmp_paths(root) {
  * Asterisk's own HTTP server (127.0.0.1), whose port and the web
  * interface's the web phone cannot have */
 export const WEBPHONE_USER = 'webphone';
+/* the LAN softphone's endpoint (a phone app on the LAN) */
+export const SOFTPHONE_USER = 'softphone';
 export const WEBPHONE_WS_PATH = '/ws';
 export const WEBPHONE_HTTP_PORT = '8088';
 export const WEBPHONE_PORT_RESERVED = [ '80', '443', WEBPHONE_HTTP_PORT ];
@@ -922,6 +928,49 @@ export function voice_dns(cfg, iface) {
 }
 
 /*
+ * voice_firewall(cfg, iface) -> fw4 include text for chain-pre/input_wan
+ * (VOICE_FW_INCLUDE), '' for none.
+ * On a voice network (main.wan_interface is not "wan") the provider sends
+ * a call (INVITE) whenever one comes in. fw4's WAN zone only lets it in
+ * while the registration's conntrack entry lives (180 s after a REGISTER),
+ * and a provider that never answers OPTIONS (account qualify 0, Tata
+ * Play's landline) leaves nothing to keep that entry open: most incoming
+ * calls were rejected. Accept SIP on the accounts' transports and RTP on
+ * that interface's device only. The Internet connection ("wan") gets no
+ * rule: there the 30 s OPTIONS keep the path open. Pure.
+ *   cfg: { main, accounts } as voice-generate loads them
+ *   iface: { name, device }: the SIP Interface and its netdev
+ */
+export function voice_firewall(cfg, iface) {
+	let M = validate_main(cfg?.main ?? {}).value;
+
+	if (!bool(M.enabled, false) || !iface || M.wan_interface == 'wan' || iface.name != M.wan_interface)
+		return '';
+	if (type(iface.device) != 'string' || !match(iface.device, /^[A-Za-z0-9._@-]{1,15}$/))
+		return '';
+
+	let protos = {};
+
+	for (let name in sort(keys(cfg?.accounts ?? {}))) {
+		let r = validate_account(cfg.accounts[name]);
+
+		if (length(r.errors) || !bool(r.value.enabled, true)) continue;
+		protos[r.value.transport] = true;
+	}
+	if (!length(keys(protos)))
+		return '';
+
+	let dev = iface.device, rules = [];
+
+	for (let t in sort(keys(protos)))
+		push(rules, `iifname "${dev}" ${t == 'udp' ? 'udp' : 'tcp'} dport ${t == 'tls' ? +M.sip_port + 1 : +M.sip_port} ` +
+			'counter accept comment "!g2425g-voice: SIP from the voice network"');
+	push(rules, `iifname "${dev}" udp dport ${M.rtp_start}-${M.rtp_end} counter accept comment "!g2425g-voice: RTP from the voice network"`);
+
+	return `# g2425g-voice: calls from the voice interface "${iface.name}" (${dev})\n${join('\n', rules)}\n`;
+}
+
+/*
  * account_family(a, opts) -> '4' or '6'
  *   The host the REGISTER goes to (outbound proxy, else registrar) decides.
  *   opts.resolve(host) -> { v4: bool, v6: bool } or null (unknown): the
@@ -1131,7 +1180,7 @@ export function render(cfg, opts) {
 	let media = (ip) => ip ? `media_address=${ip}\nbind_rtp_to_media_address=yes\n` : '';
 
 	if (sp) {
-		let n = 'softphone';
+		let n = SOFTPHONE_USER;
 
 		p += `\n; LAN softphone (g2425g-voice.lan_softphone)\n`;
 		p += `[${n}]\ntype=endpoint\ntransport=${tname(any ? '' : 'lan', 'udp')}\ncontext=softphone\ndisallow=all\nallow=ulaw,alaw\n`;
@@ -1274,21 +1323,36 @@ export function render(cfg, opts) {
 		return (lines[l]?.enabled == '1') ? fxs_channel(l) : null;
 	};
 
-	/* incoming: the line and, when one is open, the web phone (every
-	 * registered browser tab rings; the first to answer takes it) */
+	/* incoming: the line and every LAN phone on it that is signed in:
+	 * the web phone (each registered browser tab) and the LAN softphone
+	 * (a phone app); the first to answer takes the call. T collects
+	 * "&channel" pieces for Dial (no IF/ExecIf: only the add-on's
+	 * applications and functions) */
 	let wp_line = wp ? account_line(wp.line) : null;
+	let sp_line = sp ? account_line(sp.line) : null;
 	let ring_block = function(ring, line) {
-		if (!wp || line != wp_line) {
+		let users = [];
+
+		if (wp && line == wp_line)
+			push(users, WEBPHONE_USER);
+		if (sp && line == sp_line)
+			push(users, SOFTPHONE_USER);
+		if (!length(users)) {
 			if (ring)
 				return `exten => _[0-9a-zA-Z*#+].,1,Dial(${ring},60)\n same => n,Hangup()\n` +
 					`exten => s,1,Dial(${ring},60)\n same => n,Hangup()\n`;
 			return 'exten => _[0-9a-zA-Z*#+].,1,Hangup(21)\nexten => s,1,Hangup(21)\n';
 		}
-		return 'exten => _[0-9a-zA-Z*#+].,1,Goto(s,1)\n' +
-			`exten => s,1,Set(WP=\${PJSIP_DIAL_CONTACTS(${WEBPHONE_USER})})\n` +
-			' same => n,GotoIf($["${WP}" = ""]?nowp)\n' +
-			` same => n,Dial(${ring ? ring + '&' : ''}\${WP},60)\n same => n,Hangup()\n` +
-			` same => n(nowp),${ring ? `Dial(${ring},60)` : 'Hangup(21)'}\n same => n,Hangup()\n`;
+		let b = 'exten => _[0-9a-zA-Z*#+].,1,Goto(s,1)\n' +
+			`exten => s,1,Set(T=${ring ? '&' + ring : ''})\n`;
+
+		for (let i = 0; i < length(users); i++) {
+			b += ` same => n${i ? `(u${i})` : ''},Set(C=\${PJSIP_DIAL_CONTACTS(${users[i]})})\n` +
+				` same => n,GotoIf($["\${C}" = ""]?u${i + 1})\n` +
+				' same => n,Set(T=${T}&${C})\n';
+		}
+		return b + ` same => n(u${length(users)}),GotoIf($["\${T}" = ""]?none)\n` +
+			' same => n,Dial(${T:1},60)\n same => n,Hangup()\n same => n(none),Hangup(21)\n';
 	};
 
 	for (let a in accounts) {
@@ -1304,7 +1368,11 @@ export function render(cfg, opts) {
 		x += '\n; calls from the LAN softphone\n[softphone]\n';
 		if (ring && sp.line_extension != '')
 			x += `exten => ${sp.line_extension},1,Dial(${ring},30)\n same => n,Hangup()\n`;
-		x += test_ext();
+		/* everything the handset can dial: tests, the provider */
+		if (lines[sp_line])
+			x += `include => ${sp_line}-out\n`;
+		else
+			x += test_ext();
 	}
 
 	if (wp) {
@@ -1333,7 +1401,7 @@ export function render(cfg, opts) {
 		x += test_ext();
 
 		if (sp && sp.extension != '' && (sp.line == name))
-			x += `exten => ${sp.extension},1,Dial(PJSIP/softphone,30)\n same => n,Hangup()\n`;
+			x += `exten => ${sp.extension},1,Dial(PJSIP/${SOFTPHONE_USER},30)\n same => n,Hangup()\n`;
 
 		if (wp && wp.extension != '' && wp_line == name)
 			x += `exten => ${wp.extension},1,Set(WP=\${PJSIP_DIAL_CONTACTS(${WEBPHONE_USER})})\n` +

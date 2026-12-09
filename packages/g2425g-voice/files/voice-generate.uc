@@ -228,6 +228,40 @@ function iface_dns(conn, name, a4, a6) {
 		dns: uniq([ ...(st['dns-server'] ?? []), ...(st.inactive?.['dns-server'] ?? []) ]) };
 }
 
+/* the SIP Interface for voice.voice_firewall(): { name, device } or null */
+function iface_dev(conn, name) {
+	let st = conn?.call(`network.interface.${name}`, 'status');
+
+	return (st?.up && st.l3_device) ? { name, device: st.l3_device } : null;
+}
+
+/*
+ * Keep voice_firewall()'s rules in the fw4 include (voice.VOICE_FW_INCLUDE),
+ * like g2425g-cwmp's connection-request rule: written or removed only when
+ * it changed, then fw4 reloads (atomic: a bad file leaves the old ruleset).
+ * fw4 reads the include on every reload after that (an interface coming up).
+ */
+function voice_fw_apply(text) {
+	let path = voice.VOICE_FW_INCLUDE;
+
+	if (text == '') {
+		if (!fs.unlink(path)) return;
+	}
+	else {
+		if (fs.readfile(path) == text) return;
+		let dir = '';
+
+		for (let part in split(fs.dirname(path), '/')) {
+			if (part == '') continue;
+			dir += '/' + part;
+			fs.mkdir(dir);
+		}
+		fs.writefile(`${path}.new`, text);
+		fs.rename(`${path}.new`, path);
+	}
+	system('fw4 -q reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1');
+}
+
 /*
  * Keep voice_dns()'s rules in every dnsmasq instance's conf-dir
  * (/tmp/dnsmasq.<instance>.d). On a change dnsmasq restarts ("reload"
@@ -386,6 +420,9 @@ if (main.value.enabled != '1' || main.value.config_source == 'raw') {
 		rm_tree(ETCDIR);
 		out.changed = [ 'removed' ];
 	}
+	/* no phone service: no calls to let in (raw keeps whatever it has) */
+	if (!check && main.value.enabled != '1')
+		voice_fw_apply('');
 
 	print(out, '\n');
 	exit(0);
@@ -436,12 +473,15 @@ let lan = iface_addr(conn, main.value.lan_interface);
 let wan = iface_addr(conn, main.value.wan_interface);
 let wan6 = iface_addr6(conn, main.value.wan_interface, main.value.lan_interface);
 let dns_text = voice.voice_dns(cfg, iface_dns(conn, main.value.wan_interface, wan, wan6));
+let fw_text = voice.voice_firewall(cfg, iface_dev(conn, main.value.wan_interface));
 let isp_list = isps(conn, main.value.wan_interface);
 
 conn?.disconnect();
 
-if (!check)
+if (!check) {
 	voice_dns_apply(dns_text);
+	voice_fw_apply(fw_text);
+}
 
 let ims_warnings = [];
 let ims = ims_opts(ims_warnings);
