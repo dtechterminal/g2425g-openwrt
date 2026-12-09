@@ -229,9 +229,8 @@ ok(index(all, 'contact_header_params=') >= 0, 'quirk: contact_header_params carr
 ok(index(all, 'cipher=AES128-SHA256') >= 0, 'quirk: legacy TLS cipher');
 ok(index(frag.transport, '\nprotocol=tls\n') > 0 && index(all, 'protocol=tlsv') < 0, 'transport: protocol=tls (Asterisk takes udp/tcp/tls/ws/wss only)');
 ok(index(frag.transport, `\nmethod=${ims.tls_method(JIO.tls.min_version, JIO.tls.max_version)}\n`) > 0, 'transport: method= from the profile\'s TLS versions');
-// the CA bundle is g2425g-voice's (fallback as in ims.uc until it exports it)
-const CA_BUNDLE = voice.CA_BUNDLE ?? '/etc/ssl/certs/ca-certificates.crt';
-ok(index(frag.transport, `\nverify_server=yes\nallow_wildcard_certs=yes\nca_list_file=${CA_BUNDLE}\n`) > 0 &&
+// the CA bundle is g2425g-voice's
+ok(voice.CA_BUNDLE != null && index(frag.transport, `\nverify_server=yes\nallow_wildcard_certs=yes\nca_list_file=${voice.CA_BUNDLE}\n`) > 0 &&
 	index(frag.transport, 'ca_list_path') < 0, 'transport: server certificate checked against the CA bundle file');
 ok(frag.summary.tls_method == ims.tls_method(JIO.tls.min_version, JIO.tls.max_version) && frag.summary.verify_server === true, 'summary: TLS method and certificate check');
 // ';' starts a comment in pjsip.conf: the ;lr and the Contact parameters stay escaped
@@ -294,7 +293,8 @@ ok(ims.jio_pjsip_fragment({ auth_user: 'x' }).error != null, 'fragment rejects i
 // sslv23 is pjproject's "every version" (OpenSSL 3 keeps TLS 1.2 and 1.3);
 // never 'default'/'unspecified' (TLS 1.0 only in pjsip)
 {
-	const ANY = voice.SIP_TLS_METHOD ?? 'sslv23';
+	const ANY = voice.SIP_TLS_METHOD;
+	ok(ANY != null, 'tls_method: g2425g-voice exports SIP_TLS_METHOD');
 	ok(ims.tls_method('1.2') == ANY && ims.tls_method('1.2', '1.3') == ANY, 'tls_method: 1.2 and up => TLS 1.2 and 1.3');
 	ok(ims.tls_method('1.2', '1.2') == 'tlsv1_2', 'tls_method: 1.2 only');
 	ok(ims.tls_method('1.3') == 'tlsv1_3' && ims.tls_method('1.3', '1.3') == 'tlsv1_3', 'tls_method: 1.3 only');

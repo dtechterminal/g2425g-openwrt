@@ -45,12 +45,9 @@
 
 import {
 	PROVIDERS, ASTERISK_CODEC, IN_NATIONAL, JIO_HOST_RE, IMS_ENDPOINT, IMS_CONTEXT,
-	IMS_RUN_DIR, SIP_ENV, IMS_ENV_FIELDS, IMS_INTERVAL, ims_interval, ETC_DIR, catalog, esc
+	IMS_RUN_DIR, SIP_ENV, IMS_ENV_FIELDS, IMS_INTERVAL, ims_interval, ETC_DIR, catalog, esc,
+	CA_BUNDLE, SIP_TLS_METHOD
 } from 'g2425g.voice';
-// SIP over TLS facts g2425g-voice owns once fix/sip-tls is in (CA_BUNDLE,
-// SIP_TLS_METHOD); read through the namespace so this module still loads
-// with a g2425g-voice that does not export them yet.
-import * as voice from 'g2425g.voice';
 
 // The profile ids: the keys of ims-profiles.json's "profiles" (tests check
 // they match). DEFAULT_PROFILE is what every unknown case falls back to.
@@ -188,11 +185,9 @@ function ims_uri(hostport) {
 // takes ONE version (tlsv1_2, tlsv1_3) or sslv23 (pjproject: every
 // version; OpenSSL 3 at its default security level then allows TLS 1.2
 // and 1.3 only). 'default' and 'unspecified' mean TLS 1.0 only in pjsip.
-// The CA bundle is the one file ca-bundle installs (g2425g-voice depends
-// on it); the fallbacks are voice.uc's CA_BUNDLE and SIP_TLS_METHOD from
-// fix/sip-tls, for a g2425g-voice without them.
-const CA_BUNDLE = voice.CA_BUNDLE ?? '/etc/ssl/certs/ca-certificates.crt';
-const TLS_ANY = voice.SIP_TLS_METHOD ?? 'sslv23';
+// The CA bundle (voice.uc CA_BUNDLE) is the one file ca-bundle installs
+// (g2425g-voice depends on it); "every version" is voice.uc SIP_TLS_METHOD.
+const TLS_ANY = SIP_TLS_METHOD;
 
 // pjsip method= for a profile's tls.min_version and optional max_version,
 // or null when pjsip cannot say it. A minimum of 1.2 with no maximum is
