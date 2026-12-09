@@ -24,7 +24,7 @@ notes/release-pipeline.md configs/files/lib/g2425g/flavour.sh
 packages/g2425g-voice/files/voice-paths.sh
 configs/files/usr/share/rpcd/ucode/g2425g-slot.uc configs/files/etc/rc.local
 configs/files/etc/init.d/g2425g-bootcount packages/g2425g-voice/files/g2425g-voice.run
-configs/g2425g-test.diffconfig configs/feeds.conf"
+configs/g2425g-test.diffconfig configs/feeds.conf configs/debug.diffconfig"
 
 pass=0 fail=0
 fresh() {
@@ -94,6 +94,23 @@ expect_fail "diffconfig dropped a package the UI needs" 'names luci-proto-wiregu
 
 fresh; sed -i '/^# luci-app-cortex depends:/d' "$tmp/t/configs/g2425g-test.diffconfig"
 expect_fail "diffconfig lost the UI dependency line" "no '# luci-app-cortex depends:' line"
+
+# SSH key exchange: the diffconfig selects every SSH_KEX symbol (the PQ
+# hybrids and the classical fallbacks)
+fresh; sed -i '/^CONFIG_DROPBEAR_MLKEM768=y$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig dropped ML-KEM768 SSH key exchange" 'no CONFIG_DROPBEAR_MLKEM768=y'
+
+fresh; sed -i 's/^CONFIG_DROPBEAR_SNTRUP761=y$/# CONFIG_DROPBEAR_SNTRUP761 is not set/' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig turned sntrup761 SSH key exchange off" 'no CONFIG_DROPBEAR_SNTRUP761=y'
+
+fresh; sed -i '/^CONFIG_DROPBEAR_CURVE25519=y$/d' "$tmp/t/configs/g2425g-test.diffconfig"
+expect_fail "diffconfig dropped the curve25519 fallback" 'no CONFIG_DROPBEAR_CURVE25519=y'
+
+fresh; echo '# CONFIG_DROPBEAR_MLKEM768 is not set' >>"$tmp/t/configs/debug.diffconfig"
+expect_fail "debug.diffconfig turned ML-KEM768 off" 'debug.diffconfig turns CONFIG_DROPBEAR_MLKEM768 off'
+
+fresh; echo 'CONFIG_DROPBEAR_SNTRUP761=y' >>"$tmp/t/configs/debug.diffconfig"
+expect_pass "debug.diffconfig repeating a key exchange as =y"
 
 fresh; printf '%s\n' 'LUCI_DEPENDS:=+luci-base +luci-theme-cortex \' '	+luci-proto-wireguard \' '	+luci-lib-uqr' >"$tmp/t/app.mk"
 expect_pass "LUCI_DEPENDS over continuation lines"
@@ -221,10 +238,15 @@ else bad "dev prepare with authorized_keys (wrong error)"; fi
 if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 	DEV=nokia_g-2425g
 	PFX=openwrt-econet-en7528-$DEV-squashfs
-	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1) [FEEDS: the apk feed list's
-	# feed names, default OpenWrt ones; #name: commented out; "none": no list]
+	# the key exchange names the image's dropbear must have: build.sh SSH_KEX
+	KEX=$(sed -n '/^SSH_KEX="/,/"$/p' "$TOP/ci/build.sh" | tr -d '"' | sed 's/^SSH_KEX=//' |
+		tr ' ' '\n' | sed -n 's/:.*//p')
+	[ -n "$KEX" ] || { echo "no SSH_KEX in ci/build.sh" >"$tmp/out"; bad "SSH_KEX found"; }
+	# fixture FLAVOUR KEY(0/1) KERNEL_LEN UBI(0/1) [KEX name left out of dropbear]
+	# [FEEDS: the apk feed list's feed names, default OpenWrt ones; #name:
+	# commented out; "none": no list]
 	fixture() {
-		local fl=$1 key=$2 kl=$3 ubi=$4 feeds=${5:-base luci packages} r=$tmp/root bin=$ow/bin/targets/econet/en7528 f
+		local fl=$1 key=$2 kl=$3 ubi=$4 drop=${5:-} feeds=${6:-base luci packages} r=$tmp/root bin=$ow/bin/targets/econet/en7528 f k
 		fresh; rm -rf -- "$ow" "$r"
 		mkdir -p "$bin" "$ow/staging_dir/host/bin" "$tmp/t/tools/flash/build/mipsel"
 		ln -s "$(command -v unsquashfs)" "$ow/staging_dir/host/bin/unsquashfs4"
@@ -237,6 +259,7 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 			echo x >"$r/$f"
 		done
 		cp "$tmp/t/tools/flash/build/mipsel/bootflag" "$r/usr/sbin/g2425g-bootflag"
+		for k in $KEX; do [ "$k" = "$drop" ] || printf 'x\0%s\0' "$k"; done >"$r/usr/sbin/dropbear"
 		printf 'RELEASE=test\nFLAVOUR=%s\n' "$fl" >"$r/etc/g2425g-release"
 		[ "$key" = 0 ] || echo 'ssh-ed25519 AAAAtest test' >"$r/etc/dropbear/authorized_keys"
 		if [ "$feeds" != none ]; then
@@ -282,9 +305,9 @@ PYEOF
 	fixture release 0 0x5f0001 1; check_fail release "check: kernel over HDR2_MAX_KERNEL" 'stock bootram cannot load it'
 	fixture release 0 0x400000 0; check_fail release "check: no UBI at the slot offset" 'no UBI at 0x700000'
 	fixture dev 0 0x400000 1; check_fail release "check: stamp flavour differs" 'is not test (release)'
-	fixture release 0 0x400000 1 "base cortex luci"; check_fail release "check: apk feed list names the cortex feed" 'names feed cortex'
-	fixture release 0 0x400000 1 "base #cortex luci"; check_pass release "check: cortex feed commented out in the apk feed list"
-	fixture release 0 0x400000 1 none; check_fail release "check: image without an apk feed list" 'has no /etc/apk/repositories.d/distfeeds.list'
+	fixture release 0 0x400000 1 "" "base cortex luci"; check_fail release "check: apk feed list names the cortex feed" 'names feed cortex'
+	fixture release 0 0x400000 1 "" "base #cortex luci"; check_pass release "check: cortex feed commented out in the apk feed list"
+	fixture release 0 0x400000 1 "" none; check_fail release "check: image without an apk feed list" 'has no /etc/apk/repositories.d/distfeeds.list'
 	fixture release 0 0x400000 1; rm -f "$tmp/root/etc/uci-defaults/93-g2425g-apk-feeds"
 	mksquashfs "$tmp/root" "$tmp/rootfs" -noappend -all-root -quiet >/dev/null
 	mkdir -p "$tmp/sup/sysupgrade-$DEV"; cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
@@ -295,6 +318,12 @@ PYEOF
 	mkdir -p "$tmp/sup/sysupgrade-$DEV"; cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
 	tar -C "$tmp/sup" -cf "$ow/bin/targets/econet/en7528/$PFX-sysupgrade.bin" "sysupgrade-$DEV"; rm -rf -- "$tmp/sup"
 	check_fail release "check: image without the WiFi EEPROM hook" 'image is missing /lib/preinit/82_g2425g_wifi_cal'
+	fixture release 0 0x400000 1 mlkem768x25519-sha256
+	check_fail release "check: dropbear without ML-KEM768" 'does not offer mlkem768x25519-sha256'
+	fixture release 0 0x400000 1 sntrup761x25519-sha512
+	check_fail release "check: dropbear without sntrup761" 'does not offer sntrup761x25519-sha512'
+	fixture release 0 0x400000 1 curve25519-sha256
+	check_fail release "check: dropbear without the curve25519 fallback" 'does not offer curve25519-sha256'
 else
 	echo "skip check-stage fixtures (mksquashfs/unsquashfs not installed)"
 fi

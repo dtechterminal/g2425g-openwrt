@@ -22,9 +22,10 @@
 #   base     (only when named) print the pinned OpenWrt base commit
 #   lint     (also run by prepare) drift checks that need no OpenWrt tree:
 #            slot geometry, the dead-man window text, the slot contract
-#            file names; the updater's asset names once the cortex feed is
-#            checked out (prepare checks them after the feeds); the
-#            feeds that are not OpenWrt's are off in the diffconfig
+#            file names, the SSH key exchange the diffconfig selects;
+#            the updater's asset names once the cortex feed is checked
+#            out (prepare checks them after the feeds); the feeds that
+#            are not OpenWrt's are off in the diffconfig
 #
 # Environment
 #   OPENWRT_DIR  OpenWrt tree (default ./openwrt). Cloned if missing; an
@@ -93,6 +94,14 @@ NOTES_HEADING="## What's new"
 # anyway and published as voice-addon.tar (Settings > Phone installs it)
 VOICE_ADDON=voice-addon.tar
 VOICE_ADDON_RE='^CONFIG_PACKAGE_(asterisk|asterisk-[a-z0-9-]+|libopencore-amr[a-z]+|libvo-amrwbenc)=m$'
+# SSH key exchange the image's dropbear must offer (the early SSH from
+# preinit runs the same binary), as name:CONFIG_DROPBEAR_ symbol. The two
+# post-quantum hybrids, and the classical ones for clients without them
+# (paramiko 3.x gets curve25519, older Windows ssh group14). The diffconfig
+# selects each (lint), defconfig must keep each (prepare), and the built
+# binary must have each name (the image check).
+SSH_KEX="mlkem768x25519-sha256:MLKEM768 sntrup761x25519-sha512:SNTRUP761
+curve25519-sha256:CURVE25519 diffie-hellman-group14-sha256:DH_GROUP14_SHA256"
 
 log() { printf '\n### %s\n' "$*"; }
 die() { printf 'ci/build.sh: %s\n' "$*" >&2; exit 1; }
@@ -284,6 +293,7 @@ prepare_config() {
 		[ "$y0" = "$y1" ] || { diff <(echo "$y0") <(echo "$y1") || true; die "the voice add-on changed the image package set"; }
 	fi
 	grep -q "^CONFIG_TARGET_econet_en7528_DEVICE_$DEVICE=y" "$c" || die "device not selected after defconfig"
+	check_ssh_kex "$c" "the .config after defconfig"
 	# the web phone (WebRTC) needs DTLS-SRTP from the add-on's libopenssl
 	if grep -q '^CONFIG_PACKAGE_libopenssl=[ym]$' "$c"; then
 		grep -qx 'CONFIG_OPENSSL_WITH_DTLS=y' "$c" || die "libopenssl without DTLS: web phone calls would fail"
@@ -389,7 +399,13 @@ check_image() {
 	done
 	cmp -s "$tmp/r/usr/sbin/g2425g-bootflag" "$TOP/tools/flash/build/mipsel/bootflag" ||
 		die "the image's g2425g-bootflag is not this build's bootflag"
-	echo "rootfs: authorized_keys $( [ -s "$tmp/r/etc/dropbear/authorized_keys" ] && echo present || echo absent), overlay files present"
+	local k
+	[ -s "$tmp/r/usr/sbin/dropbear" ] || die "image is missing /usr/sbin/dropbear"
+	for k in $SSH_KEX; do
+		grep -aqF -- "${k%%:*}" "$tmp/r/usr/sbin/dropbear" ||
+			die "the image's dropbear does not offer ${k%%:*} (SSH_KEX)"
+	done
+	echo "rootfs: authorized_keys $( [ -s "$tmp/r/etc/dropbear/authorized_keys" ] && echo present || echo absent), overlay files present, dropbear key exchange: $(for k in $SSH_KEX; do printf '%s ' "${k%%:*}"; done)"
 	rm -rf "$tmp"
 }
 
@@ -634,6 +650,26 @@ check_release_tag() {
 		die "release tag '$RELEASE' is not a v-tag the updater accepts ($re)"
 }
 
+# check_ssh_kex CONFIG WHAT: CONFIG (a diffconfig or .config) selects every
+# SSH_KEX symbol
+check_ssh_kex() {
+	local k
+	for k in $SSH_KEX; do
+		grep -qx "CONFIG_DROPBEAR_${k#*:}=y" "$1" ||
+			die "$2 has no CONFIG_DROPBEAR_${k#*:}=y: dropbear would not offer ${k%%:*} (SSH_KEX)"
+	done
+}
+# check_ssh_kex_kept CONFIG WHAT: a config layered on the test config
+# (debug.diffconfig) turns no SSH_KEX symbol off
+check_ssh_kex_kept() {
+	local k
+	[ -f "$1" ] || return 0
+	for k in $SSH_KEX; do
+		! grep -Eq "^(# )?CONFIG_DROPBEAR_${k#*:}([= ])" "$1" || grep -qx "CONFIG_DROPBEAR_${k#*:}=y" "$1" ||
+			die "$2 turns CONFIG_DROPBEAR_${k#*:} off: dropbear would not offer ${k%%:*} (SSH_KEX)"
+	done
+}
+
 # Names shared by the slot-B trial machinery: each must appear verbatim in
 # every file that writes or reads it (a glob needs one matching file).
 lint_contract() {
@@ -681,7 +717,9 @@ stage_lint() {
 	lint_contract
 	check_own_feeds
 	[ ! -f "$OPENWRT_DIR/feeds.conf.default" ] || check_openwrt_feeds
-	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract, own feeds off"
+	check_ssh_kex "$TOP/configs/g2425g-test.diffconfig" configs/g2425g-test.diffconfig
+	check_ssh_kex_kept "$TOP/configs/debug.diffconfig" configs/debug.diffconfig
+	log "lint: dead-man $m min, UBI at $UBI_AT_HEX, kernel max $KERNEL_MAX_HEX, $ua, slot contract, own feeds off, SSH key exchange"
 }
 
 # "## What's new in RELEASE": the commit subjects since the previous v* tag,

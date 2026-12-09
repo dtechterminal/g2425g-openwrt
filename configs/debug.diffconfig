@@ -1,6 +1,8 @@
 # Profiling debug image (chip-docs.md plan #9). Layer it on the test config:
 #   cat ../configs/g2425g-test.diffconfig ../configs/debug.diffconfig \
 #       $(ls ../configs/local.diffconfig 2>/dev/null) > .config && make defconfig
+# The SSH key exchange (ci/build.sh SSH_KEX) comes from the test config this
+# layers on; do not turn any of its CONFIG_DROPBEAR_* symbols off here.
 # Not for releases: it changes the kernel config, so kmods built for a normal
 # image do not load on a debug image and the other way round.
 #

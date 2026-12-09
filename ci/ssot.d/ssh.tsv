@@ -1,0 +1,4 @@
+# ssh: the SSH key exchange names the image's dropbear must offer. Their
+# one home is ci/build.sh SSH_KEX (lint, prepare and the image check read it);
+# the diffconfig selects them by CONFIG_DROPBEAR_ symbol, not by name.
+(mlkem768|sntrup761)x25519-sha(256|512)	SSH key exchange names: ci/build.sh SSH_KEX	ci/build.sh|ci/test-lint.sh	configs/*,packages/*,installer/*,tools/*,ci/*.sh,ci/*.py,.github/*	KEX="mlkem768x25519-sha256 sntrup761x25519-sha512"

@@ -3,6 +3,16 @@ CONFIG_TARGET_econet_en7528=y
 CONFIG_TARGET_econet_en7528_DEVICE_nokia_g-2425g=y
 CONFIG_BUSYBOX_CUSTOM=y
 CONFIG_BUSYBOX_CONFIG_DEVMEM=y
+# SSH key exchange (dropbear; the early SSH from preinit runs the same binary):
+# both post-quantum hybrids, ML-KEM768 (FIPS 203, the first choice of OpenSSH
+# 10) and sntrup761, each with X25519, plus plain Curve25519 and DH group14
+# for clients without them (paramiko, older Windows ssh). OpenWrt turns only
+# sntrup761 on by default, and not on SMALL_FLASH targets. ci/build.sh SSH_KEX
+# names them; lint, prepare and the image check need all four.
+CONFIG_DROPBEAR_CURVE25519=y
+CONFIG_DROPBEAR_DH_GROUP14_SHA256=y
+CONFIG_DROPBEAR_MLKEM768=y
+CONFIG_DROPBEAR_SNTRUP761=y
 # The cortex feed (configs/feeds.conf) is ours: downloads.openwrt.org has no
 # packages for it, so it stays out of the image's apk feed list
 # (/etc/apk/repositories.d/distfeeds.list). ci/build.sh own_feeds checks that
