@@ -91,13 +91,23 @@ $f: $h"
 done
 [ -z "$H" ] && ok "boot-healthy files fetch nothing over HTTP" || bad "boot-healthy files use HTTP:$H"
 
-# uhttpd's init passes -q (redirect) only inside the HTTPS block, so without
-# a certificate :80 keeps serving (only when an OpenWrt tree is present:
-# OPENWRT_DIR, default <top>/openwrt)
+# Why :80 keeps serving when there is no certificate: uhttpd's init passes
+# -q (redirect) whenever HTTPS is configured, even without a certificate,
+# but it adds the -s TLS listeners only inside the certificate block. Without
+# a TLS listener uh_first_tls_port() (listen.c) finds none and uhttpd does
+# not redirect. Checked only when an OpenWrt tree is present (OPENWRT_DIR,
+# default <top>/openwrt).
 INIT=${OPENWRT_DIR:-$TOP/openwrt}/package/network/services/uhttpd/files/uhttpd.init
 if [ -f "$INIT" ]; then
-	b=$(awk '/libustream-ssl\.so.*-n "\$https"/ { o = 1 } o && /redirect_https "-q"/ { print "inside"; exit } o && /^\t}$/ { o = 0 }' "$INIT")
-	eq "uhttpd.init: -q only with the HTTPS listeners" "$b" inside
+	b=$(awk '
+		/libustream-ssl\.so.*-n "\$https"/ { o = 1 }
+		o && /-f "\$UHTTPD_CERT" -a -f "\$UHTTPD_KEY" \] && \{/ { c = 1 }
+		c && /procd_append_param command -s / { s = 1 }
+		o && /redirect_https "-q"/ { q = 1 }
+		c && /^\t\t}$/ { c = 0 }
+		o && /^\t}$/ { o = 0 }
+		END { print (s ? "s" : "-") (q ? "q" : "-") }' "$INIT")
+	eq "uhttpd.init: -q only when HTTPS is configured, TLS listeners only with a certificate" "$b" sq
 else
 	echo "SKIP uhttpd.init check: no $INIT"
 fi
