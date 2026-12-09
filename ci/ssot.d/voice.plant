@@ -49,3 +49,7 @@ CA=/etc/ssl/certs/ca-certificates.crt
 p += 'method=default\n';
 h += 'tlsdisablev12=yes\ntlsprotocol=tlsv1_2\n';
 p += 'curves=X25519\n';
+p += 'method=sslv3\n';
+h += 'tlscipher=ECDHE-RSA-AES128-GCM-SHA256\n';
+p += `verify_server=yes\ncipher=AES128-SHA256\n`;
+h += `tlsenable=yes\ntlscertfile=x\ngroups=X25519\n`;
