@@ -159,6 +159,16 @@ says "VERIFY OK"
 says "DONE: flag and flagback updated and verified"
 says "Keep OpenWrt"
 
+echo "=== install.sh: slot B is a byte-identical factory clone of slot A"
+# An ISP update can leave the same firmware in both slots; with active=0 the
+# box still runs slot A, so slot B is a safe target (issue #20).
+fresh; cp "$T/dev/mtd2" "$T/dev/mtd4"
+box "install with -y (clone slot B)" 0 -- -y
+says "target is a clone, proceeding"
+check "  slot B == compose-slot.py output of the same inputs" "cmp -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+check "  slot A untouched" "cmp -s $T/dev/mtd2 $T/devmaster/mtd2"
+check "  armed and rebooted once" '[ "$(word $T/dev/mtd10 1)" = 1 ] && [ "$(cat $T/reboot.log)" = reboot ]'
+
 echo "=== install.sh: questions"
 fresh
 printf 'n\n' > $T/ans; IN=$T/ans box "answer no to writing" 1 --

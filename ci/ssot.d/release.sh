@@ -55,6 +55,18 @@ done
 grep -q "^[[:space:]]*\$OpenWrtIP = '$re'" installer/install-from-pc.ps1 ||
 	no "installer/install-from-pc.ps1 \$OpenWrtIP is not '$ip' ($d)"
 
+# ---- slotwrite --running-slot ---------------------------------------------
+# install.sh tells slotwrite which slot the boot flags say is running so a
+# byte-identical factory clone of slot B is not mistaken for the live slot;
+# the option and the booted-slot name must agree on both sides.
+grep -q -- '"--running-slot"' tools/flash/slotwrite.c ||
+	no "tools/flash/slotwrite.c no longer parses --running-slot"
+grep -q '#define BOOTED_NAME[[:space:]]*"linux"' tools/flash/slotwrite.c ||
+	no "tools/flash/slotwrite.c BOOTED_NAME is not \"linux\""
+n=$(grep -c -- '--running-slot linux' installer/install.sh)
+[ "$n" = 2 ] ||
+	no "installer/install.sh must pass --running-slot linux on both slotwrite calls (found $n)"
+
 # ---- airoha_voip source pin -----------------------------------------------
 # set once in packages/en75xx-voip/airoha-voip.mk; both packages include it
 # and set no pin of their own; the channel names the same dl/ tarball

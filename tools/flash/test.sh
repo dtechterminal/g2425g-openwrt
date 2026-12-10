@@ -134,6 +134,10 @@ run "rootfs lives in image1 (booted B)" 1 $SW $T/devB/mtd4 image1 $I/good.trx --
 grep -q "cannot prove the system runs from slot A" $OUT && ok "  message: not in linux" || bad "  message: not in linux"
 run "rootfs in both slots (ambiguous)" 1 $SW $T/devC/mtd4 image1 $I/good.trx --proc-mtd $PM --write
 grep -q "target slot may be the running one" $OUT && ok "  message: may be running" || bad "  message: may be running"
+grep -q -- "--running-slot linux" $OUT && ok "  message: suggests --running-slot" || bad "  message: suggests --running-slot"
+run "clone + --running-slot image1 still refused" 1 $SW $T/devC/mtd4 image1 $I/good.trx --proc-mtd $PM --running-slot image1 --write
+grep -q "target slot may be the running one" $OUT && ok "  message: still refuses target" || bad "  message: still refuses target"
+run "--running-slot bogus is a usage error" 2 $SW $T/devC/mtd4 image1 $I/good.trx --proc-mtd $PM --running-slot bogus --write
 check "devB/devC image1 untouched" '[ "$(sha $T/devB/mtd4)" = "$SHA_IMAGE1" ] && [ "$(sha $T/devC/mtd4)" = "$SHA_IMAGE1" ]'
 check "mtd4 untouched after refusals" '[ "$(sha $D/mtd4)" = "$SHA_IMAGE1" ]'
 
@@ -154,6 +158,13 @@ check "  full-size image == partition" "cmp $I/full.trx $D/mtd4"
 install -m 644 "$BK/mtd4_image1.bin" "$D/mtd4"
 run "injected flash corruption detected" 3 $SW $D/mtd4 image1 $I/good.trx --proc-mtd $PM --write --test-inject-corrupt
 grep -q "VERIFY FAILED" $OUT && ok "  message: VERIFY FAILED" || bad "  message: VERIFY FAILED"
+# clone slots: --running-slot linux (the boot flags disambiguate) lets it write
+run "clone + --running-slot linux dry run" 0 $SW $T/devC/mtd4 image1 $I/good.trx --proc-mtd $PM --running-slot linux
+grep -q "target is a clone, proceeding" $OUT && ok "  message: clone proceeding" || bad "  message: clone proceeding"
+check "  clone dry run left devC/mtd4 untouched" '[ "$(sha $T/devC/mtd4)" = "$SHA_IMAGE1" ]'
+run "clone + --running-slot linux write" 0 $SW $T/devC/mtd4 image1 $I/good.trx --proc-mtd $PM --running-slot linux --write
+check "  clone write: slot [0,total) == image" "cmp -n $(stat -c %s $I/good.trx) $I/good.trx $T/devC/mtd4"
+install -m 644 "$BK/mtd4_image1.bin" "$T/devC/mtd4"
 
 echo "=== slotwrite: --ubi-at (HDR2 kernel + UBI behind it)"
 UO=$((0x700000))
