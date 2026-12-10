@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #define ALLOWED_NAME      "image1"
+#define BOOTED_NAME       "linux"    /* slot A's /proc/mtd name while stock boots it */
 #define EXPECT_PART_SIZE  SLOT_SIZE
 #define EXPECT_ERASESIZE  ERASE_BLK
 #define EXPECT_PART_OFFSET 0x2280000ull   /* checked if sysfs exposes it */
@@ -41,6 +42,7 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: slotwrite <mtd-dev> image1 <image.trx> [--write] "
 		"[--ubi-at OFFSET]\n"
+		"  [--running-slot NAME]  (the slot the boot flags say is running)\n"
 		"  test/file mode: --proc-mtd FILE [--fake-bad-block OFF]... "
 		"[--test-inject-corrupt]\n");
 }
@@ -353,10 +355,18 @@ static int open_ro_checked(const char *dir, const struct procmtd_ent *e,
  * (= 0x118 + kernel_len of that slot's header).  /proc/mounts shows the root
  * as /dev/root and 3.18 has no sysfs offsets, so check by content that the
  * running rootfs is in "linux" and NOT in the target slot.
+ *
+ * A factory/ISP box can carry byte-identical firmware in both slots, so the
+ * running rootfs matches the target too and content alone cannot tell the
+ * slots apart.  Then the only authority is the bootloader's "active" bit,
+ * which the caller reads from the flag partition and passes as running_slot
+ * (NULL if it did not).  When it names the booted slot (BOOTED_NAME, not the
+ * target), the match in the target is a coincidence of the clone and the
+ * write is safe.
  */
 static int check_rootfs_not_in_target(const struct procmtd *pm,
 				      const char *dir, int file_mode,
-				      struct part *tgt)
+				      struct part *tgt, const char *running_slot)
 {
 	const struct procmtd_ent *er, *el;
 	int cr, cl, fr = -1, fl = -1, rc = -1;
@@ -365,7 +375,7 @@ static int check_rootfs_not_in_target(const struct procmtd *pm,
 	size_t n;
 
 	er = procmtd_by_name(pm, "rootfs", &cr);
-	el = procmtd_by_name(pm, "linux", &cl);
+	el = procmtd_by_name(pm, BOOTED_NAME, &cl);
 	if (!er || !el) {
 		fprintf(stderr, "refuse: need exactly one \"rootfs\" and one "
 			"\"linux\" partition (found %d/%d) to prove the running "
@@ -399,9 +409,20 @@ static int check_rootfs_not_in_target(const struct procmtd *pm,
 		goto out;
 	}
 	if (memcmp(a, c, n) == 0) {
+		if (running_slot && !strcmp(running_slot, el->name)) {
+			printf("in-use check: linux mtd%d and target %s are "
+			       "byte-identical, but the boot flags say the "
+			       "running slot is \"%s\" (not the target); the "
+			       "target is a clone, proceeding\n",
+			       el->idx, tgt->name, running_slot);
+			rc = 0;
+			goto out;
+		}
 		fprintf(stderr, "refuse: running rootfs (mtd%d) content is also at "
-			"%s +0x%llx; the target slot may be the running one\n",
-			er->idx, tgt->name, (unsigned long long)off);
+			"%s +0x%llx; the target slot may be the running one%s\n",
+			er->idx, tgt->name, (unsigned long long)off,
+			running_slot ? "" : " (if the boot flags prove slot A is "
+			"running, pass --running-slot " BOOTED_NAME ")");
 		goto out;
 	}
 	printf("in-use check: rootfs mtd%d is in linux mtd%d @+0x%llx, not in %s\n",
@@ -418,7 +439,7 @@ out:
 
 int main(int argc, char **argv)
 {
-	const char *pos[3] = { 0 }, *proc_mtd = NULL;
+	const char *pos[3] = { 0 }, *proc_mtd = NULL, *running_slot = NULL;
 	int npos = 0, do_write = 0, inject = 0, nsb = 1;
 	uint64_t fake_bad[MAX_FAKE_BAD], ubi_at = 0;
 	int nfake = 0;
@@ -443,6 +464,15 @@ int main(int argc, char **argv)
 		} else if (!strcmp(argv[i], "--ubi-at") && i + 1 < argc) {
 			if (parse_u64(argv[++i], &ubi_at) || !ubi_at) {
 				usage();
+				return EX_USAGE;
+			}
+		} else if (!strcmp(argv[i], "--running-slot") && i + 1 < argc) {
+			running_slot = argv[++i];
+			if (strcmp(running_slot, BOOTED_NAME) &&
+			    strcmp(running_slot, ALLOWED_NAME)) {
+				fprintf(stderr, "refuse: --running-slot \"%s\" is not "
+					"a slot name (\"" BOOTED_NAME "\" or \""
+					ALLOWED_NAME "\")\n", running_slot);
 				return EX_USAGE;
 			}
 		} else if (!strcmp(argv[i], "--test-inject-corrupt")) {
@@ -546,7 +576,8 @@ int main(int argc, char **argv)
 			snprintf(dir, sizeof(dir), "/");
 		else
 			snprintf(dir, sizeof(dir), "%.*s", (int)(sl - pos[0]), pos[0]);
-		if (check_rootfs_not_in_target(&pm, dir, file_mode, &p) < 0) {
+		if (check_rootfs_not_in_target(&pm, dir, file_mode, &p,
+					       running_slot) < 0) {
 			part_close(&p);
 			return EX_REFUSE;
 		}

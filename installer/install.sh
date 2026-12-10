@@ -420,7 +420,9 @@ rm -f "$WORK/slotb.bin"
 
 # ---- 4. slot B -------------------------------------------------------------
 step "Slot B: dry run"
-"$SW" "$DEV/mtd4" image1 "$WORK/slotb.bin" --ubi-at $UBI_AT $TFLAGS ||
+# active=0 here (checked above): the box booted slot A ("linux"), so a slot B
+# that is a byte-identical factory/ISP clone is still a safe target.
+"$SW" "$DEV/mtd4" image1 "$WORK/slotb.bin" --ubi-at $UBI_AT --running-slot linux $TFLAGS ||
 	die "slotwrite refused the slot-B image or the partition (see above)."
 
 say ""
@@ -437,7 +439,7 @@ ask "Write OpenWrt to slot B now?" || die "stopped at your request."
 trap '' INT HUP TERM
 step "Slot B: writing (about a minute)"
 WROTE=1
-"$SW" "$DEV/mtd4" image1 "$WORK/slotb.bin" --ubi-at $UBI_AT --write $TFLAGS ||
+"$SW" "$DEV/mtd4" image1 "$WORK/slotb.bin" --ubi-at $UBI_AT --running-slot linux --write $TFLAGS ||
 	die "slotwrite failed (see above)."
 
 # ---- 5. boot flags -----------------------------------------------------------
