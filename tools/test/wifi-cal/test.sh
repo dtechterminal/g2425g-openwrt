@@ -140,7 +140,10 @@ check "config volume unreadable: exit 1, block blank" '[ $rc = 1 ] && blank'
 
 # 7. a damaged block is written again
 reset; extfs_item 0xa0000 "$T/e2g"; extfs_item 0xe0000 "$T/e5g"; run; good=$(md5 "$B")
-printf '\000' | dd of="$B" bs=1 seek=$((0x2100)) conv=notrunc 2>/dev/null
+# flip the byte (the fixture is random: writing a fixed value is a no-op
+# once in 256 runs, and then nothing is rewritten)
+v=$(dd if="$B" bs=1 skip=$((0x2100)) count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+printf "\\$(printf %o $((255 - v)))" | dd of="$B" bs=1 seek=$((0x2100)) conv=notrunc 2>/dev/null
 run
 check "damaged data: rewritten" '[ "$(md5 "$B")" = "$good" ] && grep -q written "$T/log"'
 printf 'X' | dd of="$B" bs=1 seek=0 conv=notrunc 2>/dev/null
