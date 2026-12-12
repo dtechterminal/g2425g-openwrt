@@ -154,7 +154,9 @@ feed_patches() {
 		feed=$(basename "$(dirname "$p")")
 		[ -d "$OPENWRT_DIR/feeds/$feed/.git" ] || continue
 		if git -C "$OPENWRT_DIR/feeds/$feed" apply -R --check "$p" 2>/dev/null; then
-			[ "$mode" = undo ] && git -C "$OPENWRT_DIR/feeds/$feed" apply -R "$p"
+			# already applied: undo takes it out, apply has nothing to do (an
+			# "[ ] && ..." here would end the loop, and with set -e the script)
+			if [ "$mode" = undo ]; then git -C "$OPENWRT_DIR/feeds/$feed" apply -R "$p"; fi
 		elif [ "$mode" = apply ]; then
 			git -C "$OPENWRT_DIR/feeds/$feed" apply "$p" || die "feed patch $p does not apply"
 		fi
