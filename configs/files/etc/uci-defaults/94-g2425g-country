@@ -1,0 +1,31 @@
+#!/bin/sh
+# Keep every radio's regulatory country in sync with the one country the user
+# picks at setup. That country is the single source of truth: g2425g.voice
+# COUNTRY_UCI (packages/g2425g-voice voice.uc), mirrored for shell as
+# COUNTRY_UCI in /usr/share/g2425g-voice/paths.sh. The radios' wireless.*.country
+# and the phone tone region are copies applied from it; the web UI writes
+# them when you finish setup, and this re-applies the radio copy on each image
+# (a sysupgrade that regenerates /etc/config/wireless would otherwise drop it,
+# leaving the 5 GHz radio at the world domain's ~3 dBm).
+#
+# uci-defaults run in /etc/init.d/boot, before the radios come up, so a commit
+# here is in force when WiFi starts; no wifi reload is needed. Idempotent, and
+# a no-op when the country is unset or already on every radio. Runs again on
+# the first boot of each image (uci-defaults are re-shipped by every image).
+. /usr/share/g2425g-voice/paths.sh 2>/dev/null || exit 0
+
+cc=$(uci -q get "$COUNTRY_UCI") || exit 0
+case "$cc" in
+[A-Za-z][A-Za-z]) ;;
+*) exit 0 ;;
+esac
+cc=$(printf '%s' "$cc" | tr 'a-z' 'A-Z')
+
+changed=0
+for dev in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+	[ "$(uci -q get wireless."$dev".country)" = "$cc" ] && continue
+	uci set wireless."$dev".country="$cc"
+	changed=1
+done
+[ "$changed" = 1 ] && uci commit wireless
+exit 0

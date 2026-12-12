@@ -53,3 +53,4 @@ CALLS_MAX|CALL_LOG_MAX *= *[0-9]	call log size: voice.CALL_LOG_MAX (shell: voice
 # g2425g-ims.config names it as data too (checked by ci/ssot.d/ims.sh)
 'line0'	default line: voice.DEFAULT_LINE	g2425g-voice/files/voice.uc|g2425g-voice/files/g2425g-voice.config|g2425g-ims/files/g2425g-ims.config
 'evs', 'amrwb', 'amr', 'alaw', 'ulaw'	provider codec order: voice.PROVIDERS / DEFAULT_CODECS	g2425g-voice/files/voice.uc
+cortex\.setup\.country	the one country the user picks at setup: voice.COUNTRY_UCI (shell: COUNTRY_UCI); its copies (wireless.*.country, the tone region) are kept in sync from it	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh

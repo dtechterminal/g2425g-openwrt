@@ -36,7 +36,7 @@ for f in voice-paths.sh g2425g-voice.init g2425g-voice.run calllog.sh voice-addo
 done
 shvals=$(sh -c '. "$1"; for n in STATE_DIR STATE_FILE RENDER_FILE ADDON_STATE ADDON_LOCK CALLS_SEEN ETC_DIR ASTERISK_BIN ASTERISK_CTL \
 	MODULE_DIR FXS_DEVICE DXS_FW_DIR DXS_FW_LIST DXS_FW_FALLBACK CALL_LOG CALL_LOG_KEEP CALL_LOG_MAX CALL_TRACE CALL_TRACE_MAX \
-	CALL_TRACE_METHODS; do eval "printf \"%s=%s\\n\" \$n \"\$$n\""; done' _ "$here/../files/voice-paths.sh")
+	CALL_TRACE_METHODS COUNTRY_UCI; do eval "printf \"%s=%s\\n\" \$n \"\$$n\""; done' _ "$here/../files/voice-paths.sh")
 ucvals=$(printf '%s\n' "$shvals" | LD_LIBRARY_PATH="$U/lib" "$U/bin/ucode" -L "$U/lib/ucode" -L "$mods" -e '
 	import * as v from "g2425g.voice";
 	for (let l in split(trim(require("fs").stdin.read("all")), "\n")) {
