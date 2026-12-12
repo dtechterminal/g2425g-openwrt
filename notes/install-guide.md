@@ -119,8 +119,9 @@ works:
   hardware NAT engine when flow offloading is "Hardware" (the default).
 - **Replacing your provider's own ONT** with this box (for example a second G-2425G
   from another provider): under Settings → Internet → Fibre, set the identity
-  override to the old unit's **ONU serial** and **Hardware Version** (its status
-  page or label). The provider's TR-069 server gets the same values. Tata Play's OLT
+  override to the old unit's **ONU serial**, **Hardware Version** and **OUI** (the
+  first 6 hex digits of its MAC address; its status page or label). The provider's
+  TR-069 server gets the same values, and knows the unit by them. Tata Play's OLT
   registered the serial but set up no service until the hardware version matched
   too. Only one unit with that serial may be on the fibre at a time.
 - **Behind another router** instead: set the LAN gateway and DNS, and turn DHCP off

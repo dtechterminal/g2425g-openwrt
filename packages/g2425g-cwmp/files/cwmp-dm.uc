@@ -271,7 +271,7 @@ const store = {
 function read_ri() {
 	let dev = null;
 
-	for (let l in split(fs.readfile('/proc/mtd') ?? '', '\n')) {
+	for (let l in split(fs.readfile(`${ROOT}/proc/mtd`) ?? '', '\n')) {
 		let m = match(l, /^(mtd[0-9]+): [0-9a-f]+ [0-9a-f]+ "ri"/);
 
 		if (m) dev = m[1];
@@ -279,7 +279,7 @@ function read_ri() {
 
 	if (!dev) return null;
 
-	let f = fs.open(`/dev/${dev}`, 'r');
+	let f = fs.open(`${ROOT}/dev/${dev}`, 'r');
 	let b = f ? f.read(0x100) : null;
 
 	f?.close();
@@ -369,15 +369,15 @@ function deviceinfo() {
 	 * knows the unit (Tata Play's keys its subscriber on these): OUI from
 	 * the base MAC, ProductClass HGU_EPON, the stock bank's version */
 	if (src == 'ri' && ri) {
+		/* a cloned ONU identity (Settings > Internet > Fibre) is what
+		 * the OLT and the ACS know, so the ACS gets it */
+		let ovr = cwmp.onu_override(cursor().get_all('g2425g-gpon', 'identity'));
+
 		d.manufacturer = pick(id.manufacturer, ri.vendor);
-		d.oui = pick(id.oui, ri.oui != '' ? ri.oui : ri.vendor);
+		d.oui = pick(id.oui, ovr.oui != '' ? ovr.oui : ri.oui != '' ? ri.oui : ri.vendor);
 		d.product_class = pick(id.product_class, 'HGU_EPON');
 		d.software_version = pick(id.software_version, stock_version() ?? d.software_version);
 		d.model_name = pick(id.model_name, ri.model);
-		/* a cloned ONU identity (Settings > Internet > Fibre) is what
-		 * the OLT knows, so the ACS gets it too */
-		let ovr = cwmp.onu_override(cursor().get_all('g2425g-gpon', 'identity'));
-
 		d.serial_number = pick(id.serial_number, ovr.serial != '' ? ovr.serial : ri.serial);
 		d.hardware_version = pick(ovr.hw_version, ri.hardware);
 	}

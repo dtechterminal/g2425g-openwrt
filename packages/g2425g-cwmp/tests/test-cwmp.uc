@@ -18,14 +18,14 @@ function ok(cond, what) {
 
 /* onu_override: the ONU identity override as the fibre link takes it */
 {
-	let o = cwmp.onu_override({ serial: 'test0a1b2c3d', hw_version: 'DOC-HW_1.0' });
-	ok(o.serial == 'TEST0A1B2C3D' && o.hw_version == 'DOC-HW_1.0', `onu_override: valid values (${sprintf('%J', o)})`);
-	o = cwmp.onu_override({ serial: 'TEST0A1B2C3', hw_version: 'has space' });
-	ok(o.serial == '' && o.hw_version == '', `onu_override: malformed values ignored (${sprintf('%J', o)})`);
-	o = cwmp.onu_override({ serial: 'TEST0A1B2C3G', hw_version: 'FIFTEENCHARSXXX' });
-	ok(o.serial == '' && o.hw_version == '', `onu_override: non-hex serial, 15-char version ignored`);
+	let o = cwmp.onu_override({ serial: 'test0a1b2c3d', hw_version: 'DOC-HW_1.0', oui: '00005e' });
+	ok(o.serial == 'TEST0A1B2C3D' && o.hw_version == 'DOC-HW_1.0' && o.oui == '00005E', `onu_override: valid values (${sprintf('%J', o)})`);
+	o = cwmp.onu_override({ serial: 'TEST0A1B2C3', hw_version: 'has space', oui: '00005' });
+	ok(o.serial == '' && o.hw_version == '' && o.oui == '', `onu_override: malformed values ignored (${sprintf('%J', o)})`);
+	o = cwmp.onu_override({ serial: 'TEST0A1B2C3G', hw_version: 'FIFTEENCHARSXXX', oui: '00-00-5E' });
+	ok(o.serial == '' && o.hw_version == '' && o.oui == '', `onu_override: non-hex serial, 15-char version, OUI with dashes ignored`);
 	o = cwmp.onu_override(null);
-	ok(o.serial == '' && o.hw_version == '', 'onu_override: no identity section');
+	ok(o.serial == '' && o.hw_version == '' && o.oui == '', 'onu_override: no identity section');
 }
 
 const IGD = 'InternetGatewayDevice.';
