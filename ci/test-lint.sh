@@ -7,7 +7,12 @@ set -euo pipefail
 # GITHUB_REF_TYPE=tag, which makes build.sh treat RELEASE=test as a
 # release tag (check_release_tag): the v2026.12.31 build failed 11 cases
 # that way. The scratch builds are not that tag build.
-unset GITHUB_REF_TYPE GITHUB_REF_NAME
+# release.yml also sets OPENWRT_DIR (the job's real tree) for every step:
+# the lint cases read the scratch tree's ./openwrt (build.sh's default), so
+# the v2026.12.33 build checked the real feeds.conf.default and failed the
+# two "upstream adds/drops a feed" cases. Cases that need a tree pass
+# OPENWRT_DIR themselves.
+unset GITHUB_REF_TYPE GITHUB_REF_NAME OPENWRT_DIR
 
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
