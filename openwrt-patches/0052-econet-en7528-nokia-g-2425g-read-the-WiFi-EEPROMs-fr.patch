@@ -1,0 +1,113 @@
+From 21ad3cd2d96c78ada11172a7fa695f95f20e94d8 Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Sun, 13 Dec 2026 00:27:40 +0530
+Subject: [PATCH] econet: en7528: nokia g-2425g: read the WiFi EEPROMs from
+ "wifi-cal"
+
+Some G-2425G units (Airtel stock builds) leave the extfs copies of the
+factory WiFi EEPROMs empty. The radios then fall back to their driver
+defaults, and the 5 GHz MT7663 sends at 3 dBm whatever the country.
+
+The real files are always in the stock config UBI, which the kernel cannot
+point an nvmem cell into. Add a "wifi-cal" partition instead: the last
+erase block of slot B's kernel region (image1 + 0x6e0000), which the
+kernel never reaches. /lib/preinit/82_g2425g_wifi_cal fills it from extfs,
+or from the config UBI mounted read-only, before the radios load, and both
+radios now read their EEPROM from it. The node is listed last so every
+other partition keeps its mtd number. The unused extfs cells go.
+---
+ .../linux/econet/dts/en7528_nokia_g-2425g.dts | 53 ++++++++++++-------
+ 1 file changed, 35 insertions(+), 18 deletions(-)
+
+diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+index 66b9e59134..bb239ba439 100644
+--- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
++++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
+@@ -243,7 +243,7 @@
+ 	wifi@0,0 {
+ 		compatible = "mediatek,mt76";
+ 		reg = <0x0000 0 0 0 0>;
+-		nvmem-cells = <&macaddr_ri 9>, <&eeprom_extfs_a0044>;
++		nvmem-cells = <&macaddr_ri 9>, <&eeprom_wifical_1000>;
+ 		nvmem-cell-names = "mac-address", "eeprom";
+ 		ieee80211-freq-limit = <2400000 2500000>;
+ 
+@@ -261,7 +261,7 @@
+ 	wifi@0,0 {
+ 		compatible = "mediatek,mt76";
+ 		reg = <0x0000 0 0 0 0>;
+-		nvmem-cells = <&macaddr_ri 13>, <&eeprom_extfs_e0044>;
++		nvmem-cells = <&macaddr_ri 13>, <&eeprom_wifical_2000>;
+ 		nvmem-cell-names = "mac-address", "eeprom";
+ 		ieee80211-freq-limit = <5000000 6000000>;
+ 
+@@ -454,26 +454,12 @@
+ 			read-only;
+ 		};
+ 
++		/* extfs items 2 and 6 hold the factory WiFi EEPROMs on most
++		 * units; /lib/g2425g/wifi-cal.sh copies them to "wifi-cal" */
+ 		partition@6780000 {
+ 			label = "extfs";
+ 			reg = <0x6780000 0x600000>;
+ 			read-only;
+-
+-			nvmem-layout {
+-				compatible = "fixed-layout";
+-				#address-cells = <1>;
+-				#size-cells = <1>;
+-
+-				/* extfs item 2: MT7603 EEPROM (0x200 bytes, rest 0xff) */
+-				eeprom_extfs_a0044: eeprom@a0044 {
+-					reg = <0xa0044 0x400>;
+-				};
+-
+-				/* extfs item 6: MT7663 EEPROM (0x600 bytes, rest 0xff) */
+-				eeprom_extfs_e0044: eeprom@e0044 {
+-					reg = <0xe0044 0x4da8>;
+-				};
+-			};
+ 		};
+ 
+ 		partition@6d80000 {
+@@ -523,6 +509,37 @@
+ 			reg = <0x6ec0000 0x6e00000>;
+ 			read-only;
+ 		};
++
++		/*
++		 * Nested in image1: the last erase block of the kernel region
++		 * (image1 + 0x6e0000), which the kernel never reaches
++		 * (g2425g-kernelwrite refuses anything longer). At every boot
++		 * /lib/preinit/82_g2425g_wifi_cal copies the factory WiFi
++		 * EEPROMs here from extfs, or from the stock config UBI when
++		 * extfs holds no copy, before the radios load; a sysupgrade
++		 * erases it and the next boot writes it again. Listed last so
++		 * the other partitions keep their mtd numbers.
++		 */
++		partition@2960000 {
++			label = "wifi-cal";
++			reg = <0x2960000 0x20000>;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				/* MT7603 EEPROM (0x200 bytes, rest 0xff) */
++				eeprom_wifical_1000: eeprom@1000 {
++					reg = <0x1000 0x400>;
++				};
++
++				/* MT7663 EEPROM (0x600 bytes, rest 0xff) */
++				eeprom_wifical_2000: eeprom@2000 {
++					reg = <0x2000 0x4da8>;
++				};
++			};
++		};
+ 	};
+ };
+ 
+-- 
+2.56.1
+

@@ -359,7 +359,7 @@ check_image() {
 	tmp=$(mktemp -d)
 	tar -xOf "$sup" "sysupgrade-$DEVICE/root" > "$tmp/root"
 	"$OPENWRT_DIR/staging_dir/host/bin/unsquashfs4" -no-progress -d "$tmp/r" "$tmp/root" \
-		etc/dropbear etc/uci-defaults etc/g2425g-release lib/preinit usr/share/rpcd sbin/g2425g-deadman usr/sbin \
+		etc/dropbear etc/uci-defaults etc/g2425g-release lib/preinit lib/g2425g/wifi-cal.sh usr/share/rpcd sbin/g2425g-deadman sbin/mtd usr/sbin \
 		etc/apk/repositories.d >/dev/null
 	if [ "$FLAVOUR" = release ]; then
 		[ ! -e "$tmp/r/etc/dropbear/authorized_keys" ] || [ ! -s "$tmp/r/etc/dropbear/authorized_keys" ] ||
@@ -371,7 +371,8 @@ check_image() {
 	grep -qx "RELEASE=$RELEASE" "$tmp/r/etc/g2425g-release" && grep -qx "FLAVOUR=$FLAVOUR" "$tmp/r/etc/g2425g-release" ||
 		die "the image's /etc/g2425g-release is not $RELEASE ($FLAVOUR)"
 	for f in etc/uci-defaults/99-g2425g-slotb-test etc/uci-defaults/93-g2425g-apk-feeds lib/preinit/15_early_ssh sbin/g2425g-deadman \
-	         usr/sbin/g2425g-bootflag usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json; do
+	         usr/sbin/g2425g-bootflag usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json \
+	         lib/preinit/82_g2425g_wifi_cal lib/g2425g/wifi-cal.sh usr/sbin/ubiattach usr/sbin/ubidetach sbin/mtd; do
 		[ -s "$tmp/r/$f" ] || die "image is missing /$f"
 	done
 	# apk on the box reads this list; a feed downloads.openwrt.org does not

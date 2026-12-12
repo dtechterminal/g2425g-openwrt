@@ -1,0 +1,11 @@
+# G-2425G: put the factory WiFi EEPROMs in the "wifi-cal" partition before
+# the radio drivers load (they load after preinit, from /etc/modules.d).
+# The work is in /lib/g2425g/wifi-cal.sh; it runs in a subshell, and its
+# failure only leaves the radios on their driver defaults.
+g2425g_wifi_cal() {
+	[ -r /lib/g2425g/wifi-cal.sh ] || return 0
+	( . /lib/g2425g/wifi-cal.sh && wifical_apply ) || :
+	return 0
+}
+
+boot_hook_add preinit_main g2425g_wifi_cal
