@@ -488,6 +488,15 @@ export const EXPIRY = { min: 60, max: 86400, default: '3600' };
 export const TONE_DEFAULT = 'us';
 export const REGION_ALIASES = { 'us-old': 'us' };
 
+/* The one country the user picks at setup (ISO 3166-1 alpha-2): the single
+ * source of truth for every country-derived setting. Its uci home. Each
+ * radio's regulatory country (wireless.*.country, applied by the image's
+ * uci-defaults/94-g2425g-country) and the phone tone region (region_from_iso
+ * below) are copies kept in sync from it; the web UI writes it at setup and
+ * reads it from cortex.voice status (catalog.country_uci). Without a country
+ * the 5 GHz radio runs at the world domain's ~3 dBm. */
+export const COUNTRY_UCI = 'cortex.setup.country';
+
 /* g2425g-ims (optional; it depends on this package, never the other way):
  * the names its Jio pjsip fragment and the dialplan share, the hand-off
  * file it writes, the account and line its profile takes by default
@@ -1610,6 +1619,8 @@ export function region_to_iso(zone) {
  *   regions    [ { id, iso, alias } ]: tone regions, ISO 3166 for country
  *              names; alias: the zone an older variant stands for, or null
  *   tone_default  the region of a router that sets none
+ *   country_uci   the uci path of the one country value (COUNTRY_UCI), the
+ *                 source the tone region and the radios' country derive from
  *   webphone   { defaults: { extension, line_extension, port },
  *              port_reserved, test_extensions, user, ws_path }
  *   number_re, callerid_re, line_re, tataplay_user_re: regex sources
@@ -1640,6 +1651,7 @@ export function catalog(installed) {
 		regions: map(REGIONS, (r) => ({ id: r, iso: region_to_iso(r), alias: REGION_ALIASES[r] ?? null })),
 		max_accounts: MAX_ACCOUNTS,
 		tone_default: TONE_DEFAULT,
+		country_uci: COUNTRY_UCI,
 		webphone: {
 			defaults: { extension: WEBPHONE_SPEC.extension[1], line_extension: WEBPHONE_SPEC.line_extension[1], port: WEBPHONE_SPEC.port[1] },
 			port_reserved: WEBPHONE_PORT_RESERVED,

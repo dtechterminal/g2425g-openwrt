@@ -43,6 +43,12 @@ CALL_TRACE_METHODS="INVITE ACK CANCEL BYE UPDATE PRACK REFER INFO"
 # under it
 ADDON_KB=8000
 
+# the uci path of the one country the user picks at setup (ISO 3166-1
+# alpha-2): the single source of truth every country-derived setting is kept
+# in sync from (the radios' wireless.*.country, the phone tone region).
+# uci-defaults/94-g2425g-country reads it from here.
+COUNTRY_UCI=cortex.setup.country
+
 # write_state FILE STATE DETAIL: {"state","detail","time"}, atomically
 write_state() {
 	mkdir -p "${1%/*}"
