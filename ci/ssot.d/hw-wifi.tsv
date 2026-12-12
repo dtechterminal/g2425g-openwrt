@@ -1,0 +1,6 @@
+# topic hw-wifi: the factory WiFi EEPROM block "wifi-cal" (issue #28): its
+# offset, layout and sources live in configs/files/lib/g2425g/wifi-cal.sh;
+# the device tree and the flash tools are compared by ci/ssot.d/hw-wifi.sh.
+RT30xxEEPROM\.bin	the stock EEPROM files: wifi-cal.sh WIFICAL_ITEMS	configs/files/lib/g2425g/wifi-cal.sh	-	cat /tmp/cfg/bin_ac/RT30xxEEPROM.bin
+G2425G-WIFICAL	the wifi-cal block header: wifi-cal.sh WIFICAL_MAGIC	configs/files/lib/g2425g/wifi-cal.sh	-	head -n 1 /dev/mtd15 | grep -q G2425G-WIFICAL
+0x6e0000([^0-9a-fA-F]|$)|(^|[^0-9])7208960([^0-9]|$)|0x2960000	the wifi-cal offset: wifi-cal.sh WIFICAL_SLOT_OFF (UBI_OFF - ERASE_BLK)	configs/files/lib/g2425g/wifi-cal.sh	-	dd if=/dev/mtd3 bs=1 skip=$((0x6e0000)) count=4

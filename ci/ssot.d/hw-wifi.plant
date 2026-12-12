@@ -1,0 +1,3 @@
+ubiattach -m 6; cp /mnt/RT30xxEEPROM.bin /tmp/
+grep -q "G2425G-WIFICAL 1" /tmp/blk
+off=0x6e0000

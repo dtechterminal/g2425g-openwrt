@@ -22,6 +22,7 @@ there. Do not type it out a second time.
 | Voice VLAN routing table | `g2425g-cwmp` `cwmp.uc` `voip_table()` | omci uci-defaults call it with `ucode -e` |
 | IMS: profiles, hand-off file, contexts, Jio hosts and ASNs | `voice.uc` (`PROVIDERS`, `IMS_*`) and `g2425g-ims/files/ims-profiles.json` | `g2425g-ims` imports `g2425g.voice` |
 | Fibre: netdev `pon0`, driver and sysfs paths, kernel modules, dBm conversion | `packages/g2425g-gpon/files/gpon.sh` and `cortex.gpon` status | scripts source `gpon.sh`. The UI reads `cortex.gpon status` (e.g. `tx_power_dbm`) |
+| WiFi factory EEPROMs: the `wifi-cal` block (offset, layout, cells) and where the EEPROMs come from (extfs, stock config UBI) | `configs/files/lib/g2425g/wifi-cal.sh` | `/lib/preinit/82_g2425g_wifi_cal` sources it. The device tree (patch 0052) and the flash tools are checked by `ci/ssot.d/hw-wifi.sh` |
 | Release: repo slug, tag format, asset names, notes heading, tools list | `ci/build.sh` and `voice-addon.sh` (on the router: `cortex-update.settings.repo`) | checked by `ci/ssot.d/release.*` and `ci/build.sh lint` |
 
 The guard rules are the complete index: about 100 rules in `ci/ssot.d/*.tsv`.

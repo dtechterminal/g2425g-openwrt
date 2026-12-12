@@ -229,10 +229,11 @@ if command -v mksquashfs >/dev/null && command -v unsquashfs >/dev/null; then
 		mkdir -p "$bin" "$ow/staging_dir/host/bin" "$tmp/t/tools/flash/build/mipsel"
 		ln -s "$(command -v unsquashfs)" "$ow/staging_dir/host/bin/unsquashfs4"
 		printf 'bootflag fixture\n' >"$tmp/t/tools/flash/build/mipsel/bootflag"
-		mkdir -p "$r/etc/dropbear" "$r/etc/uci-defaults" "$r/lib/preinit" "$r/sbin" \
+		mkdir -p "$r/etc/dropbear" "$r/etc/uci-defaults" "$r/lib/preinit" "$r/lib/g2425g" "$r/sbin" \
 			"$r/usr/sbin" "$r/usr/share/rpcd/ucode" "$r/usr/share/rpcd/acl.d"
 		for f in etc/uci-defaults/99-g2425g-slotb-test etc/uci-defaults/93-g2425g-apk-feeds lib/preinit/15_early_ssh sbin/g2425g-deadman \
-			usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json; do
+			usr/share/rpcd/ucode/g2425g-slot.uc usr/share/rpcd/acl.d/g2425g-slot.json \
+			lib/preinit/82_g2425g_wifi_cal lib/g2425g/wifi-cal.sh usr/sbin/ubiattach usr/sbin/ubidetach sbin/mtd; do
 			echo x >"$r/$f"
 		done
 		cp "$tmp/t/tools/flash/build/mipsel/bootflag" "$r/usr/sbin/g2425g-bootflag"
@@ -289,6 +290,11 @@ PYEOF
 	mkdir -p "$tmp/sup/sysupgrade-$DEV"; cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
 	tar -C "$tmp/sup" -cf "$ow/bin/targets/econet/en7528/$PFX-sysupgrade.bin" "sysupgrade-$DEV"; rm -rf -- "$tmp/sup"
 	check_fail release "check: image without the target-feed script" 'image is missing /etc/uci-defaults/93-g2425g-apk-feeds'
+	fixture release 0 0x400000 1; rm -f "$tmp/root/lib/preinit/82_g2425g_wifi_cal"
+	mksquashfs "$tmp/root" "$tmp/rootfs" -noappend -all-root -quiet >/dev/null
+	mkdir -p "$tmp/sup/sysupgrade-$DEV"; cp "$tmp/rootfs" "$tmp/sup/sysupgrade-$DEV/root"
+	tar -C "$tmp/sup" -cf "$ow/bin/targets/econet/en7528/$PFX-sysupgrade.bin" "sysupgrade-$DEV"; rm -rf -- "$tmp/sup"
+	check_fail release "check: image without the WiFi EEPROM hook" 'image is missing /lib/preinit/82_g2425g_wifi_cal'
 else
 	echo "skip check-stage fixtures (mksquashfs/unsquashfs not installed)"
 fi
