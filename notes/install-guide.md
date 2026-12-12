@@ -357,7 +357,9 @@ Asterisk itself is not in the image (flash space). Each release publishes it as
 over HTTPS, checks it against the release's `SHA256SUMS`, and installs it with `apk` from
 the add-on's own package index, which is signed with the same build key as the image
 (`/etc/apk/keys`). It needs about 8 MB free in the overlay and takes about 7 MB. A
-sysupgrade removes it; install it again afterwards (the button comes back). Without
+sysupgrade removes it. When the phone service is on, the router installs the new release's
+add-on by itself after the update, once it is online, and starts the phone service again;
+if that fails (three tries), the button comes back with the reason. Without
 internet on the box, copy `voice-addon.tar` and `SHA256SUMS` of your release to `/tmp` and
 run:
 

@@ -14,7 +14,10 @@
 #   same Asterisk on /etc/asterisk instead (hand-written config).
 #
 # It does not start when the DXS firmware is missing (logged once per
-# boot) or when Asterisk or chan_en75xx is not installed. The reason is in
+# boot) or when Asterisk or chan_en75xx is not installed. A firmware update
+# removes the voice add-on (Asterisk); with the service on, $ADDON auto
+# puts this release's add-on back once the router is online (once per
+# boot) and restarts the service. The reason is in
 # $STATE_FILE, which rpcd's cortex.voice reports. It takes the
 # line over from the stock asterisk service (stops and disables it). The
 # FXS kernel stack is only loaded once the boot is marked healthy (see
@@ -41,6 +44,7 @@ PATHS=/usr/share/g2425g-voice/paths.sh
 GEN=/usr/libexec/g2425g-voice/generate
 RUN=/usr/libexec/g2425g-voice/run
 CALLLOG=/usr/libexec/g2425g-voice/calllog
+ADDON=/usr/libexec/g2425g-voice/addon
 ETCDIR=$ETC_DIR
 FW_DIR=$DXS_FW_DIR
 # the files g2425g-fxs lists (names, or paths: the name counts)
@@ -163,6 +167,12 @@ start_service() {
 	if [ ! -x "$ASTERISK_BIN" ] || [ ! -f "$MODULE_DIR/chan_en75xx.so" ]; then
 		log_once no-asterisk "Asterisk or asterisk-chan-en75xx is not installed; not starting"
 		set_state no-asterisk "install asterisk, asterisk-pjsip, asterisk-chan-en75xx (notes/research/fxs.md)"
+		# after a firmware update: the add-on of this release, in the
+		# background (it waits for the internet), once per boot
+		if [ -x "$ADDON" ] && [ ! -e "$STATE_DIR/addon.auto" ]; then
+			touch "$STATE_DIR/addon.auto"
+			setsid "$ADDON" auto </dev/null >/dev/null 2>&1 &
+		fi
 		return 0
 	fi
 	take_over_asterisk

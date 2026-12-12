@@ -51,6 +51,8 @@ if [ "$shvals" != "$ucvals" ]; then
 	exit 1
 fi
 echo "voice-paths.sh: $(printf '%s\n' "$shvals" | wc -l) values match g2425g.voice"
+# the add-on put back after a firmware update (voice-addon.sh auto)
+sh "$here/test-addon.sh"
 # the IMS handoff tests use the real fragment builder of g2425g-ims
 mkdir -p "$mods/cortex"
 ln -s "$root/packages/g2425g-ims/files/ims.uc" "$mods/cortex/ims.uc"

@@ -5,6 +5,10 @@
 # /usr/libexec/g2425g-voice/addon install-file TAR SHA256SUMS
 #   (offline: a voice-addon.tar and the release's SHA256SUMS copied to the
 #   router; the same checks from step 4 on)
+# /usr/libexec/g2425g-voice/addon auto
+#   (the init script, when the phone service is on but Asterisk is missing:
+#   a firmware update keeps the settings but not the add-on. Waits until
+#   the router is online, then installs; see auto_install)
 #
 # Installs the voice add-on of THIS release: Asterisk and the libraries the
 # image does not carry, published as voice-addon.tar next to the image.
@@ -19,22 +23,31 @@
 # Progress and the result go to $STATE (JSON) for cortex.voice to read.
 # Safe to run again: apk skips what is installed. One run at a time.
 
+# ADDON_TEST_ROOT: the host test's fake root (tests/test-addon.sh); empty
+# on the router
+ROOT=${ADDON_TEST_ROOT:-}
+
 # STATE_DIR, ADDON_STATE, ADDON_LOCK, ADDON_KB (installed, the add-on
 # takes about 7 MB of the overlay: UBIFS compresses the 14 MB of files;
-# the tar is about 6 MB), ASTERISK_BIN and write_state()
-. /usr/share/g2425g-voice/paths.sh
+# the tar is about 6 MB), ASTERISK_BIN, MODULE_DIR and write_state()
+. "$ROOT/usr/share/g2425g-voice/paths.sh"
 
 ADDON=voice-addon.tar
-RUN=$STATE_DIR
-STATE=$ADDON_STATE
-WORK=/tmp/g2425g-voice-addon
-LOCK=$ADDON_LOCK
+RUN=$ROOT$STATE_DIR
+STATE=$ROOT$ADDON_STATE
+WORK=$ROOT/tmp/g2425g-voice-addon
+LOCK=$ROOT$ADDON_LOCK
 CA=/etc/ssl/certs/ca-certificates.crt
 # the releases: the GitHub repository cortex-update checks
 # (cortex-update.settings.repo), else this one; a release tag (ci/build.sh
 # and the release workflow publish an add-on for v<digits>... tags only)
 REPO_DEFAULT=dtechterminal/g2425g-openwrt
 RELEASE_TAG='v[0-9]*'
+# auto: wait up to AUTO_WAIT seconds for a default route, then try
+# AUTO_TRIES times, AUTO_RETRY seconds apart
+AUTO_WAIT=900
+AUTO_TRIES=3
+AUTO_RETRY=300
 
 state() { # state detail
 	write_state "$STATE" "$1" "$(printf '%s' "$2" | tr -d '"\\' | tr '\n\t' '  ' | cut -c1-200)"
@@ -43,7 +56,7 @@ state() { # state detail
 
 # the RELEASE= of /etc/g2425g-release (written by ci/build.sh), or ''
 addon_release() {
-	sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" /etc/g2425g-release 2>/dev/null
+	sed -n "s/^RELEASE=['\"]\{0,1\}\([A-Za-z0-9._+-]*\).*/\1/p" "$ROOT/etc/g2425g-release" 2>/dev/null
 }
 
 # owner/name of the release repository
@@ -122,14 +135,65 @@ install_from() {
 	# shellcheck disable=SC2086
 	apk add --no-cache --repositories-file /dev/null --repository "$WORK/x/packages.adb" $names \
 		> "$WORK/apk.log" 2>&1 || fail "apk: $(tail -n 3 "$WORK/apk.log")"
-	command -v asterisk >/dev/null || [ -x "$ASTERISK_BIN" ] || fail "apk finished but asterisk is missing"
+	command -v asterisk >/dev/null || [ -x "$ROOT$ASTERISK_BIN" ] || fail "apk finished but asterisk is missing"
 
 	rm -rf "$WORK"
 	if [ "$(uci -q get g2425g-voice.main.enabled)" = 1 ]; then
 		state restarting g2425g-voice
-		/etc/init.d/g2425g-voice restart >/dev/null 2>&1
+		"$ROOT/etc/init.d/g2425g-voice" restart >/dev/null 2>&1
 	fi
 	state done "installed for $1"
+}
+
+# what the init script needs to start Asterisk on the line
+installed() {
+	[ -x "$ROOT$ASTERISK_BIN" ] && [ -f "$ROOT$MODULE_DIR/chan_en75xx.so" ]
+}
+
+# a default route (IPv4 or IPv6): the download has a chance
+online() {
+	ip -4 route 2>/dev/null | grep -q '^default' ||
+		ip -6 route 2>/dev/null | grep -q '^default'
+}
+
+# auto: after a firmware update the image has no Asterisk again, while the
+# settings still have the phone service on. Put this release's add-on back
+# without anyone pressing the button. Development builds have no published
+# add-on: nothing to do. An install the web UI starts meanwhile wins (the
+# lock); a failure leaves the button and its error, as a manual install would.
+auto_install() {
+	local waited=0 try=1 rc
+
+	# shellcheck disable=SC2254
+	case "$(addon_release)" in
+	$RELEASE_TAG) ;;
+	*) return 0 ;;
+	esac
+	installed && return 0
+	logger -t g2425g-voice "add-on: missing (removed by a firmware update?); installing it for this release once the router is online"
+	until online; do
+		if [ "$waited" -ge "$AUTO_WAIT" ]; then
+			state error "not online within $((AUTO_WAIT / 60)) minutes: install the add-on from the Phone settings"
+			return 1
+		fi
+		sleep 10
+		waited=$((waited + 10))
+	done
+	while :; do
+		installed && return 0
+		# a subshell: fail() exits it, and the lock goes with it
+		(
+			exec 9>"$LOCK"
+			flock -n 9 || exit 2
+			install_addon
+		)
+		rc=$?
+		[ "$rc" = 0 ] && return 0
+		[ "$rc" = 2 ] && return 0	# another install is running
+		[ "$try" -ge "$AUTO_TRIES" ] && return 1
+		try=$((try + 1))
+		sleep "$AUTO_RETRY"
+	done
 }
 
 # free space checks shared by both modes
@@ -162,11 +226,15 @@ install-file)
 	cp "$2" "$WORK/$ADDON" && cp "$3" "$WORK/SHA256SUMS" || fail "cannot copy the files to $WORK"
 	install_from "$(addon_release)"
 	;;
+auto)
+	mkdir -p "$RUN"
+	auto_install
+	;;
 status)
 	cat "$STATE" 2>/dev/null || echo '{"state":"none"}'
 	;;
 *)
-	echo "usage: $0 install|status" >&2
+	echo "usage: $0 install|install-file|auto|status" >&2
 	exit 1
 	;;
 esac

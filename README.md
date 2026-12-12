@@ -179,7 +179,8 @@ Settings › Phone, in this order:
 1. **Copy the phone firmware from this router's stock firmware.** The voice chip's firmware
    isn't shipped; the router reads it from the stock firmware still in slot A, read-only.
 2. **Install voice add-on (about 7 MB).** Asterisk is downloaded from this release, checked
-   and installed. A firmware update removes it: press the button again afterwards.
+   and installed. A firmware update removes it; with the phone service on, the router
+   installs the new release's add-on by itself once it is back online.
 3. **SIP Accounts › Add Account** with your provider's registrar, user and password, then
    turn on the phone service. IPv6-only registrars (Airtel, for one) work: IP Version is
    automatic.
