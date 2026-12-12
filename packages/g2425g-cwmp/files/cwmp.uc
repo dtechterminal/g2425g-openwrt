@@ -1842,14 +1842,17 @@ export function voip_table(vid) {
  * (identity.c) and the ONU driver (onu-identity.c): a serial is a 4
  * letter/digit vendor ID + 8 hex digits, a hardware version 1..14
  * letters, digits, '.', '_' or '-'. Anything else is ignored there, so
- * it is ignored here too ('' = none).
+ * it is ignored here too ('' = none). The OUI (6 hex digits, the
+ * replaced unit's base MAC prefix) is TR-069 only: the ACS's device ID is
+ * OUI + product class + serial, so a replacement needs all three.
  */
 export function onu_override(gid) {
-	let s = uc(gid?.serial ?? ''), h = gid?.hw_version ?? '';
+	let s = uc(gid?.serial ?? ''), h = gid?.hw_version ?? '', o = uc(gid?.oui ?? '');
 
 	return {
 		serial: match(s, /^[A-Z0-9]{4}[0-9A-F]{8}$/) ? s : '',
-		hw_version: match(h, /^[A-Za-z0-9._-]{1,14}$/) ? h : ''
+		hw_version: match(h, /^[A-Za-z0-9._-]{1,14}$/) ? h : '',
+		oui: match(o, /^[0-9A-F]{6}$/) ? o : ''
 	};
 }
 

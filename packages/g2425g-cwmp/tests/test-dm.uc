@@ -450,6 +450,51 @@ for (let f in [ `${ROOT}/syslog.log`, `${ROOT}/var/run/g2425g-cwmp/pushed.log` ]
 	ok(r[0]?.value == 'EXAMPLE-SW-1' && rev != 'EXAMPLE-SW-1', `identity: manual SoftwareVersion reported (${sprintf('%J', r)})`);
 }
 
+/* identity from the factory record (ri) with a cloned ONU identity in
+ * g2425g-gpon (a unit that replaces another ONT): the ACS's device ID
+ * (OUI, serial) and HardwareVersion are the replaced unit's; a hand-set
+ * g2425g-cwmp identity.oui still wins. Documentation values only. */
+{
+	const DI = `${IGD}DeviceInfo.`;
+	const get = (p) => dm([ { command: 'get', class: 'value', parameter: DI + p } ])[0]?.value;
+	const devid = () => dm([ { command: 'inform', class: 'device_id' } ])[0];
+
+	reset(false);
+	system(`mkdir -p '${ROOT}/proc' '${ROOT}/dev'`);
+	fs.writefile(`${ROOT}/proc/mtd`, 'dev:    size   erasesize  name\nmtd12: 00040000 00020000 "ri"\n');
+	let ri = [];
+	for (let i = 0; i < 0x100; i++) push(ri, 0);
+	let put = (off, s) => { for (let i = 0; i < length(s); i++) ri[off + i] = ord(s, i); };
+	put(0x02, 'TEST');
+	put(0x08, 'RIHW00000001');
+	put(0x30, 'G-2425G-');
+	put(0x4a, 'A');
+	for (let i, b in [ 0x00, 0x00, 0x5e, 0x00, 0x53, 0x01 ]) ri[0x3e + i] = b;
+	for (let i, b in [ 0x00, 0x00, 0x00, 0x01 ]) ri[0x58 + i] = b;
+	fs.writefile(`${ROOT}/dev/mtd12`, join('', map(ri, (b) => chr(b))));
+
+	let fx = uci();
+	fx['g2425g-cwmp'].identity.source = 'ri';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	let d = devid();
+	ok(d?.oui == '00005E' && d?.serial_number == 'TEST00000001' && get('HardwareVersion') == 'RIHW00000001',
+		`identity ri: the unit's own OUI, serial and hardware version (${sprintf('%J', d)})`);
+
+	fx['g2425g-gpon'] = { identity: { '.type': 'identity', '.index': 1, serial: 'test0a1b2c3d', hw_version: 'DOC-HW_1.0', oui: '00005f' } };
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	d = devid();
+	ok(d?.oui == '00005F' && d?.serial_number == 'TEST0A1B2C3D' && get('HardwareVersion') == 'DOC-HW_1.0' && get('ManufacturerOUI') == '00005F',
+		`identity ri + cloned ONU identity: the replaced unit's OUI, serial, hardware version (${sprintf('%J', d)})`);
+
+	fx['g2425g-gpon'].identity.oui = '00-00-5F';
+	fx['g2425g-cwmp'].identity.oui = 'ABCDEF';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	ok(devid()?.oui == 'ABCDEF', 'identity ri: a hand-set g2425g-cwmp OUI wins; a malformed cloned OUI is ignored');
+	fx['g2425g-cwmp'].identity.oui = '';
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+	ok(devid()?.oui == '00005E', 'identity ri: malformed cloned OUI falls back to the unit\'s own');
+}
+
 /* ConnectionRequestURL: the port the listener and the firewall rule use
  * (cwmp.cr_port: 1-65535, else 7547), on main.interface (unset: wan) */
 {

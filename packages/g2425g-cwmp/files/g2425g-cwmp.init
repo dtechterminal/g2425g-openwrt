@@ -247,7 +247,8 @@ reload_service() {
 service_triggers() {
 	local iface
 
-	procd_add_reload_trigger g2425g-cwmp
+	# g2425g-gpon: the cloned ONU identity is part of the Inform's DeviceId
+	procd_add_reload_trigger g2425g-cwmp g2425g-gpon
 	iface="$(uci -q get g2425g-cwmp.main.interface)"
 	# an unset or unknown mode is off (cwmp_running, as the ucode side)
 	if cwmp_running "$(uci -q get g2425g-cwmp.main.mode)"; then
