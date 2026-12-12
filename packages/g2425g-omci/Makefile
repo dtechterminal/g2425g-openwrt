@@ -16,7 +16,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-omci
 PKG_VERSION:=0.1
-PKG_RELEASE:=11
+PKG_RELEASE:=12
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -81,6 +81,7 @@ define Package/g2425g-omci/install
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_DATA) ./files/g2425g-omci.fibre-default $(1)/etc/uci-defaults/89-g2425g-fibre-wan
 	$(INSTALL_DATA) ./files/g2425g-omci.uci-defaults $(1)/etc/uci-defaults/90-g2425g-omci-voip
+	$(INSTALL_DATA) ./files/g2425g-omci.hw-version $(1)/etc/uci-defaults/88-g2425g-omci-hw-version
 endef
 
 $(eval $(call KernelPackage,g2425g-omci))

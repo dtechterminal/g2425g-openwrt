@@ -1061,3 +1061,31 @@ byte 42, the hardware they were taken from. A unit that differs reports `no-rxin
 own `bank6.txt` and `bank3.txt` in `/root/gpon-rxinit/`, which wins over the defaults and survives
 sysupgrade (`/lib/upgrade/keep.d/g2425g-gpon-onu`).
 
+**Units whose optics chip ID reads blank (2026-12-12).** A second G-2425G (an Airtel-supplied
+unit with a different BOSA module) answers at 0x51 with live DDM, but every byte of the chip ID
+(bank 3 0xF5..0xFC) reads 0xFF, both from cold and after its stock firmware's init. Bank 0 and
+the 0xE9..0xFF tail of the other banks read 0xFF too. Its stock `bosa_ux3320.ko` is an older
+build than the Tata unit's: it has no `deviceSettingsFlash_3320s`, never reads the chip ID and
+always writes the UX3320B1 device settings, and with them that unit reached O5. Neither stock
+build writes the password registers 0x7B..0x7E. Both drivers now accept an all-0xFF ID (status
+`chip_id=blank`) and refuse every other unknown ID. The TX calibration load then uses the B1
+table, as that unit's stock driver does, and `g2425g-fibre` replays the B1 receive batches
+(`/usr/share/g2425g-fibre/rxinit-b1/`, loop mode 2) instead of the S0 set. They were built from
+that unit's stock module the same way:
+
+    ux3320_emu.py <unit's bosa_ux3320.ko> <unit's bosa.bin> --out img.bin
+    ux3320_rx_batches.py img.bin packages/g2425g-gpon/src/ux3320.c outdir/
+
+They differ from the S0 set in 7 bank-3 registers (the B1/S0 table differences) and not at all
+in bank 6. They are constants: four `bosa` images with random calibration bytes (valid CRC,
+loop mode 2) give byte-identical batches, so nothing per-unit is in them. The same pipeline run
+on the Tata unit's module and `bosa` reproduces the shipped S0 files byte for byte. With them,
+that unit registered (O5) on Tata Play's OLT and ran PPPoE (2026-12-12).
+
+**The OLT also checks the hardware version.** With the Tata unit's serial in the identity
+override, the Airtel unit registered and received the configuration files, but the OLT created
+no T-CONT or GEM port until the ONU-G version (the `ri` HardwareVersion, which differs between
+the two units) matched the Tata unit's too. The identity override therefore has a
+`hw_version` (g2425g-gpon), used by omcid and the TR-069 DeviceInfo, and the web UI asks for it
+next to the serial.
+

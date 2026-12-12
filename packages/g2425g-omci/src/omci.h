@@ -157,7 +157,6 @@ struct config {
 	int iphost_mac_offset;
 	char equipment_id[21];
 	char model[21];			/* vendor ME 247 attribute 3 */
-	char hw_version[15];
 	uint16_t router_uni[MAX_ROUTER_UNI];	/* UNI MEs that stand for the router */
 	unsigned nrouter_uni;
 	int internet_vlan;		/* router-side VLAN, -1 = from OMCI */

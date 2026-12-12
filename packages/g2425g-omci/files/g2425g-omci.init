@@ -29,5 +29,6 @@ reload_service() {
 }
 
 service_triggers() {
-	procd_add_reload_trigger g2425g-omci
+	# g2425g-gpon: the identity override (serial, hardware version)
+	procd_add_reload_trigger g2425g-omci g2425g-gpon
 }

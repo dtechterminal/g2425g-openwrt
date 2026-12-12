@@ -14,9 +14,12 @@
 # the OLT's grants, with the unit's own identity.
 
 RXINIT_DIR=${RXINIT_DIR:-/root/gpon-rxinit}
-# defaults shipped in the package: the receive-side constants for a
-# UX3320S0 BOSA in double closed-loop mode (bosa params byte 42 = 2)
+# defaults shipped in the package: the receive-side constants for loop
+# mode 2 (bosa params byte 42), one set per device-settings table:
+# UX3320S0 (chip ID "UX3320S0"), and UX3320B1 for optics whose chip ID
+# reads blank (their stock driver loads the B1 table; ux3320-onu.c)
 RXINIT_DEF=/usr/share/g2425g-fibre/rxinit
+RXINIT_DEF_B1=/usr/share/g2425g-fibre/rxinit-b1
 STATE=/var/run/g2425g-fibre
 ONU=/usr/sbin/g2425g-gpon-onu
 GPON=/usr/sbin/g2425g-gpon
@@ -63,9 +66,12 @@ if [ -z "$(onu_dir)" ]; then
 	$GPON load optics >/dev/null 2>&1 || { log "optics load failed"; exit 1; }
 	if [ -z "$src" ]; then
 		id=$(chip_id); lm=$(bosa_loop_mode)
-		[ "$id" = UX3320S0 ] && [ "$lm" = 2 ] ||
-			waitfor no-rxinit "optics ${id:-unknown}, loop mode ${lm:-unreadable}: the built-in receive init is for UX3320S0 in loop mode 2; put this unit's bank6.txt and bank3.txt in $RXINIT_DIR"
-		src=$RXINIT_DEF
+		case "$id" in
+		UX3320S0) src=$RXINIT_DEF ;;
+		blank) src=$RXINIT_DEF_B1 ;;
+		esac
+		[ -n "$src" ] && [ "$lm" = 2 ] ||
+			waitfor no-rxinit "optics ${id:-unknown}, loop mode ${lm:-unreadable}: the built-in receive init is for UX3320S0 or a blank chip ID, in loop mode 2; put this unit's bank6.txt and bank3.txt in $RXINIT_DIR"
 	fi
 	log "optics receive init from $src"
 	$GPON rxinit "$src/bank6.txt" "$src/bank3.txt" >/dev/null 2>&1 || { log "optics receive init failed"; exit 1; }
@@ -89,7 +95,7 @@ if $ONU identity >/dev/null 2>&1; then
 else
 	log "ONU identity not applied (see dmesg)"
 fi
-{ uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; } |
+{ uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; uci -q get g2425g-gpon.identity.hw_version; } |
 	sha256sum | cut -d' ' -f1 > "$STATE/identity.sum"
 
 ip link set "$GPON_NETDEV" up 2>/dev/null

@@ -76,9 +76,10 @@ change to one copy must be made to every copy, and tested on a router**:
 - The `ri` factory record and its readers, and the `/proc/mtd` helper:
   `gpon-onu`, `omci` `identity.c`, `ims-identity.uc`, `cwmp-dm.uc`, and
   luci-cortex `cortex-hw.uc`.
-- ONU serial, PLOAM and LOID formats, and the identity checksum:
-  `onu-identity.c`, omci `identity.c`, `g2425g-fibre.*`,
-  `g2425g-gpon-onu.sh`.
+- ONU serial, PLOAM, LOID and hardware version formats, and the identity
+  checksum: `onu-identity.c`, omci `identity.c`, `g2425g-fibre.*`,
+  `g2425g-gpon-onu.sh`, cwmp.uc `onu_override()`, and luci-cortex
+  `set/internet.js`.
 - PPE switch files and parameters (`/etc/econet-ppe*`): preinit
   `05_wait_lan`, `81_g2425g_ppe_latch`, the PPE watchdog, `96-g2425g-ppe`.
 - FXS device-tree nodes, driver binding and DXS firmware names: the fxs

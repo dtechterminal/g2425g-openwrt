@@ -41,7 +41,7 @@ stop_service() {
 }
 
 id_sum() {
-	{ uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; } |
+	{ uci -q get g2425g-gpon.identity.serial; uci -q get g2425g-gpon.identity.ploam_password; uci -q get g2425g-gpon.identity.hw_version; } |
 		sha256sum | cut -d' ' -f1
 }
 

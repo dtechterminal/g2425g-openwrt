@@ -353,23 +353,66 @@ step "Checking the boot flags"
 flags=$("$BF" show $BFLAGS 2>&1) || { say "$flags"; die "cannot read the boot flags."; }
 wv() { say "$flags" | sed -n "s/^  w$1 [a-z0-9_]* *= *\([0-9]*\) (.*/\1/p" | head -n 1; }
 w0=$(wv 0) w1=$(wv 1) w2=$(wv 2) w5=$(wv 5)
+# Slot A's valid bit (w2). Some units come with it clear although slot A
+# holds a working stock image: the bootloader does not read the bit, but
+# bootflag keeps slot A as the fallback only while it is set. Such a unit
+# gets the bit set (bootflag mark-slot0-valid, which first proves slot A
+# holds a complete image), the original flag block saved first.
+FIX_A=0
+valid_a_or_die() {
+	[ "$w2" = 1 ] && return 0
+	[ "$w2" = 0 ] || die "slot A's valid flag reads $w2 (expected 0 or 1). Refusing."
+	FIX_A=1
+	say "Slot A is not marked valid in the boot flags (image0_is_valid=0)."
+	say "Some units come like that although slot A holds working stock firmware;"
+	say "the installer checks slot A and then marks it valid (only that flag)."
+}
+# mark_a_valid SAVEDIR: set the bit if needed; prints the directory that
+# holds the ORIGINAL flag blocks (SAVEDIR/orig after a change, else SAVEDIR)
+mark_a_valid() {
+	if [ "$FIX_A" != 1 ]; then
+		echo "$1"
+		return 0
+	fi
+	mkdir -p "$1/orig" || { say "cannot create $1/orig." >&2; return 1; }
+	if ! "$BF" mark-slot0-valid --write --save-dir "$1/orig" $BFLAGS >&2; then
+		flag_fail "$1/orig"
+	fi
+	echo "$1/orig"
+}
+# flag_fail ORIGDIR: a flag write failed
+flag_fail() {
+	printf '\nERROR: writing the boot flags failed (see above).\n' >&2
+	printf 'The original flag blocks are in %s. Restore them with:\n' "$1" >&2
+	printf '  %s restore %s/flag.blk0.bin --write\n' "$BF" "$1" >&2
+	exit 1
+}
 say "flag record: commit=$w0 next_active=$w1 image0_is_valid=$w2 active=$w5"
 say "$flags" | grep -q 'records (0x00-0x7b): MATCH' ||
 	die "the flag and flagback records differ. Fix that first (README: Recovery)."
 if [ "$RUNNING" = B ]; then
 	[ "$w5" = 1 ] || die "/proc/mtd says stock runs from slot B, but the boot flags say slot A is running (active=$w5). Refusing."
-	[ "$w2" = 1 ] || die "slot A is not marked valid (image0_is_valid=$w2), so the box cannot switch back to it. Refusing."
+	valid_a_or_die
 	step "Checking slot A (the stock firmware the box would switch to)"
 	"$SC" --check-stock "$DEV/mtd2" $TFLAGS ||
 		die "slot A does not hold a valid stock image (see above), so the box cannot switch to it."
-	"$BF" commit-slot0 $BFLAGS >/dev/null 2>&1 || {
-		"$BF" commit-slot0 $BFLAGS
-		die "bootflag refuses to make slot A the default (see above)."
-	}
+	if [ "$FIX_A" = 1 ]; then
+		"$BF" mark-slot0-valid $BFLAGS >/dev/null 2>&1 || {
+			"$BF" mark-slot0-valid $BFLAGS
+			die "bootflag refuses to mark slot A valid (see above)."
+		}
+	else
+		"$BF" commit-slot0 $BFLAGS >/dev/null 2>&1 || {
+			"$BF" commit-slot0 $BFLAGS
+			die "bootflag refuses to make slot A the default (see above)."
+		}
+	fi
 	say ""
 	say "The stock firmware runs from slot B (an ISP firmware update put it there)."
 	say "OpenWrt installs into slot B, so the box must first run the stock firmware"
 	say "in slot A, which may be an older version. The installer can:"
+	[ "$FIX_A" = 1 ] &&
+		say "  change   the boot flags: mark slot A valid (bootflag mark-slot0-valid)"
 	say "  change   the boot flags: slot A becomes the default (bootflag commit-slot0)"
 	say "  then     restart into the stock firmware in slot A"
 	say "  never    write either slot, the bootloader or ri/bosa/romfile"
@@ -384,14 +427,12 @@ if [ "$RUNNING" = B ]; then
 	trap '' INT HUP TERM
 	SAVE=$WORK/flag-save-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)
 	mkdir -p "$SAVE" || die "cannot create $SAVE."
+	ORIG=$(mark_a_valid "$SAVE") || exit 1
 	if ! "$BF" commit-slot0 --write --save-dir "$SAVE" $BFLAGS; then
-		printf '\nERROR: writing the boot flags failed (see above).\n' >&2
-		printf 'The original flag blocks are in %s. Restore them with:\n' "$SAVE" >&2
-		printf '  %s restore %s/flag.blk0.bin --write\n' "$BF" "$SAVE" >&2
-		exit 1
+		flag_fail "$ORIG"
 	fi
 	trap - INT HUP TERM
-	flag_report "$SAVE"
+	flag_report "$ORIG"
 	step "Slot A is the default"
 	say "After the restart (about 2 minutes) the stock firmware in slot A runs."
 	say "Log in to its root shell again and run the same install command."
@@ -407,12 +448,18 @@ fi
 [ "$w5" = 0 ] || die "the bootloader says slot B is running (active=$w5), but /proc/mtd names slot A \"linux\". Refusing."
 [ "$w0" = 0 ] || die "slot B is already the default (commit=$w0). Is OpenWrt installed? Use sysupgrade instead."
 [ "$w1" = 0 ] || die "a trial boot of slot B is already armed (next_active=$w1). Reboot to try it, or restore the saved flag block (README)."
-[ "$w2" = 1 ] || die "slot A is not marked valid (image0_is_valid=$w2). Refusing."
+valid_a_or_die
 
 # ---- 3. slot A and the slot-B image --------------------------------------
 step "Checking slot A (the stock firmware) and building the slot-B image"
 "$SC" --check-stock "$DEV/mtd2" $TFLAGS ||
 	die "slot A does not hold a valid stock image (see above)."
+if [ "$FIX_A" = 1 ]; then
+	"$BF" mark-slot0-valid $BFLAGS >/dev/null 2>&1 || {
+		"$BF" mark-slot0-valid $BFLAGS
+		die "bootflag refuses to mark slot A valid (see above)."
+	}
+fi
 rm -f "$WORK/slotb.bin"
 "$SC" "$WORK/$FACTORY" "$DEV/mtd2" "$WORK/slotb.bin" $TFLAGS ||
 	die "slotcompose could not build the slot-B image (see above)."
@@ -428,6 +475,8 @@ step "Slot B: dry run"
 say ""
 say "Ready to install OpenWrt $RELEASE:"
 say "  write    $WORK/slotb.bin -> $DEV/mtd4 \"image1\" (slot B), verified by read-back"
+[ "$FIX_A" = 1 ] &&
+	say "  then     mark slot A valid in the boot flags (bootflag mark-slot0-valid)"
 say "  then     arm ONE trial boot of slot B (bootflag oneshot-slot1)"
 say "  never    slot A (stock), the bootloader, ri/bosa/romfile"
 if [ "$YES" = 0 ] && [ ! -t 0 ] && [ "$TEST" = 0 ]; then
@@ -444,21 +493,19 @@ WROTE=1
 
 # ---- 5. boot flags -----------------------------------------------------------
 step "Boot flags: arming one trial boot of slot B"
+SAVE=$WORK/flag-save-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)
+mkdir -p "$SAVE" || die "cannot create $SAVE."
+ORIG=$(mark_a_valid "$SAVE") || exit 1
 "$BF" oneshot-slot1 $BFLAGS >/dev/null 2>&1 || {
 	"$BF" oneshot-slot1 $BFLAGS
 	die "bootflag refused the change (see above)."
 }
-SAVE=$WORK/flag-save-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)
-mkdir -p "$SAVE" || die "cannot create $SAVE."
 if ! "$BF" oneshot-slot1 --write --save-dir "$SAVE" $BFLAGS; then
-	printf '\nERROR: writing the boot flags failed (see above).\n' >&2
-	printf 'The original flag blocks are in %s. Restore them with:\n' "$SAVE" >&2
-	printf '  %s restore %s/flag.blk0.bin --write\n' "$BF" "$SAVE" >&2
-	exit 1
+	flag_fail "$ORIG"
 fi
 trap - INT HUP TERM
 
-flag_report "$SAVE"
+flag_report "$ORIG"
 
 # ---- 6. reboot -----------------------------------------------------------
 step "Done"

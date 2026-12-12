@@ -16,6 +16,18 @@ function ok(cond, what) {
 
 /* ------------------------------------------------------- guard matrix */
 
+/* onu_override: the ONU identity override as the fibre link takes it */
+{
+	let o = cwmp.onu_override({ serial: 'test0a1b2c3d', hw_version: 'DOC-HW_1.0' });
+	ok(o.serial == 'TEST0A1B2C3D' && o.hw_version == 'DOC-HW_1.0', `onu_override: valid values (${sprintf('%J', o)})`);
+	o = cwmp.onu_override({ serial: 'TEST0A1B2C3', hw_version: 'has space' });
+	ok(o.serial == '' && o.hw_version == '', `onu_override: malformed values ignored (${sprintf('%J', o)})`);
+	o = cwmp.onu_override({ serial: 'TEST0A1B2C3G', hw_version: 'FIFTEENCHARSXXX' });
+	ok(o.serial == '' && o.hw_version == '', `onu_override: non-hex serial, 15-char version ignored`);
+	o = cwmp.onu_override(null);
+	ok(o.serial == '' && o.hw_version == '', 'onu_override: no identity section');
+}
+
 const IGD = 'InternetGatewayDevice.';
 const DEV = 'Device.';
 const VIGD = `${IGD}Services.VoiceService.1.VoiceProfile.1.Line.1.SIP.AuthPassword`;

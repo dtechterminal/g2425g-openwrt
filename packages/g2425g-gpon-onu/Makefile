@@ -28,7 +28,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-gpon-onu
 PKG_VERSION:=0.1
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -119,6 +119,8 @@ define Package/g2425g-gpon-onu/install
 	$(INSTALL_CONF) ./files/g2425g-fibre.config $(1)/etc/config/g2425g-fibre
 	$(INSTALL_DIR) $(1)/usr/share/g2425g-fibre/rxinit
 	$(INSTALL_DATA) ./files/rxinit/bank6.txt ./files/rxinit/bank3.txt $(1)/usr/share/g2425g-fibre/rxinit/
+	$(INSTALL_DIR) $(1)/usr/share/g2425g-fibre/rxinit-b1
+	$(INSTALL_DATA) ./files/rxinit-b1/bank6.txt ./files/rxinit-b1/bank3.txt $(1)/usr/share/g2425g-fibre/rxinit-b1/
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) ./files/g2425g-fibre.keep $(1)/lib/upgrade/keep.d/g2425g-gpon-onu
 endef

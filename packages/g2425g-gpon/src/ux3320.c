@@ -569,11 +569,17 @@ static int ux3320_probe(struct i2c_client *client)
 	 * differs. This build programs nothing, and the G-2425G carries a
 	 * UX3320S0 (stock bosa_ux3320.ko selects deviceSettingsFlash_3320s
 	 * for exactly that ID; the A2 DDM/status bytes are common), so any
-	 * UX3320 variant is accepted for read-only access.
+	 * UX3320 variant is accepted for read-only access. So is a unit whose
+	 * ID bytes read all 0xFF (its stock driver never reads the ID; see
+	 * ux3320-onu.c): the status then reports chip_id=blank.
 	 */
-	if (memcmp(id, "UX3320", 6))
+	if (!memchr_inv(id, 0xff, sizeof(id))) {
+		strscpy(priv->chip_id, "blank", sizeof(priv->chip_id));
+		dev_warn(dev, "chip ID not programmed (all 0xff)\n");
+	} else if (memcmp(id, "UX3320", 6)) {
 		return dev_err_probe(dev, -ENODEV, "unexpected chip ID \"%s\"\n",
 				     priv->chip_id);
+	}
 
 	priv->frontend = devm_optical_frontend_register(dev, &ux3320_desc,
 							&ux3320_ops, priv);

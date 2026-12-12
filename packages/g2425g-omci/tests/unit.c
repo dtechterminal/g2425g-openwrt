@@ -622,6 +622,7 @@ static void test_identity(struct omci_ctx *ctx, const char *tmp)
 	memcpy(ri + 2, "ALCL", 4);
 	memcpy(ri + 0x58, "\x0b\xad\xf0\x0d", 4);
 	memcpy(ri + 0x3e, "\x02\x10\x20\x30\x40\x50", 6);
+	memcpy(ri + 0x08, "RIHW00000001", 12);
 	unsigned sum = 0;
 
 	for (int i = 0; i < 0x7c; i++)
@@ -656,6 +657,25 @@ static void test_identity(struct omci_ctx *ctx, const char *tmp)
 	identity_load(ctx);
 	OK(!strcmp(ctx->id.source, "uci") && !memcmp(ctx->id.vendor, "TEST", 4) && ctx->id.vssn[0] == 0x12 &&
 	   !strcmp(ctx->id.loid, "lo id") && ctx->id.have_mac, "uci serial first, MAC still from ri");
+	OK(!strcmp(ctx->id.hw_version, "RIHW00000001"), "hardware version from ri without an override");
+
+	/* the hardware version override (identity hw_version) wins over ri;
+	 * a malformed one is ignored */
+	static const struct { const char *v, *want; } hw[] = {
+		{ "TESTHW-01.a_b", "TESTHW-01.a_b" },
+		{ "bad value", "RIHW00000001" },
+		{ "TOOLONGHWVERSION", "RIHW00000001" },
+	};
+	for (unsigned i = 0; i < sizeof(hw) / sizeof(hw[0]); i++) {
+		snprintf(p, sizeof(p), "%s/etc/config/g2425g-gpon", tmp);
+		f = __real_fopen(p, "w");
+		fprintf(f, "config identity 'identity'\n\toption serial 'TEST12345678'\n\toption loid \"lo id\"\n"
+			"\toption hw_version '%s'\n", hw[i].v);
+		fclose(f);
+		identity_load(ctx);
+		OK(!strcmp(ctx->id.hw_version, hw[i].want) && !strcmp(ctx->id.source, "uci"),
+		   "hw_version override '%s' -> '%s'", hw[i].v, ctx->id.hw_version);
+	}
 
 	/* nothing of it in the log, even with debug on and identity MEs read */
 	loglen = 0;

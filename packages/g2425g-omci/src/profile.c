@@ -37,9 +37,10 @@ static void serial_bytes(struct omci_ctx *ctx, uint8_t out[8])
 	memcpy(out + 4, ctx->id.vssn, 4);
 }
 
+/* the owner's override (g2425g-gpon identity) or the unit's own (ri) */
 static const char *hw_version(struct omci_ctx *ctx)
 {
-	return ctx->cfg.hw_version[0] ? ctx->cfg.hw_version : ctx->id.hw_version;
+	return ctx->id.hw_version;
 }
 
 static const char *equipment_id(struct omci_ctx *ctx)
