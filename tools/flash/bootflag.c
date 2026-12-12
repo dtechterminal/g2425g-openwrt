@@ -10,6 +10,9 @@
  *   bootflag clear-fail-count [--write]              (after a healthy boot)
  *   bootflag trial-slot1 [--write --save-dir DIR]    (committed B -> boot B once,
  *                                                     then stock unless re-committed)
+ *   bootflag mark-slot0-valid [--write --save-dir DIR] (w2 image0_is_valid 0 -> 1,
+ *                                                     after proving slot A holds a
+ *                                                     complete image)
  *
  *   test/file mode: --proc-mtd FILE --dev-dir DIR [--test-inject-corrupt NAME]
  *
@@ -59,6 +62,7 @@ static void usage(void)
 		"       bootflag commit-slot1|commit-slot0 [--write --save-dir DIR]\n"
 		"       bootflag clear-fail-count [--write]\n"
 		"       bootflag trial-slot1 [--write --save-dir DIR]\n"
+		"       bootflag mark-slot0-valid [--write --save-dir DIR]\n"
 		"  test/file mode: --proc-mtd FILE --dev-dir DIR "
 		"[--test-inject-corrupt flag|flagback]\n");
 }
@@ -106,13 +110,14 @@ static int lookup(const struct procmtd *pm, const char *name,
 }
 
 /*
- * Before pointing the loader at slot 1, prove "image1" holds a complete HDR2
- * image: magic, 0x118 header, sane lengths, load address and JAMCRC over
- * [0x118, total_len).  Read-only.
+ * Before pointing the loader at a slot (or marking it valid), prove the
+ * partition holds a complete HDR2 image: magic, 0x118 header, sane lengths,
+ * load address, JAMCRC over [0x118, total_len), the bootram kernel limit
+ * and the LZMA bootram trailer.  Read-only.
  */
 /* HDR2_LEN, HDR2_LOAD_ADDR: common.h */
-static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
-			     int file_mode)
+static int check_slot_image(const struct procmtd *pm, const char *dev_dir,
+			    int file_mode, const char *name, const char *slot)
 {
 	const struct procmtd_ent *e;
 	struct part p;
@@ -121,10 +126,10 @@ static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 	uint32_t total, klen, rlen, tlen, crc = 0;
 	int cnt, rc = -1;
 
-	e = procmtd_by_name(pm, "image1", &cnt);
+	e = procmtd_by_name(pm, name, &cnt);
 	if (!e || e->size != SLOT_SIZE) {
-		fprintf(stderr, "refuse: need exactly one \"image1\" of size 0x%x "
-			"(found %d)\n", SLOT_SIZE, cnt);
+		fprintf(stderr, "refuse: need exactly one \"%s\" of size 0x%x "
+			"(found %d)\n", name, SLOT_SIZE, cnt);
 		return -1;
 	}
 	snprintf(path, sizeof(path), "%s/mtd%d", dev_dir ? dev_dir : "/dev", e->idx);
@@ -138,8 +143,9 @@ static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 	    le32(h + 0x7c) != HDR2_LOAD_ADDR || klen == 0 ||
 	    total > p.size || total <= HDR2_LEN ||
 	    (uint64_t)HDR2_LEN + klen + rlen + tlen != total) {
-		fprintf(stderr, "refuse: image1 (mtd%d) has no valid HDR2 header; "
-			"write slot B with slotwrite first\n", e->idx);
+		fprintf(stderr, "refuse: %s (mtd%d) has no valid HDR2 header; %s\n",
+			name, e->idx, !strcmp(slot, "slot B") ?
+			"write slot B with slotwrite first" : "it holds no complete image");
 		goto out;
 	}
 	buf = malloc(1u << 16);
@@ -154,24 +160,24 @@ static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
 	}
 	crc = ~crc;   /* JAMCRC */
 	if (crc != le32(h + 0xc)) {
-		fprintf(stderr, "refuse: image1 (mtd%d) CRC 0x%08x != header 0x%08x; "
-			"slot B is incomplete or corrupt\n", e->idx, crc, le32(h + 0xc));
+		fprintf(stderr, "refuse: %s (mtd%d) CRC 0x%08x != header 0x%08x; "
+			"%s is incomplete or corrupt\n", name, e->idx, crc, le32(h + 0xc), slot);
 		goto out;
 	}
 	if (klen > HDR2_MAX_KERNEL) {
-		fprintf(stderr, "refuse: image1 (mtd%d) kernel_len 0x%x > 0x%x; the "
+		fprintf(stderr, "refuse: %s (mtd%d) kernel_len 0x%x > 0x%x; the "
 			"stock bootram would overwrite itself loading it\n",
-			e->idx, klen, HDR2_MAX_KERNEL);
+			name, e->idx, klen, HDR2_MAX_KERNEL);
 		goto out;
 	}
 	if (tlen < 0x1000 || tlen > 0x100000 ||
 	    part_read(&p, HDR2_LEN + klen + rlen, buf, 1) < 0 || buf[0] != 0x5d) {
-		fprintf(stderr, "refuse: image1 (mtd%d) has no LZMA bootram trailer "
+		fprintf(stderr, "refuse: %s (mtd%d) has no LZMA bootram trailer "
 			"(trailer_len 0x%x); the bootbase would jump into garbage\n",
-			e->idx, tlen);
+			name, e->idx, tlen);
 		goto out;
 	}
-	printf("slot B check: image1 mtd%d HDR2 version ", e->idx);
+	printf("%s check: %s mtd%d HDR2 version ", slot, name, e->idx);
 	print_cstr(h + 0x10, 32);
 	printf(" total 0x%x crc 0x%08x OK\n", total, crc);
 	rc = 0;
@@ -179,6 +185,27 @@ out:
 	free(buf);
 	part_close(&p);
 	return rc;
+}
+
+static int check_slot1_image(const struct procmtd *pm, const char *dev_dir,
+			     int file_mode)
+{
+	return check_slot_image(pm, dev_dir, file_mode, "image1", "slot B");
+}
+
+/*
+ * Slot A is "linux" (mtd2) while the box runs from slot A or OpenWrt runs,
+ * and "image0" while stock runs from slot B (stock then names slot B
+ * "linux"): "image0" wins when present.
+ */
+static int check_slot0_image(const struct procmtd *pm, const char *dev_dir,
+			     int file_mode)
+{
+	int cnt;
+
+	return check_slot_image(pm, dev_dir, file_mode,
+				procmtd_by_name(pm, "image0", &cnt) ? "image0" : "linux",
+				"slot A");
 }
 
 /* Save one block to DIR/NAME.blk0.bin with O_EXCL; fsync file and dir. */
@@ -316,9 +343,10 @@ int main(int argc, char **argv)
 	int cmd_c0 = !strcmp(pos[0], "commit-slot0");
 	int cmd_clr = !strcmp(pos[0], "clear-fail-count");
 	int cmd_tr = !strcmp(pos[0], "trial-slot1");
-	int needs_save = cmd_one || cmd_c1 || cmd_c0 || cmd_tr;
+	int cmd_v0 = !strcmp(pos[0], "mark-slot0-valid");
+	int needs_save = cmd_one || cmd_c1 || cmd_c0 || cmd_tr || cmd_v0;
 	if ((!cmd_show && !cmd_state && !cmd_one && !cmd_rest && !cmd_c1 && !cmd_c0 && !cmd_clr &&
-	     !cmd_tr) ||
+	     !cmd_tr && !cmd_v0) ||
 	    (cmd_rest ? npos != 2 : npos != 1)) {
 		usage();
 		return EX_USAGE;
@@ -342,7 +370,7 @@ int main(int argc, char **argv)
 	}
 	if (!needs_save && save_dir) {
 		fprintf(stderr, "refuse: --save-dir is only for oneshot-slot1, "
-			"trial-slot1 and commit-slot0/1\n");
+			"trial-slot1, commit-slot0/1 and mark-slot0-valid\n");
 		return EX_USAGE;
 	}
 
@@ -485,6 +513,52 @@ int main(int argc, char **argv)
 		put_le32(nb, 0); put_le32(nb + 0x10, 0);
 		printf("change: w0 commit 1->0, w4 boot_fail_num %u->0 (next_active "
 		       "stays 1); all other bytes unchanged\n", le32(bf + 0x10));
+		print_record("new record", NULL, nf);
+	} else if (cmd_v0) {
+		/*
+		 * Some units leave the factory (or an ISP update) with slot A's
+		 * valid bit clear although slot A holds a working image. The
+		 * bootloader does not read the bit when it picks a slot, but the
+		 * other commands keep slot A as the fallback only while it is
+		 * set. Set it, and nothing else, once slot A is proven complete.
+		 */
+		uint32_t w[6];
+		int ok = 1;
+
+		for (int i = 0; i < 6; i++)
+			w[i] = le32(bf + 4 * i);
+		print_record("flag (current)", &pf, bf);
+		if (!rec_same) {
+			fprintf(stderr, "precondition: flag and flagback records differ\n");
+			ok = 0;
+		}
+		for (int i = 0; i < 4; i++)
+			if (w[i] > 1) {
+				fprintf(stderr, "precondition: w%d %s = %u (expect 0/1)\n",
+					i, wname[i], w[i]);
+				ok = 0;
+			}
+		if (w[4] >= BOOT_FAIL_MAX) {
+			fprintf(stderr, "precondition: w4 boot_fail_num = %u > 8\n", w[4]);
+			ok = 0;
+		}
+		if (ok && w[2] == 1) {
+			printf("image0_is_valid already 1, nothing to do\n");
+			rc = EX_OK;
+			goto out;
+		}
+		if (ok && check_slot0_image(&pm, dev_dir, file_mode) < 0)
+			ok = 0;
+		if (!ok) {
+			fprintf(stderr, "refuse: preconditions not met, nothing changed\n");
+			rc = EX_REFUSE;
+			goto out;
+		}
+		memcpy(nf, bf, BLK);
+		memcpy(nb, bb, BLK);
+		put_le32(nf + 0x08, 1);
+		put_le32(nb + 0x08, 1);
+		printf("change: w2 image0_is_valid 0->1; all other bytes unchanged\n");
 		print_record("new record", NULL, nf);
 	} else if (cmd_c1 || cmd_c0 || cmd_clr) {
 		uint32_t w[6];

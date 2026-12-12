@@ -348,6 +348,39 @@ run "commit-slot1 re-commits after a trial" 0 $BF commit-slot1 $FL --write --sav
 check "  commit=1 next=1" '[ "$(getw $D/mtd10 0)$(getw $D/mtd10 1)" = 11 ]'
 reset_flags
 
+echo "=== bootflag: mark-slot0-valid (slot A valid bit clear, as some units ship)"
+invalid_a() { reset_flags; for f in $D/mtd10 $D/mtd11; do setw $f 2 0; done; }
+invalid_a
+cp $D/mtd10 $T/v0.before
+run "mark-slot0-valid --write w/o --save-dir" 2 $BF mark-slot0-valid $FL --write
+run "mark-slot0-valid dry run" 0 $BF mark-slot0-valid $FL
+grep -q "slot A check: linux mtd2 HDR2 .* OK" $OUT && ok "  checks slot A (linux) first" || bad "  checks slot A (linux) first"
+check "  dry run: w2 still 0" '[ "$(getw $D/mtd10 2)$(getw $D/mtd11 2)" = 00 ]'
+cp $D/mtd2 $T/mtd2.keep; chmod 644 $D/mtd2
+printf 'X' | dd of=$D/mtd2 bs=1 seek=$((0x100000)) conv=notrunc status=none
+run "refused: slot A corrupt (CRC)" 1 $BF mark-slot0-valid $FL --write --save-dir $T/v0x
+grep -q "slot A is incomplete or corrupt" $OUT && ok "  message: slot A CRC" || bad "  message: slot A CRC"
+check "  no save dir, w2 still 0" '[ ! -e $T/v0x ] && [ "$(getw $D/mtd10 2)$(getw $D/mtd11 2)" = 00 ]'
+cp $T/mtd2.keep $D/mtd2; chmod 444 $D/mtd2; rm -f $T/mtd2.keep
+setw $D/mtd11 4 3
+run "refused: records differ" 1 $BF mark-slot0-valid $FL --write --save-dir $T/v0x
+invalid_a
+mkdir -p $T/v0a
+run "mark-slot0-valid --write" 0 $BF mark-slot0-valid $FL --write --save-dir $T/v0a
+check "  w2 = 1 in both copies" '[ "$(getw $D/mtd10 2)$(getw $D/mtd11 2)" = 11 ]'
+check "  saved block == the block before" "cmp -s $T/v0a/flag.blk0.bin <(head -c 131072 $T/v0.before)"
+check "  only byte 0x8 changed (flag)" '[ "$(cmp -l $D/mtd10 $T/v0.before | awk "{print \$1-1}" | tr "\n" " ")" = "8 " ]'
+check "  flagback record == flag record" 'cmp -s -n 124 $D/mtd10 $D/mtd11'
+run "mark-slot0-valid when already 1" 0 $BF mark-slot0-valid $FL --write --save-dir $T/v0b
+grep -q "already 1" $OUT && ok "  message: already 1" || bad "  message: already 1"
+check "  no save on a no-op" '[ ! -e $T/v0b ]'
+# stock running from slot B names slot A "image0" (and slot B "linux")
+sed -e 's/"linux"$/"image0"/' -e 's/"rootfs"$/"linux"/' "$PM" > $T/pm_stock_b
+invalid_a
+run "slot A found as image0 (stock in slot B)" 0 $BF mark-slot0-valid --proc-mtd $T/pm_stock_b --dev-dir $D
+grep -q "slot A check: image0 mtd2" $OUT && ok "  checks image0" || bad "  checks image0"
+reset_flags
+
 echo "=== kernelwrite (sysupgrade kernel region)"
 KW=$HERE/build/host/kernelwrite
 SU=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-sysupgrade.bin

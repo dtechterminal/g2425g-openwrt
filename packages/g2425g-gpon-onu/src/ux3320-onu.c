@@ -748,8 +748,20 @@ static int ux3320_onu_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret, "chip ID read failed\n");
 	for (i = 0; i < UX3320_CHIP_ID_SIZE; i++)
 		u->chip_id[i] = (id[i] >= 0x20 && id[i] < 0x7f) ? id[i] : '.';
-	if (memcmp(id, "UX3320", 6))
+	/*
+	 * Some units read the ID bytes as all 0xFF, both from cold and after
+	 * stock's init (seen on a G-2425G with the YJC BOSA). Their stock
+	 * driver never reads the ID and always loads the UX3320B1 device
+	 * settings, so a blank ID is taken as that: the TX calibration load
+	 * then uses the B1 table (not "UX3320S0"), and g2425g-fibre does not
+	 * use the built-in UX3320S0 receive init. Any other ID is refused.
+	 */
+	if (!memchr_inv(id, 0xff, sizeof(id))) {
+		strscpy(u->chip_id, "blank", sizeof(u->chip_id));
+		dev_warn(dev, "chip ID not programmed (all 0xff): handled as UX3320B1, as its stock driver does\n");
+	} else if (memcmp(id, "UX3320", 6)) {
 		return dev_err_probe(dev, -ENODEV, "unexpected chip ID \"%s\"\n", u->chip_id);
+	}
 
 	/* laser-off at bind: soft TX disable on (GPIO21 is the hog/gpon-onu) */
 	ret = g2425g_ux3320_soft_tx_disable(u, true);

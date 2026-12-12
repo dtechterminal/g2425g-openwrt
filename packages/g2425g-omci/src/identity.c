@@ -79,6 +79,7 @@ int ri_parse(const uint8_t *b, size_t len, struct identity *id, bool want_serial
 struct gpon_uci {
 	struct identity *id;
 	char serial[32];
+	char hw_version[32];
 };
 
 static void gpon_cb(void *arg, const char *stype, const char *sname, const char *opt, const char *v)
@@ -89,10 +90,25 @@ static void gpon_cb(void *arg, const char *stype, const char *sname, const char 
 		return;
 	if (!strcmp(opt, "serial"))
 		snprintf(g->serial, sizeof(g->serial), "%s", v);
+	else if (!strcmp(opt, "hw_version"))
+		snprintf(g->hw_version, sizeof(g->hw_version), "%s", v);
 	else if (!strcmp(opt, "loid"))
 		snprintf(g->id->loid, sizeof(g->id->loid), "%s", v);
 	else if (!strcmp(opt, "loid_password"))
 		snprintf(g->id->loid_pw, sizeof(g->id->loid_pw), "%s", v);
+}
+
+/* the ONU-G version attribute: 1..14 characters, letters, digits . _ - */
+static bool hw_version_ok(const char *s)
+{
+	size_t n = strlen(s);
+
+	if (n < 1 || n > 14)
+		return false;
+	for (size_t i = 0; i < n; i++)
+		if (!isalnum((unsigned char)s[i]) && !strchr("._-", s[i]))
+			return false;
+	return true;
 }
 
 static bool parse_serial(const char *s, struct identity *id)
@@ -174,6 +190,14 @@ void identity_load(struct omci_ctx *ctx)
 			logmsg(4, "identity: ri record checksum mismatch, not used");
 	}
 	memset(ri, 0, sizeof(ri));
-	logmsg(6, "identity: serial from %s, MAC %s, LOID %s", id->source,
+	/* after the ri, which fills in the unit's own hardware version */
+	if (g.hw_version[0]) {
+		if (hw_version_ok(g.hw_version))	/* at most 14 + NUL: fits */
+			memcpy(id->hw_version, g.hw_version, strlen(g.hw_version) + 1);
+		else
+			logmsg(4, "identity: g2425g-gpon hw_version is not 1..14 letters, digits, '.', '_' or '-', ignored");
+	}
+	logmsg(6, "identity: serial from %s, hardware version from %s, MAC %s, LOID %s", id->source,
+	       g.hw_version[0] && hw_version_ok(g.hw_version) ? "uci" : id->hw_version[0] ? "ri" : "nowhere",
 	       id->have_mac ? "from ri" : "absent", id->loid[0] ? "set" : "empty");
 }

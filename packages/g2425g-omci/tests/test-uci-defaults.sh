@@ -69,5 +69,26 @@ sed -i "s/\"$vid\"/\"200\"/" "$tmp/uci.json"
 cp "$tmp/uci.json" "$tmp/before.json"
 run && cmp -s "$tmp/uci.json" "$tmp/before.json" && ok "VLAN 200: left alone" || bad "VLAN 200 changed"
 
+# files/g2425g-omci.hw-version: profile.hw_version moves to the identity
+hw() { (cd "$tmp" && FAKE_UCI="$tmp/uci.json" PATH="$tmp/bin:$PATH" sh "$root/packages/g2425g-omci/files/g2425g-omci.hw-version"); }
+cat >"$tmp/uci.json" <<'JSON'
+{ "g2425g-omci": [ [ "profile", "profile", { "hw_version": "DOCHW0000001" } ] ],
+  "g2425g-gpon": [ [ "identity", "identity", { "serial": "TEST12345678" } ] ] }
+JSON
+hw && [ "$(get g2425g-gpon.identity.hw_version)" = DOCHW0000001 ] && [ -z "$(get g2425g-omci.profile.hw_version)" ] &&
+	[ "$(get g2425g-gpon.identity.serial)" = TEST12345678 ] &&
+	ok "hw_version moved from the omci profile to the identity" || bad "hw_version move: '$(get g2425g-gpon.identity.hw_version)'"
+cat >"$tmp/uci.json" <<'JSON'
+{ "g2425g-omci": [ [ "profile", "profile", { "hw_version": "DOCHW0000001" } ] ],
+  "g2425g-gpon": [ [ "identity", "identity", { "hw_version": "DOCHW0000002" } ] ] }
+JSON
+hw && [ "$(get g2425g-gpon.identity.hw_version)" = DOCHW0000002 ] && [ -z "$(get g2425g-omci.profile.hw_version)" ] &&
+	ok "hw_version: the identity's own value is kept" || bad "hw_version overwrote the identity"
+cat >"$tmp/uci.json" <<'JSON'
+{ "g2425g-omci": [ [ "profile", "profile", { } ] ], "g2425g-gpon": [ ] }
+JSON
+cp "$tmp/uci.json" "$tmp/before.json"
+hw && cmp -s "$tmp/uci.json" "$tmp/before.json" && ok "hw_version: nothing to move, nothing changed" || bad "hw_version: changed a config without the option"
+
 echo "uci-defaults: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -169,6 +169,30 @@ check "  slot B == compose-slot.py output of the same inputs" "cmp -n $(stat -c 
 check "  slot A untouched" "cmp -s $T/dev/mtd2 $T/devmaster/mtd2"
 check "  armed and rebooted once" '[ "$(word $T/dev/mtd10 1)" = 1 ] && [ "$(cat $T/reboot.log)" = reboot ]'
 
+echo "=== install.sh: slot A valid bit clear (as some units ship)"
+setw() { python3 -I -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(4*int(sys.argv[2])); f.write(struct.pack('<I',int(sys.argv[3])))" "$1" "$2" "$3"; }
+fresh; setw $T/dev/mtd10 2 0; setw $T/dev/mtd11 2 0; head -c 131072 $T/dev/mtd10 > $T/flag0.blk0
+box "install with -y, image0_is_valid=0" 0 -- -y
+says "Slot A is not marked valid"
+says "mark slot A valid in the boot flags"
+check "  flag: commit=0 next_active=1 img0=1 img1=1 fail=0" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)$(word $T/dev/mtd10 2)$(word $T/dev/mtd10 3)$(word $T/dev/mtd10 4)" = 01110 ]'
+check "  flagback == flag" "cmp -s $T/dev/mtd10 $T/dev/mtd11"
+check "  slot A untouched" "cmp -s $T/dev/mtd2 $T/devmaster/mtd2"
+SAVE=$(ls -d $T/work/flag-save-* 2>/dev/null | head -n 1)
+check "  original block (valid bit clear) saved in orig/" "[ -n '$SAVE' ] && cmp -s $SAVE/orig/flag.blk0.bin $T/flag0.blk0"
+check "  the report prints the original block" "grep -q \"sha256 of flag.blk0.bin: \$(sha $T/flag0.blk0)\" $OUT"
+check "  rebooted once" '[ "$(cat $T/reboot.log)" = reboot ]'
+fresh; setw $T/dev/mtd10 2 0; setw $T/dev/mtd11 2 0; MASTER_FLAG_SAVE=$MASTER_FLAG; MASTER_FLAG=$(sha $T/dev/mtd10)
+printf '\377' | dd of=$T/dev/mtd2 bs=1 seek=8192 conv=notrunc status=none
+box "image0_is_valid=0 and a bad slot A: refused" 1 -- -y; untouched; says "slot A does not hold a valid stock image"
+fresh; setw $T/dev/mtd10 2 0; setw $T/dev/mtd11 2 0; MASTER_FLAG=$(sha $T/dev/mtd10)
+printf 'n\n' > $T/ans; IN=$T/ans box "image0_is_valid=0, answer no" 1 --
+untouched
+MASTER_FLAG=$MASTER_FLAG_SAVE
+fresh; setw $T/dev/mtd10 2 7; setw $T/dev/mtd11 2 7; MASTER_FLAG_SAVE=$MASTER_FLAG; MASTER_FLAG=$(sha $T/dev/mtd10)
+box "image0_is_valid=7 refused" 1 -- -y; untouched; says "expected 0 or 1"
+MASTER_FLAG=$MASTER_FLAG_SAVE
+
 echo "=== install.sh: questions"
 fresh
 printf 'n\n' > $T/ans; IN=$T/ans box "answer no to writing" 1 --
@@ -274,10 +298,19 @@ fresh; slotb_stock
 printf 'y\nn\n' > $T/ans; IN=$T/ans box "switch yes, restart no" 0 --
 check "  slot A the default, not rebooted" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)" = 00 ] && [ ! -e $T/reboot.log ]'
 says "Restart the box yourself"
+fresh; slotb_stock; setw $T/dev/mtd10 2 0; setw $T/dev/mtd11 2 0; FLAGB=$(sha $T/dev/mtd10); head -c 131072 $T/dev/mtd10 > $T/flagb.blk0
+box "switch with slot A valid bit clear: marks it, then switches" 0 -- -y
+check "  flag: commit=0 next_active=0 img0=1 img1=1 fail=0 active=1" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)$(word $T/dev/mtd10 2)$(word $T/dev/mtd10 3)$(word $T/dev/mtd10 4)$(word $T/dev/mtd10 5)" = 001101 ]'
+check "  slots untouched, rebooted" 'slots_same && [ -e $T/reboot.log ]'
+SAVE=$(ls -d $T/work/flag-save-* 2>/dev/null | head -n 1)
+check "  original block saved in orig/" "[ -n '$SAVE' ] && cmp -s $SAVE/orig/flag.blk0.bin $T/flagb.blk0"
+says "Slot A is not marked valid"
+says "mark slot A valid (bootflag mark-slot0-valid)"
 fresh; slotb_stock; setw $T/dev/mtd10 2 0; setw $T/dev/mtd11 2 0; FLAGB=$(sha $T/dev/mtd10)
-box "switch refused: slot A not valid" 1 -- -y
+printf '\377' | dd of=$T/dev/mtd2 bs=1 seek=8192 conv=notrunc status=none; SLOTS=$(cat $T/dev/mtd2 $T/dev/mtd3 $T/dev/mtd4 | sha256sum | cut -d' ' -f1)
+box "switch refused: valid bit clear and a bad slot A" 1 -- -y
 check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
-says "slot A is not marked valid"
+says "slot A does not hold a valid stock image"
 fresh; slotb_stock; setw $T/dev/mtd10 5 0; setw $T/dev/mtd11 5 0; FLAGB=$(sha $T/dev/mtd10)
 box "switch refused: flags say slot A runs" 1 -- -y
 check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'

@@ -1835,6 +1835,24 @@ export function voip_table(vid) {
 	return `${1000 + +vid}`;
 }
 
+/*
+ * The owner's ONU identity override (/etc/config/g2425g-gpon, section
+ * identity) as the fibre link uses it, for the Inform's DeviceInfo: an ACS
+ * keys the subscriber on the serial the OLT knows. Same rules as omcid
+ * (identity.c) and the ONU driver (onu-identity.c): a serial is a 4
+ * letter/digit vendor ID + 8 hex digits, a hardware version 1..14
+ * letters, digits, '.', '_' or '-'. Anything else is ignored there, so
+ * it is ignored here too ('' = none).
+ */
+export function onu_override(gid) {
+	let s = uc(gid?.serial ?? ''), h = gid?.hw_version ?? '';
+
+	return {
+		serial: match(s, /^[A-Z0-9]{4}[0-9A-F]{8}$/) ? s : '',
+		hw_version: match(h, /^[A-Za-z0-9._-]{1,14}$/) ? h : ''
+	};
+}
+
 export function plan_isp(st, ctx) {
 	let out = { network: {}, zone_join: [], fw_rules: {}, igmpproxy: null, snooping: null, wan: false, notes: [] };
 	let note = (t) => push(out.notes, t);

@@ -374,8 +374,12 @@ function deviceinfo() {
 		d.product_class = pick(id.product_class, 'HGU_EPON');
 		d.software_version = pick(id.software_version, stock_version() ?? d.software_version);
 		d.model_name = pick(id.model_name, ri.model);
-		d.serial_number = pick(id.serial_number, ri.serial);
-		d.hardware_version = ri.hardware;
+		/* a cloned ONU identity (Settings > Internet > Fibre) is what
+		 * the OLT knows, so the ACS gets it too */
+		let ovr = cwmp.onu_override(cursor().get_all('g2425g-gpon', 'identity'));
+
+		d.serial_number = pick(id.serial_number, ovr.serial != '' ? ovr.serial : ri.serial);
+		d.hardware_version = pick(ovr.hw_version, ri.hardware);
 	}
 	else {
 		d.manufacturer = pick(id.manufacturer, 'OpenWrt');

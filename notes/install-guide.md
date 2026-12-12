@@ -48,8 +48,8 @@ on. The tools refuse to run on any other layout.
    and RAM have room. It refuses on anything unexpected, before writing anything.
    If stock runs from slot B (after an ISP update; `/proc/mtd` names slot A
    `image0` and slot B `linux`), it only downloads the tools, checks that slot A
-   holds a valid stock image and is marked valid, and offers to make slot A the
-   default (`bootflag commit-slot0`, the old flag blocks saved and printed) and
+   holds a valid stock image, and offers to make slot A the default
+   (`bootflag commit-slot0`, the old flag blocks saved and printed) and
    restart. Nothing else is written. Run the same command again after the
    restart; slot A's stock may be an older version. Unplug the fibre first:
    on a live fibre the provider can write its firmware into slot B again.
@@ -63,6 +63,13 @@ on. The tools refuse to run on any other layout.
 6. `bootflag oneshot-slot1` saves the original boot-flag blocks and arms **one** trial
    boot of slot B. `install.sh` prints the saved block (gzip + base64). Copy it
    somewhere safe.
+
+   Some units come with slot A's "valid" flag clear (`image0_is_valid=0`) although
+   slot A holds working stock firmware. The bootloader does not read that flag, but
+   the install keeps slot A as the fallback only while it is set. On such a unit the
+   installer says so, checks slot A (header and CRC) and sets that one flag
+   (`bootflag mark-slot0-valid`) before it arms the trial or switches slots. The
+   block it prints is the original one, from before that change.
 7. It asks before rebooting (`sh i.sh -y` answers yes to both questions).
 
 **What the second line does:** `install-from-pc.sh` downloads the release over normal
@@ -110,11 +117,21 @@ works:
   on Tata Play Fiber (Nokia OLT, PPPoE) and reported working on Airtel, see
   [GPON notes](research/gpon.md). Fibre traffic (IPv4 and IPv6) goes through the
   hardware NAT engine when flow offloading is "Hardware" (the default).
+- **Replacing your provider's own ONT** with this box (for example a second G-2425G
+  from another provider): under Settings → Internet → Fibre, set the identity
+  override to the old unit's **ONU serial** and **Hardware Version** (its status
+  page or label). The provider's TR-069 server gets the same values. Tata Play's OLT
+  registered the serial but set up no service until the hardware version matched
+  too. Only one unit with that serial may be on the fibre at a time.
 - **Behind another router** instead: set the LAN gateway and DNS, and turn DHCP off
   if your router serves it (Settings → Networks).
 - Wi-Fi is configured but **disabled**. Turn it on under Settings → WiFi.
 - SSH: the normal dropbear on port **22**, password login. Root has no password until
   you set one.
+
+**Units with Airtel's "zero-touch" firmware** restart about every 6 minutes while
+no fibre is connected. The install
+takes about 2 minutes: start it right after a restart, over a cable if you can.
 
 ## 4. Manual install
 

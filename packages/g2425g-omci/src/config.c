@@ -210,8 +210,6 @@ static void cfg_cb(void *arg, const char *stype, const char *sname, const char *
 	} else if (!strcmp(stype, "profile")) {
 		if (!strcmp(opt, "equipment_id"))
 			str(c->equipment_id, sizeof(c->equipment_id), v);
-		else if (!strcmp(opt, "hw_version"))
-			str(c->hw_version, sizeof(c->hw_version), v);
 		else if (!strcmp(opt, "model"))
 			str(c->model, sizeof(c->model), v);
 		else if (!strcmp(opt, "iphost_mac_offset"))
