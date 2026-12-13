@@ -488,8 +488,11 @@ stage_bundle() {
 	check_release_tag
 	grep -q "  $sup\$" "$DIST/SHA256SUMS" || die "SHA256SUMS does not list $sup"
 	write_notes "$fac" "$sup"
-	sed -n "/^$NOTES_HEADING/,/^## About/p" "$DIST/release-notes.md" | head -n 40
-	sed -n '/^## Install/,/^## Manual/p' "$DIST/release-notes.md" | head -n 20
+	# a preview for the log: awk reads the whole file, so a section longer
+	# than the preview cannot fail on a closed pipe (sed | head did: sed
+	# exits 4 when head stops reading, and pipefail ended the bundle)
+	awk -v h="$NOTES_HEADING" -v max=40 'index($0, h) == 1 { on = 1 } on && n++ < max { print } on && /^## About/ { on = 0 }' "$DIST/release-notes.md"
+	awk -v max=20 '/^## Install/ { on = 1 } on && n++ < max { print } on && /^## Manual/ { on = 0 }' "$DIST/release-notes.md"
 	ls -l "$DIST"
 }
 
