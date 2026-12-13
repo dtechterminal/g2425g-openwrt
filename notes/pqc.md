@@ -1,24 +1,51 @@
 # Post-quantum crypto on the G-2425G
 
-Where the box stands on post-quantum crypto (PQC), written 2026-12-10 after
-the PQC audit of 2026-12-09. The owner asked for the box to be future proof
-for PQC and approved fixing every finding. This note describes the state
-**after** these branches land:
+Where the box stands on post-quantum crypto (PQC), after the PQC audit of
+2026-12-09. The owner asked for the box to be future proof for PQC and
+approved fixing every finding. All of it is merged (2026-12-13):
 
-| Repo | Branch | What |
+| Repo | Pull request | What |
 |---|---|---|
-| firmware | `fix/https-redirect` | plain HTTP on :80 redirects to HTTPS |
-| firmware | `feat/pqc-ssh` | dropbear keeps both post-quantum key exchanges, checked at build |
-| firmware | `feat/pqc-openssl` | libcurl and ustream (uhttpd, uclient-fetch, apk) on OpenSSL 3.5 |
-| firmware | `fix/sip-tls` | provider SIP over TLS checks the CA bundle and allows TLS 1.3 |
-| firmware | `fix/ims-tls-transport` | the Jio IMS TLS transport loads at all, and checks the server |
-| firmware | `fix/distfeeds-cortex` | no 404 feed lines in the apk feed list |
-| firmware | `feat/release-signing` | the owner signs releases with Ed25519 + ML-DSA-65 |
-| luci-cortex | `feat/update-signature` | the box checks that signature before an update |
-| luci-cortex | `feat/wg-psk` | new WireGuard clients get a preshared key by default |
+| firmware | #37 | plain HTTP on :80 redirects to HTTPS |
+| firmware | #39 | provider SIP over TLS checks the CA bundle and allows TLS 1.3 |
+| firmware | #40 | the Jio IMS TLS transport loads at all, and checks the server |
+| firmware | #41 | dropbear keeps both post-quantum key exchanges, checked at build |
+| firmware | #43 | libcurl and ustream (uhttpd, uclient-fetch, apk) on OpenSSL 3.5 |
+| firmware | #45 | the owner signs releases with Ed25519 + ML-DSA-65 |
+| firmware | #24 (earlier) | no 404 feed lines in the apk feed list |
+| luci-cortex | #20 | the box checks that signature before an update |
+| luci-cortex | #21 | new WireGuard clients get a preshared key by default |
+| firmware | #44 | luci-cortex pin with #20 and #21 |
 
-Nothing here has run on a router yet. The checklist at the end must pass on a
-slot-B one-shot boot before a release.
+## Router test, 2026-12-13
+
+One release-flavour image with every change above (dev-pqc-9ea2c13b),
+installed on the owner's box with sysupgrade (settings kept): slot B trial
+boot, committed by bootcount 126 s after boot, boot_fail_num 0.
+
+| Check | Result |
+|---|---|
+| SSH, OpenSSH 10.6 default | `mlkem768x25519-sha256` (ML-KEM runs on the 1004Kc) |
+| SSH, forced `sntrup761x25519-sha512` / `curve25519-sha256` | both log in |
+| SSH, paramiko 3.5.1 | logs in, gets curve25519 |
+| Web UI from a PC | TLS 1.3, `X25519MLKEM768` by default; an X25519-only client still connects |
+| `http://<router>/` | 307 to https |
+| curl and uclient-fetch on the box to Cloudflare | `kex=X25519MLKEM768`, libcurl on OpenSSL 3.5.9 |
+| DNS over HTTPS (Cloudflare, Google), `apk update` | answer / OK |
+| TR-069 | Inform session ends in success. This ISP's ACS is plain HTTP, so the OpenSSL renegotiation risk does not apply to it |
+| Voice add-on, offline install of this build's tar | space check passes; 4080 KB tar, 5096 KB of overlay installed, 3552 KB left; libopenssl3 from the image |
+| Landline (UDP SIP) | registered after each Asterisk restart |
+| Web phone secure websocket :8089 (enabled for the test, then removed) | TLS 1.3, `X25519MLKEM768` |
+| `cortex-sigverify` with throwaway keys | good signature 0 (0.07 s); tampered file, Ed25519 only, untrusted keys: 1 |
+| WireGuard `generatePsk` RPC, new VPN page served | works |
+| Memory with Asterisk | 61 MB available; https-dns-proxy ~7.6 MB each, easycwmpd 5.6 MB, uhttpd 7.2 MB |
+
+Image: sysupgrade 14.70 MB, about 1.4 MB more than before OpenSSL.
+
+Not tested on the router: SIP over TLS and Jio IMS (no such account on this
+box), creating a WireGuard client and importing its QR code (no WireGuard
+server here), the signed download path of cortex-update (needs the first
+signed release), an HTTPS ACS (another ISP).
 
 ## What "post-quantum" means here
 
@@ -155,9 +182,10 @@ Could be done here, in later work:
   LAN address change; the dev tools that assume plain HTTP; a fallback copy of
   the CA bundle path in `cortex-update.uc`; the voice add-on button still says
   "about 7 MB".
-- **Release gate:** OpenSSL refuses servers without RFC 5746 secure
-  renegotiation; mbedTLS did not. An old ISP ACS could stop working. No
-  workaround ships until the real ACS has been tested.
+- OpenSSL refuses servers without RFC 5746 secure renegotiation; mbedTLS did
+  not. The owner's ISP uses a plain-HTTP ACS, so it is not affected; an ISP
+  with an old HTTPS ACS could see TR-069 fail. No workaround ships until
+  someone reports one.
 - ddns with `use_curl` and `cacert` pointing at a directory breaks (ca-bundle
   has no hash links). Point it at the bundle file instead.
 
@@ -174,7 +202,7 @@ Could be done here, in later work:
 | wolfSSL with ML-KEM in OpenWrt | maybe a smaller backend than OpenSSL | do a host build before choosing it |
 | 802.11 post-quantum key exchange | none exists | nothing until a standard exists |
 
-## Router test before release
+## Router test checklist (for later changes)
 
 Slot B only, with a one-shot boot. Never touch slot A or the boot flags. Pick
 a time when the landline is quiet: the trial takes the landline and Fibre
