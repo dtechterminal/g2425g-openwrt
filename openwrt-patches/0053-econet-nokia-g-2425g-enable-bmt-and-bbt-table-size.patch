@@ -4,23 +4,28 @@ Date: Wed, 16 Dec 2026 10:06:09 +0530
 Subject: [PATCH] econet: nokia g-2425g: enable EcoNet BMT/BBT translation
 
 ---
- target/linux/econet/dts/en7528_nokia_g-2425g.dts | 8 ++++++--
- 1 file changed, 6 insertions(+), 2 deletions(-)
+ target/linux/econet/dts/en7528_nokia_g-2425g.dts | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 index bb239ba..eba6347 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-@@ -386,11 +386,15 @@
+@@ -386,11 +386,20 @@
  };
  
  /*
 - * No "econet,bmt" here on purpose: this DTS must not let any driver write
 - * to the NAND. All partitions are read-only.
-+ * Enable EcoNet BBT/BMT translation (stock table size 250) so factory bad
-+ * blocks anywhere below a partition match the stock bootloader and kernel
-+ * offsets (image1, ubi, extfs, bosa, flag, flagback, ri, riback, data).
-+ * Without econet,enable-remap, en75_bmt keeps the flash tables read-only.
++ * EcoNet BBT/BMT translation (the stock table size, 250 entries), as the
++ * stock bootloader and kernel do: a factory bad block shifts every block
++ * above it, so without this the partitions above a bad block (image1,
++ * ubi, extfs, bosa, flag, flagback, ri, riback, data) are read at the
++ * wrong offset. No econet,enable-remap: existing mappings are honoured,
++ * nothing is remapped. At boot en75_bmt may still erase reserve-area
++ * blocks it does not recognise and write a missing BMT there (above every
++ * partition). If it finds no BBT it detaches, and the flash is read
++ * untranslated as before.
   */
  &nand {
  	status = "okay";
