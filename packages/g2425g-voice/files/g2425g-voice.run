@@ -84,17 +84,30 @@ fi
 # removed after 60 s of running. If it is still there, the last load did not
 # survive (kernel crash/reset): do not try again until the service is
 # disabled and re-enabled, or "/etc/init.d/g2425g-voice retry".
+# Its first line is the boot id. A marker from this same boot means the
+# box did not reset: the load was cut short (the service was restarted
+# meanwhile, e.g. by the voice add-on install after a firmware update),
+# so the half-loaded stack is unloaded and loaded once more, once per boot
+# (the "retried" line).
 ATTEMPT=/etc/g2425g-voice/fxs-load-attempt
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+retried=
 
 if [ ! -c "$DEV" ] && [ -e "$ATTEMPT" ]; then
-	set_state fxs-crash-suspected "the last FXS load did not survive; check dmesg/pstore, then /etc/init.d/g2425g-voice retry"
-	logger -t g2425g-voice "the last FXS stack load did not survive (reset?): not loading again; /etc/init.d/g2425g-voice retry to try once more"
-	while :; do sleep 3600; done
+	if [ -n "$BOOT_ID" ] && [ "$(head -n 1 "$ATTEMPT")" = "$BOOT_ID" ] && ! grep -qx retried "$ATTEMPT"; then
+		logger -t g2425g-voice "the last FXS stack load was cut short in this boot (no reset): unloading it and loading once more"
+		/etc/init.d/g2425g-fxs unload >/dev/null 2>&1
+		retried=retried
+	else
+		set_state fxs-crash-suspected "the last FXS load did not survive; check dmesg/pstore, then /etc/init.d/g2425g-voice retry"
+		logger -t g2425g-voice "the last FXS stack load did not survive (reset?): not loading again; /etc/init.d/g2425g-voice retry to try once more"
+		while :; do sleep 3600; done
+	fi
 fi
 
 if [ ! -c "$DEV" ]; then
 	set_state starting "loading the FXS stack"
-	date > "$ATTEMPT"
+	printf '%s\n' "$BOOT_ID" $retried "$(date)" > "$ATTEMPT"
 	sync
 	if ! /etc/init.d/g2425g-fxs load voice >/dev/null 2>&1; then
 		set_state fxs-failed "g2425g-fxs load voice failed (logread -e g2425g-fxs)"
