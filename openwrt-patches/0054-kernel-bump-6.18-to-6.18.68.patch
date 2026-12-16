@@ -1,0 +1,1646 @@
+From 2f5c36ff97260d86664808aeb20dcc8bf189957a Mon Sep 17 00:00:00 2001
+From: Ankur Pandey <ankurpandeyvns@gmail.com>
+Date: Wed, 16 Dec 2026 19:39:42 +0530
+Subject: [PATCH] kernel: bump 6.18 to 6.18.68
+
+Changelogs:
+https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-6.18.67
+https://cdn.kernel.org/pub/linux/kernel/v6.x/ChangeLog-6.18.68
+
+Removed upstreamed (6.18.67):
+  generic/pending-6.18/791-tg3-Fix-DMA-allocations-on-57766-devices.patch
+
+Reworked:
+- pending 150 bridge reception on a disabled port: 6.18.67 makes
+  br_handle_local_finish() free the frame and return 0 (it is only the
+  okfn for reinjected frames now). The old NF_HOOK(...) == 1 test would
+  have freed every accepted frame on a disabled port. Taken from
+  upstream OpenWrt's 6.18.67 bump (8966964a68): nf_hook() and
+  RX_HANDLER_PASS.
+- backport 786-01 phy_detach_internal(): 6.18.68 took "net: phy: don't
+  require RTNL to detach a PHY from an unregistered netdev" into
+  phy_detach(); the moved body carries it (rcu_dereference_protected()
+  with lockdep_rtnl_is_held() || dev->reg_state != NETREG_REGISTERED).
+
+All other patches refreshed with make target/linux/refresh.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...ure-eip93-correct-ecb-des-eip93-typo.patch |  2 +-
+ ...et-the-output-level-before-enabling-.patch |  2 +-
+ ...rf-counter-interrupt-through-the-GIC.patch |  2 +-
+ ...local-interrupts-on-a-single-cluster.patch |  8 ++--
+ ...ole-blocks-for-an-unaligned-CTR-tail.patch | 14 +++----
+ ...3-fix-the-CTR-and-RFC-3686-output-IV.patch |  4 +-
+ ...ecords-for-encryption-and-decryption.patch | 38 ++++++++-----------
+ ...destinations-that-share-a-cache-line.patch | 24 +++---------
+ ...p-in-allocations-for-atomic-requests.patch | 26 ++++---------
+ ...-keep-standalone-AES-CBC-on-software.patch |  2 +-
+ ...530-keep-the-CPU-port-in-MDB-entries.patch |  8 ++--
+ ...1-wireguard-optional-per-peer-crypto.patch | 16 ++++----
+ ...erver-fix-signing-multi-iov-response.patch |  8 ++--
+ ...t-dsa-b53-allow-VID-0-for-BCM5325-65.patch |  2 +-
+ ...d-tps23881-Add-support-for-TPS23881B.patch | 14 +++----
+ ...-net-pppoe-implement-GRO-GSO-support.patch |  8 ++--
+ ...eliminate-local-type-for-tc-policers.patch |  2 +-
+ ...tack-to-dsa_switch_ops-port_policer_.patch |  2 +-
+ ...t-phy-add-phy_detach_internal-helper.patch | 18 +++++++--
+ ...ttach_detach-hooks-to-struct-mii_bus.patch |  6 +--
+ ...-interrupt-back-from-the-bus-on-deta.patch |  2 +-
+ ...the-interrupt-when-the-generic-bind-.patch |  4 +-
+ ...t-size-the-hashtable-more-adequately.patch |  2 +-
+ .../721-net-add-packet-mangeling.patch        |  6 +--
+ .../hack-6.18/901-debloat_sock_diag.patch     |  2 +-
+ .../generic/hack-6.18/902-debloat_proc.patch  |  2 +-
+ .../hack-6.18/904-debloat_dma_buf.patch       |  2 +-
+ ...950-silence-unused-variable-warnings.patch |  4 +-
+ target/linux/generic/kernel-6.18              |  4 +-
+ .../103-kbuild-export-SUBARCH.patch           |  2 +-
+ ...ge_allow_receiption_on_disabled_port.patch | 29 ++++++++++----
+ .../600-netfilter_conntrack_flush.patch       |  4 +-
+ .../pending-6.18/630-packet_socket_type.patch | 16 ++++----
+ .../pending-6.18/655-increase_skb_pad.patch   |  2 +-
+ ...ng-with-source-address-failed-policy.patch | 26 ++++++-------
+ ..._F_GSO_FRAGLIST-from-NETIF_F_GSO_SOF.patch |  6 +--
+ ...d-knob-for-filtering-rx-tx-BPDU-pack.patch |  2 +-
+ ...Fix-DMA-allocations-on-57766-devices.patch | 31 ---------------
+ ...-add-PHY_DETACH_NO_HW_RESET-PHY-flag.patch |  2 +-
+ ...e-old-opp-to-config_clks-on-_set_opp.patch |  4 +-
+ .../pending-6.18/834-ledtrig-libata.patch     |  8 ++--
+ ...ev-psec-via-PSE-notifier-and-remove-.patch |  4 +-
+ .../pending-6.18/920-mangle_bootargs.patch    |  4 +-
+ 43 files changed, 165 insertions(+), 209 deletions(-)
+ delete mode 100644 target/linux/generic/pending-6.18/791-tg3-Fix-DMA-allocations-on-57766-devices.patch
+
+diff --git a/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch b/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
+index b015b347df..6931299c15 100644
+--- a/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
++++ b/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
+@@ -13,7 +13,7 @@ Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+ 
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-@@ -320,7 +320,7 @@ struct eip93_alg_template eip93_alg_ecb_des = {
++@@ -362,7 +362,7 @@ struct eip93_alg_template eip93_alg_ecb_
+  		.ivsize	= 0,
+  		.base = {
+  			.cra_name = "ecb(des)",
+diff --git a/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch b/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch
+index bea46efbb6..51a009578a 100644
+--- a/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch
++++ b/target/linux/econet/patches-6.18/103-pinctrl-airoha-set-the-output-level-before-enabling-.patch
+@@ -15,7 +15,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+ ---
+ --- a/drivers/pinctrl/airoha/pinctrl-airoha.c
+ +++ b/drivers/pinctrl/airoha/pinctrl-airoha.c
+-@@ -196,6 +196,16 @@
++@@ -196,6 +196,16 @@ static int airoha_gpio_direction_output(
+  {
+  	int err;
+  
+diff --git a/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch b/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
+index e5c58ed2d3..2cf8ab3384 100644
+--- a/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
++++ b/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
+@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  #include <asm/bootinfo.h>
+  #include <asm/time.h>
+  #include <asm/prom.h>
+-@@ -82,6 +83,23 @@
++@@ -82,6 +83,23 @@ void __init arch_init_irq(void)
+  	irqchip_init();
+  }
+  
+diff --git a/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch b/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
+index 1ece91dd4f..86f295ba00 100644
+--- a/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
++++ b/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
+@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+ ---
+ --- a/drivers/irqchip/irq-mips-gic.c
+ +++ b/drivers/irqchip/irq-mips-gic.c
+-@@ -103,6 +103,57 @@
++@@ -103,6 +103,57 @@ static int __gic_with_next_online_cpu(in
+  	     (cpu) < nr_cpu_ids;			\
+  	     (cpu) = __gic_with_next_online_cpu(cpu))
+  
+@@ -85,7 +85,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  /**
+   * gic_irq_lock_cluster() - Lock redirect block access to IRQ's cluster
+   * @d: struct irq_data corresponding to the interrupt we're interested in
+-@@ -523,33 +574,25 @@
++@@ -523,33 +574,25 @@ static struct irq_chip gic_local_irq_con
+  static void gic_mask_local_irq_all_vpes(struct irq_data *d)
+  {
+  	struct gic_all_vpes_chip_data *cd;
+@@ -123,7 +123,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  }
+  
+  static void gic_all_vpes_irq_cpu_online(void)
+-@@ -649,7 +692,7 @@
++@@ -649,7 +692,7 @@ static int gic_irq_domain_map(struct irq
+  {
+  	struct gic_all_vpes_chip_data *cd;
+  	unsigned int intr;
+@@ -132,7 +132,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  	u32 map;
+  
+  	if (hwirq >= GIC_SHARED_HWIRQ_BASE) {
+-@@ -711,10 +754,7 @@
++@@ -711,10 +754,7 @@ static int gic_irq_domain_map(struct irq
+  	if (!gic_local_irq_is_routable(intr))
+  		return -EPERM;
+  
+diff --git a/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch b/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
+index 782040216b..a0adb75ce8 100644
+--- a/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
++++ b/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
+@@ -35,8 +35,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  drivers/crypto/inside-secure/eip93/eip93-common.c | 38 +++++++++++++++++++++++++++++++-------
+  2 files changed, 33 insertions(+), 7 deletions(-)
+ 
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+-index b61ff4a..43b84e7 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ @@ -31,6 +31,8 @@ struct eip93_cipher_reqctx {
+@@ -48,11 +46,9 @@ index b61ff4a..43b84e7 100644
+  	unsigned int			assoclen;
+  	unsigned int			authsize;
+  	dma_addr_t			sa_record_base;
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-index 43a2df5..63b8866 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-@@ -167,9 +167,12 @@ static int eip93_make_sg_copy(struct scatterlist *src, struct scatterlist **dst,
++@@ -167,9 +167,12 @@ static int eip93_make_sg_copy(struct sca
+  	sg_init_table(*dst, 1);
+  	sg_set_buf(*dst, pages, len);
+  
+@@ -68,7 +64,7 @@ index 43a2df5..63b8866 100644
+  
+  	return 0;
+  }
+-@@ -212,6 +215,8 @@ int check_valid_request(struct eip93_cipher_reqctx *rctx)
++@@ -212,6 +215,8 @@ int check_valid_request(struct eip93_cip
+  	int src_nents, dst_nents;
+  	int err = -EINVAL;
+  
+@@ -77,7 +73,7 @@ index 43a2df5..63b8866 100644
+  	if (!IS_CTR(rctx->flags)) {
+  		if (!IS_ALIGNED(textsize, blksize))
+  			return err;
+-@@ -265,7 +270,24 @@ int check_valid_request(struct eip93_cipher_reqctx *rctx)
++@@ -265,7 +270,24 @@ int check_valid_request(struct eip93_cip
+  			dst_align = eip93_is_sg_aligned(dst, totlen_dst, blksize);
+  	}
+  
+@@ -103,7 +99,7 @@ index 43a2df5..63b8866 100644
+  	if (!src_align) {
+  		err = eip93_make_sg_copy(src, &rctx->sg_src, copy_len, true);
+  		if (err)
+-@@ -519,7 +541,7 @@ int eip93_send_req(struct crypto_async_request *async,
++@@ -519,7 +541,7 @@ int eip93_send_req(struct crypto_async_r
+  	struct eip93_descriptor cdesc;
+  	u32 flags = rctx->flags;
+  	int offsetin = 0, err;
+@@ -112,7 +108,7 @@ index 43a2df5..63b8866 100644
+  	u32 split = datalen;
+  	u32 start, end, ctr, blocks;
+  	u32 iv[AES_BLOCK_SIZE / sizeof(u32)];
+-@@ -656,7 +678,8 @@ void eip93_unmap_dma(struct eip93_device *eip93, struct eip93_cipher_reqctx *rct
++@@ -656,7 +678,8 @@ void eip93_unmap_dma(struct eip93_device
+  		     DMA_TO_DEVICE);
+  
+  	if (rctx->sg_src != reqsrc)
+diff --git a/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch b/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
+index d26720f05d..02eeaaaabe 100644
+--- a/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
++++ b/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
+@@ -21,8 +21,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  drivers/crypto/inside-secure/eip93/eip93-common.c | 26 +++++++++++++++++++++++++-
+  1 file changed, 25 insertions(+), 1 deletion(-)
+ 
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-index 63b8866..3663e19 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
+ @@ -705,6 +705,18 @@ process_tag:
+@@ -44,7 +42,7 @@ index 63b8866..3663e19 100644
+  void eip93_handle_result(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
+  			 u8 *reqiv)
+  {
+-@@ -718,8 +730,20 @@ void eip93_handle_result(struct eip93_device *eip93, struct eip93_cipher_reqctx
++@@ -718,8 +730,20 @@ void eip93_handle_result(struct eip93_de
+  				 sizeof(*rctx->sa_state),
+  				 DMA_FROM_DEVICE);
+  
+diff --git a/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch b/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
+index 5b51f807e7..4a3376c6e8 100644
+--- a/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
++++ b/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
+@@ -27,11 +27,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  drivers/crypto/inside-secure/eip93/eip93-common.c |  3 +++
+  4 files changed, 59 insertions(+), 31 deletions(-)
+ 
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-aead.c b/drivers/crypto/inside-secure/eip93/eip93-aead.c
+-index 18dd8a9..a9bd78d 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-aead.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-aead.c
+-@@ -70,9 +70,10 @@ static int eip93_aead_cra_init(struct crypto_tfm *tfm)
++@@ -70,9 +70,10 @@ static int eip93_aead_cra_init(struct cr
+  	ctx->type = tmpl->type;
+  	ctx->set_assoc = true;
+  
+@@ -43,7 +41,7 @@ index 18dd8a9..a9bd78d 100644
+  
+  	return 0;
+  }
+-@@ -81,8 +82,6 @@ static void eip93_aead_cra_exit(struct crypto_tfm *tfm)
++@@ -81,8 +82,6 @@ static void eip93_aead_cra_exit(struct c
+  {
+  	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
+  
+@@ -52,7 +50,7 @@ index 18dd8a9..a9bd78d 100644
+  	kfree(ctx->sa_record);
+  }
+  
+-@@ -152,6 +151,12 @@ static int eip93_aead_setkey(struct crypto_aead *ctfm, const u8 *key,
++@@ -152,6 +151,12 @@ static int eip93_aead_setkey(struct cryp
+  				ctx->authsize, sa_record->sa_i_digest,
+  				sa_record->sa_o_digest, false);
+  
+@@ -65,7 +63,7 @@ index 18dd8a9..a9bd78d 100644
+  	ctx->set_assoc = true;
+  
+  	return ret;
+-@@ -163,10 +168,15 @@ static int eip93_aead_setauthsize(struct crypto_aead *ctfm,
++@@ -163,10 +168,15 @@ static int eip93_aead_setauthsize(struct
+  	struct crypto_tfm *tfm = crypto_aead_tfm(ctfm);
+  	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
+  
+@@ -84,7 +82,7 @@ index 18dd8a9..a9bd78d 100644
+  
+  	return 0;
+  }
+-@@ -174,11 +184,16 @@ static int eip93_aead_setauthsize(struct crypto_aead *ctfm,
++@@ -174,11 +184,16 @@ static int eip93_aead_setauthsize(struct
+  static void eip93_aead_setassoc(struct eip93_crypto_ctx *ctx,
+  				struct aead_request *req)
+  {
+@@ -105,7 +103,7 @@ index 18dd8a9..a9bd78d 100644
+  
+  	ctx->assoclen = req->assoclen;
+  }
+-@@ -191,9 +206,12 @@ static int eip93_aead_crypt(struct aead_request *req)
++@@ -191,9 +206,12 @@ static int eip93_aead_crypt(struct aead_
+  	struct crypto_aead *aead = crypto_aead_reqtfm(req);
+  	int ret;
+  
+@@ -121,7 +119,7 @@ index 18dd8a9..a9bd78d 100644
+  	if (ret)
+  		return ret;
+  
+-@@ -205,12 +223,16 @@ static int eip93_aead_crypt(struct aead_request *req)
++@@ -205,12 +223,16 @@ static int eip93_aead_crypt(struct aead_
+  	rctx->sg_dst = req->dst;
+  	rctx->ivsize = crypto_aead_ivsize(aead);
+  	rctx->desc_flags = EIP93_DESC_AEAD;
+@@ -140,7 +138,7 @@ index 18dd8a9..a9bd78d 100644
+  }
+  
+  static int eip93_aead_encrypt(struct aead_request *req)
+-@@ -238,10 +260,6 @@ static int eip93_aead_decrypt(struct aead_request *req)
++@@ -238,10 +260,6 @@ static int eip93_aead_decrypt(struct aea
+  	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(req->base.tfm);
+  	struct eip93_cipher_reqctx *rctx = aead_request_ctx(req);
+  
+@@ -151,11 +149,9 @@ index 18dd8a9..a9bd78d 100644
+  	rctx->flags = ctx->flags;
+  	rctx->flags |= EIP93_DECRYPT;
+  	if (ctx->set_assoc) {
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-index b9ea692..95857f3 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-@@ -77,9 +77,10 @@ static int eip93_skcipher_cra_init(struct crypto_tfm *tfm)
++@@ -77,9 +77,10 @@ static int eip93_skcipher_cra_init(struc
+  	ctx->eip93 = tmpl->eip93;
+  	ctx->type = tmpl->type;
+  
+@@ -167,7 +163,7 @@ index b9ea692..95857f3 100644
+  
+  	return 0;
+  }
+-@@ -88,8 +89,6 @@ static void eip93_skcipher_cra_exit(struct crypto_tfm *tfm)
++@@ -88,8 +89,6 @@ static void eip93_skcipher_cra_exit(stru
+  {
+  	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
+  
+@@ -176,7 +172,7 @@ index b9ea692..95857f3 100644
+  	kfree(ctx->sa_record);
+  
+  	crypto_free_skcipher(ctx->fallback);
+-@@ -156,6 +155,9 @@ static int eip93_skcipher_setkey(struct crypto_skcipher *ctfm, const u8 *key,
++@@ -156,6 +155,9 @@ static int eip93_skcipher_setkey(struct
+  	ctx->sa_nonce = nonce;
+  	sa_record->sa_nonce = nonce;
+  
+@@ -186,7 +182,7 @@ index b9ea692..95857f3 100644
+  	return 0;
+  }
+  
+-@@ -195,9 +197,12 @@ static int eip93_skcipher_crypt(struct skcipher_request *req, bool encrypt)
++@@ -195,9 +197,12 @@ static int eip93_skcipher_crypt(struct s
+  				 crypto_skcipher_decrypt(&rctx->fallback_req);
+  	}
+  
+@@ -202,7 +198,7 @@ index b9ea692..95857f3 100644
+  	if (ret)
+  		return ret;
+  
+-@@ -209,9 +214,13 @@ static int eip93_skcipher_crypt(struct skcipher_request *req, bool encrypt)
++@@ -209,9 +214,13 @@ static int eip93_skcipher_crypt(struct s
+  	rctx->ivsize = crypto_skcipher_ivsize(skcipher);
+  	rctx->blksize = ctx->blksize;
+  	rctx->desc_flags = EIP93_DESC_SKCIPHER;
+@@ -218,7 +214,7 @@ index b9ea692..95857f3 100644
+  }
+  
+  static int eip93_skcipher_encrypt(struct skcipher_request *req)
+-@@ -228,13 +237,10 @@ static int eip93_skcipher_encrypt(struct skcipher_request *req)
++@@ -228,13 +237,10 @@ static int eip93_skcipher_encrypt(struct
+  
+  static int eip93_skcipher_decrypt(struct skcipher_request *req)
+  {
+@@ -232,8 +228,6 @@ index b9ea692..95857f3 100644
+  	rctx->flags = tmpl->flags;
+  	rctx->flags |= EIP93_DECRYPT;
+  
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+-index 43b84e7..3de6ce4 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ @@ -13,10 +13,11 @@
+@@ -249,11 +243,9 @@ index 43b84e7..3de6ce4 100644
+  	/* AEAD specific */
+  	unsigned int			authsize;
+  	unsigned int			assoclen;
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-index 3663e19..4721c82 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-@@ -720,6 +720,9 @@ static void eip93_ctr_add(u8 *ctr, u32 n)
++@@ -720,6 +720,9 @@ static void eip93_ctr_add(u8 *ctr, u32 n
+  void eip93_handle_result(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
+  			 u8 *reqiv)
+  {
+diff --git a/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch b/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
+index eb4ed43bfc..7b1de6622c 100644
+--- a/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
++++ b/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
+@@ -37,11 +37,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  drivers/crypto/inside-secure/eip93/eip93-main.h   |  2 ++
+  6 files changed, 47 insertions(+), 24 deletions(-)
+ 
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-aead.c b/drivers/crypto/inside-secure/eip93/eip93-aead.c
+-index a9bd78d..77d8698 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-aead.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-aead.c
+-@@ -42,11 +42,12 @@ void eip93_aead_handle_result(struct crypto_async_request *async, int err)
++@@ -42,11 +42,12 @@ void eip93_aead_handle_result(struct cry
+  
+  static int eip93_aead_send_req(struct crypto_async_request *async)
+  {
+@@ -55,11 +53,9 @@ index a9bd78d..77d8698 100644
+  	if (err) {
+  		aead_request_complete(req, err);
+  		return err;
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-index 750f3ab..3e85f0d 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-@@ -39,11 +39,12 @@ static inline bool eip93_skcipher_is_fallback(const struct crypto_tfm *tfm,
++@@ -39,11 +39,12 @@ static inline bool eip93_skcipher_is_fal
+  
+  static int eip93_skcipher_send_req(struct crypto_async_request *async)
+  {
+@@ -73,8 +69,6 @@ index 750f3ab..3e85f0d 100644
+  
+  	if (err) {
+  		skcipher_request_complete(req, err);
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+-index 3de6ce4..477200d 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ @@ -49,7 +49,8 @@ struct eip93_cipher_reqctx {
+@@ -87,11 +81,9 @@ index 3de6ce4..477200d 100644
+  
+  void eip93_unmap_dma(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
+  		     struct scatterlist *reqsrc, struct scatterlist *reqdst);
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-index 4721c82..95a5977 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-@@ -177,23 +177,28 @@ static int eip93_make_sg_copy(struct scatterlist *src, struct scatterlist **dst,
++@@ -177,23 +177,28 @@ static int eip93_make_sg_copy(struct sca
+  	return 0;
+  }
+  
+@@ -124,7 +116,7 @@ index 4721c82..95a5977 100644
+  			return false;
+  
+  		len -= sg->length;
+-@@ -201,7 +206,8 @@ static bool eip93_is_sg_aligned(struct scatterlist *sg, u32 len,
++@@ -201,7 +206,8 @@ static bool eip93_is_sg_aligned(struct s
+  	return false;
+  }
+  
+@@ -134,7 +126,7 @@ index 4721c82..95a5977 100644
+  {
+  	struct scatterlist *src = rctx->sg_src;
+  	struct scatterlist *dst = rctx->sg_dst;
+-@@ -251,23 +257,28 @@ int check_valid_request(struct eip93_cipher_reqctx *rctx)
++@@ -251,23 +257,28 @@ int check_valid_request(struct eip93_cip
+  			return err;
+  	}
+  
+@@ -179,8 +171,6 @@ index 4721c82..95a5977 100644
+  	}
+  
+  	/*
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-main.c b/drivers/crypto/inside-secure/eip93/eip93-main.c
+-index 59b19e6..f9cbd40 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-main.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-main.c
+ @@ -9,6 +9,7 @@
+@@ -191,7 +181,7 @@ index 59b19e6..f9cbd40 100644
+  #include <linux/dma-mapping.h>
+  #include <linux/interrupt.h>
+  #include <linux/module.h>
+-@@ -422,6 +423,12 @@ static int eip93_crypto_probe(struct platform_device *pdev)
++@@ -422,6 +423,12 @@ static int eip93_crypto_probe(struct pla
+  	eip93->dev = dev;
+  	platform_set_drvdata(pdev, eip93);
+  
+@@ -204,8 +194,6 @@ index 59b19e6..f9cbd40 100644
+  	eip93->base = devm_platform_ioremap_resource(pdev, 0);
+  	if (IS_ERR(eip93->base))
+  		return PTR_ERR(eip93->base);
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-main.h b/drivers/crypto/inside-secure/eip93/eip93-main.h
+-index 79b078f..6416c2b 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-main.h
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-main.h
+ @@ -101,6 +101,8 @@ struct eip93_device {
+diff --git a/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch b/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
+index 13c78c144a..394ef6a78b 100644
+--- a/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
++++ b/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
+@@ -17,11 +17,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  drivers/crypto/inside-secure/eip93/eip93-common.h |  8 ++++++++
+  5 files changed, 22 insertions(+), 12 deletions(-)
+ 
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-aead.c b/drivers/crypto/inside-secure/eip93/eip93-aead.c
+-index 77d8698..69fc3a9 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-aead.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-aead.c
+-@@ -47,7 +47,7 @@ static int eip93_aead_send_req(struct crypto_async_request *async)
++@@ -47,7 +47,7 @@ static int eip93_aead_send_req(struct cr
+  	struct eip93_cipher_reqctx *rctx = aead_request_ctx(req);
+  	int err;
+  
+@@ -30,11 +28,9 @@ index 77d8698..69fc3a9 100644
+  	if (err) {
+  		aead_request_complete(req, err);
+  		return err;
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-index 3e85f0d..1a6c619 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-@@ -44,7 +44,7 @@ static int eip93_skcipher_send_req(struct crypto_async_request *async)
++@@ -44,7 +44,7 @@ static int eip93_skcipher_send_req(struc
+  	struct eip93_cipher_reqctx *rctx = skcipher_request_ctx(req);
+  	int err;
+  
+@@ -43,8 +39,6 @@ index 3e85f0d..1a6c619 100644
+  
+  	if (err) {
+  		skcipher_request_complete(req, err);
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.h b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+-index 477200d..42acd2c 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.h
+ @@ -50,7 +50,7 @@ struct eip93_cipher_reqctx {
+@@ -56,11 +50,9 @@ index 477200d..42acd2c 100644
+  
+  void eip93_unmap_dma(struct eip93_device *eip93, struct eip93_cipher_reqctx *rctx,
+  		     struct scatterlist *reqsrc, struct scatterlist *reqdst);
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.c b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-index 95a5977..0e38b32 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-common.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-common.c
+-@@ -148,16 +148,15 @@ static void eip93_free_sg_copy(const int len, struct scatterlist **sg)
++@@ -148,16 +148,15 @@ static void eip93_free_sg_copy(const int
+  }
+  
+  static int eip93_make_sg_copy(struct scatterlist *src, struct scatterlist **dst,
+@@ -80,7 +72,7 @@ index 95a5977..0e38b32 100644
+  	if (!pages) {
+  		kfree(*dst);
+  		*dst = NULL;
+-@@ -207,7 +206,7 @@ static bool eip93_is_sg_aligned(struct scatterlist *sg, u32 len,
++@@ -207,7 +206,7 @@ static bool eip93_is_sg_aligned(struct s
+  }
+  
+  int check_valid_request(struct eip93_device *eip93,
+@@ -89,7 +81,7 @@ index 95a5977..0e38b32 100644
+  {
+  	struct scatterlist *src = rctx->sg_src;
+  	struct scatterlist *dst = rctx->sg_dst;
+-@@ -300,13 +299,15 @@ int check_valid_request(struct eip93_device *eip93,
++@@ -300,13 +299,15 @@ int check_valid_request(struct eip93_dev
+  
+  	copy_len = max(totlen_src, totlen_dst) + rctx->padsize;
+  	if (!src_align) {
+@@ -107,7 +99,7 @@ index 95a5977..0e38b32 100644
+  		if (err)
+  			return err;
+  	}
+-@@ -556,6 +557,7 @@ int eip93_send_req(struct crypto_async_request *async,
++@@ -556,6 +557,7 @@ int eip93_send_req(struct crypto_async_r
+  	u32 split = datalen;
+  	u32 start, end, ctr, blocks;
+  	u32 iv[AES_BLOCK_SIZE / sizeof(u32)];
+@@ -115,7 +107,7 @@ index 95a5977..0e38b32 100644
+  	int crypto_async_idr;
+  
+  	rctx->sa_state_ctr = NULL;
+-@@ -566,7 +568,7 @@ int eip93_send_req(struct crypto_async_request *async,
++@@ -566,7 +568,7 @@ int eip93_send_req(struct crypto_async_r
+  
+  	memcpy(iv, reqiv, rctx->ivsize);
+  
+@@ -124,7 +116,7 @@ index 95a5977..0e38b32 100644
+  	if (!rctx->sa_state)
+  		return -ENOMEM;
+  
+-@@ -595,7 +597,7 @@ int eip93_send_req(struct crypto_async_request *async,
++@@ -595,7 +597,7 @@ int eip93_send_req(struct crypto_async_r
+  			crypto_inc((u8 *)iv, AES_BLOCK_SIZE);
+  
+  			rctx->sa_state_ctr = kzalloc(sizeof(*rctx->sa_state_ctr),
+@@ -133,8 +125,6 @@ index 95a5977..0e38b32 100644
+  			if (!rctx->sa_state_ctr) {
+  				err = -ENOMEM;
+  				goto free_sa_state;
+-diff --git a/drivers/crypto/inside-secure/eip93/eip93-common.h b/drivers/crypto/inside-secure/eip93/eip93-common.h
+-index 80964cf..1fb2391 100644
+ --- a/drivers/crypto/inside-secure/eip93/eip93-common.h
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-common.h
+ @@ -9,6 +9,14 @@
+diff --git a/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch b/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
+index 62f52faac7..cf5addb475 100644
+--- a/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
++++ b/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
+@@ -12,7 +12,7 @@ tests, and keep authenc at its existing hardware priority.
+ 
+ --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+ +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
+-@@ -290,7 +290,7 @@
++@@ -290,7 +290,7 @@ struct eip93_alg_template eip93_alg_cbc_
+  			.cra_name = "cbc(aes)",
+  			.cra_driver_name = "cbc(aes-eip93)",
+  			.cra_priority = EIP93_CRA_PRIORITY,
+diff --git a/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch b/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
+index 239eafe001..d02892e57f 100644
+--- a/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
++++ b/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
+@@ -20,7 +20,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+ ---
+ --- a/drivers/net/dsa/mt7530.c
+ +++ b/drivers/net/dsa/mt7530.c
+-@@ -1837,12 +1837,36 @@
++@@ -1837,12 +1837,36 @@ err:
+  	return 0;
+  }
+  
+@@ -57,7 +57,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+  	const u8 *addr = mdb->addr;
+  	u16 vid = mdb->vid;
+  	u8 port_mask = 0;
+-@@ -1856,6 +1880,8 @@
++@@ -1856,6 +1880,8 @@ mt7530_port_mdb_add(struct dsa_switch *d
+  			    & PORT_MAP_MASK;
+  
+  	port_mask |= BIT(port);
+@@ -66,7 +66,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+  	mt7530_fdb_write(priv, vid, port_mask, addr, -1, STATIC_ENT);
+  	ret = mt7530_fdb_cmd(priv, MT7530_FDB_WRITE, NULL);
+  
+-@@ -1870,11 +1896,16 @@
++@@ -1870,11 +1896,16 @@ mt7530_port_mdb_del(struct dsa_switch *d
+  		    struct dsa_db db)
+  {
+  	struct mt7530_priv *priv = ds->priv;
+@@ -83,7 +83,7 @@ Signed-off-by: Ankur Pandey <ankurpandeyvns@gmail.com>
+  	mutex_lock(&priv->reg_mutex);
+  
+  	mt7530_fdb_write(priv, vid, 0, addr, 0, STATIC_EMP);
+-@@ -1883,11 +1914,22 @@
++@@ -1883,11 +1914,22 @@ mt7530_port_mdb_del(struct dsa_switch *d
+  			    & PORT_MAP_MASK;
+  
+  	port_mask &= ~BIT(port);
+diff --git a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+index b0935c0f9c..b130b13f61 100644
+--- a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
++++ b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
+@@ -15,7 +15,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+ /sys/module/wireguard/parameters.
+ --- a/drivers/net/wireguard/queueing.h
+ +++ b/drivers/net/wireguard/queueing.h
+-@@ -52,6 +52,7 @@
++@@ -52,6 +52,7 @@ void wg_packet_encrypt_worker(struct wor
+  
+  enum packet_state {
+  	PACKET_STATE_UNCRYPTED,
+@@ -23,7 +23,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  	PACKET_STATE_CRYPTED,
+  	PACKET_STATE_DEAD
+  };
+-@@ -151,17 +152,23 @@
++@@ -151,17 +152,23 @@ static inline void wg_prev_queue_drop_pe
+  	queue->peeked = NULL;
+  }
+  
+@@ -62,7 +62,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  /* Must be called with bh disabled. */
+  static void update_rx_stats(struct wg_peer *peer, size_t len)
+  {
+-@@ -455,7 +459,10 @@
++@@ -455,7 +459,10 @@ int wg_packet_rx_poll(struct napi_struct
+  		keypair = PACKET_CB(skb)->keypair;
+  		free = true;
+  
+@@ -74,7 +74,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  			goto next;
+  
+  		if (unlikely(!counter_validate(&keypair->receiving_counter,
+-@@ -523,10 +530,19 @@
++@@ -523,10 +530,19 @@ static void wg_packet_consume_data(struc
+  	if (unlikely(READ_ONCE(peer->is_dead)))
+  		goto err;
+  
+@@ -111,7 +111,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  static void wg_packet_send_handshake_initiation(struct wg_peer *peer)
+  {
+  	struct message_handshake_initiation packet;
+-@@ -259,6 +263,18 @@
++@@ -259,6 +263,18 @@ static void wg_packet_create_data_done(s
+  	keep_key_fresh(peer);
+  }
+  
+@@ -130,7 +130,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  void wg_packet_tx_worker(struct work_struct *work)
+  {
+  	struct wg_peer *peer = container_of(work, struct wg_peer, transmit_packet_work);
+-@@ -272,6 +288,8 @@
++@@ -272,6 +288,8 @@ void wg_packet_tx_worker(struct work_str
+  		wg_prev_queue_drop_peeked(&peer->tx_queue);
+  		keypair = PACKET_CB(first)->keypair;
+  
+@@ -139,7 +139,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  		if (likely(state == PACKET_STATE_CRYPTED))
+  			wg_packet_create_data_done(peer, first);
+  		else
+-@@ -288,21 +306,10 @@
++@@ -288,21 +306,10 @@ void wg_packet_encrypt_worker(struct wor
+  {
+  	struct crypt_queue *queue = container_of(work, struct multicore_worker,
+  						 work)->ptr;
+@@ -163,7 +163,7 @@ peer TX crypto defaults off; both can be switched at runtime through
+  		if (need_resched())
+  			cond_resched();
+  	}
+-@@ -317,10 +324,19 @@
++@@ -317,10 +324,19 @@ static void wg_packet_create_data(struct
+  	if (unlikely(READ_ONCE(peer->is_dead)))
+  		goto err;
+  
+diff --git a/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch b/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch
+index 3aa5e2f0f2..28b2091c41 100644
+--- a/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch
++++ b/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch
+@@ -25,7 +25,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+ 
+ --- a/fs/smb/server/smb2pdu.c
+ +++ b/fs/smb/server/smb2pdu.c
+-@@ -9403,6 +9403,39 @@ int smb2_check_sign_req(struct ksmbd_wor
++@@ -9445,6 +9445,39 @@ int smb2_check_sign_req(struct ksmbd_wor
+  }
+  
+  /**
+@@ -65,7 +65,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+   * smb2_set_sign_rsp() - handler for rsp packet sign processing
+   * @work:   smb work containing notify command buffer
+   *
+-@@ -9412,18 +9445,13 @@ void smb2_set_sign_rsp(struct ksmbd_work
++@@ -9454,18 +9487,13 @@ void smb2_set_sign_rsp(struct ksmbd_work
+  	struct smb2_hdr *hdr;
+  	char signature[SMB2_HMACSHA256_SIZE];
+  	struct kvec *iov;
+@@ -86,7 +86,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+  
+  	ksmbd_sign_smb2_pdu(work->conn, work->sess->sess_key, iov, n_vec,
+  			    signature);
+-@@ -9502,7 +9530,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
++@@ -9544,7 +9572,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
+  	struct channel *chann;
+  	char signature[SMB2_CMACAES_SIZE];
+  	struct kvec *iov;
+@@ -95,7 +95,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+  	char *signing_key;
+  
+  	hdr = ksmbd_resp_buf_curr(work);
+-@@ -9524,12 +9552,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
++@@ -9566,12 +9594,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
+  	hdr->Flags |= SMB2_FLAGS_SIGNED;
+  	memset(hdr->Signature, 0, SMB2_SIGNATURE_SIZE);
+  
+diff --git a/target/linux/generic/backport-6.18/613-07-v6.19-net-dsa-b53-allow-VID-0-for-BCM5325-65.patch b/target/linux/generic/backport-6.18/613-07-v6.19-net-dsa-b53-allow-VID-0-for-BCM5325-65.patch
+index f9475b0c74..ad4f4074e3 100644
+--- a/target/linux/generic/backport-6.18/613-07-v6.19-net-dsa-b53-allow-VID-0-for-BCM5325-65.patch
++++ b/target/linux/generic/backport-6.18/613-07-v6.19-net-dsa-b53-allow-VID-0-for-BCM5325-65.patch
+@@ -32,7 +32,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  }
+  
+  static bool b53_vlan_port_needs_forced_tagged(struct dsa_switch *ds, int port)
+-@@ -1742,9 +1739,6 @@ static int b53_vlan_prepare(struct dsa_s
++@@ -1749,9 +1746,6 @@ static int b53_vlan_prepare(struct dsa_s
+  {
+  	struct b53_device *dev = ds->priv;
+  
+diff --git a/target/linux/generic/backport-6.18/626-28-v6.19-net-pse-pd-tps23881-Add-support-for-TPS23881B.patch b/target/linux/generic/backport-6.18/626-28-v6.19-net-pse-pd-tps23881-Add-support-for-TPS23881B.patch
+index 2c188db7a3..5a9a026578 100644
+--- a/target/linux/generic/backport-6.18/626-28-v6.19-net-pse-pd-tps23881-Add-support-for-TPS23881B.patch
++++ b/target/linux/generic/backport-6.18/626-28-v6.19-net-pse-pd-tps23881-Add-support-for-TPS23881B.patch
+@@ -31,7 +31,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  #define TPS23881_REG_CHAN1_CLASS	0x4c
+  #define TPS23881_REG_SRAM_CTRL	0x60
+  #define TPS23881_REG_SRAM_DATA	0x61
+-@@ -1012,8 +1010,28 @@ static const struct pse_controller_ops t
++@@ -1032,8 +1030,28 @@ static const struct pse_controller_ops t
+  	.pi_get_pw_req = tps23881_pi_get_pw_req,
+  };
+  
+@@ -62,7 +62,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  
+  struct tps23881_fw_conf {
+  	u8 reg;
+-@@ -1085,16 +1103,17 @@ out:
++@@ -1105,16 +1123,17 @@ out:
+  	return ret;
+  }
+  
+@@ -83,7 +83,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  					  tps23881_fw_sram_conf);
+  	if (ret)
+  		return ret;
+-@@ -1412,6 +1431,7 @@ static int tps23881_setup_irq(struct tps
++@@ -1432,6 +1451,7 @@ static int tps23881_setup_irq(struct tps
+  static int tps23881_i2c_probe(struct i2c_client *client)
+  {
+  	struct device *dev = &client->dev;
+@@ -91,7 +91,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  	struct tps23881_priv *priv;
+  	struct gpio_desc *reset;
+  	int ret;
+-@@ -1422,6 +1442,10 @@ static int tps23881_i2c_probe(struct i2c
++@@ -1442,6 +1462,10 @@ static int tps23881_i2c_probe(struct i2c
+  		return -ENXIO;
+  	}
+  
+@@ -102,7 +102,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+  	if (!priv)
+  		return -ENOMEM;
+-@@ -1440,7 +1464,7 @@ static int tps23881_i2c_probe(struct i2c
++@@ -1460,7 +1484,7 @@ static int tps23881_i2c_probe(struct i2c
+  		 * to Load TPS2388x SRAM and Parity Code over I2C" (Rev E))
+  		 * indicates we should delay that programming by at least 50ms. So
+  		 * we'll wait the entire 50ms here to ensure we're safe to go to the
+@@ -111,7 +111,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  		 */
+  		msleep(50);
+  	}
+-@@ -1449,20 +1473,27 @@ static int tps23881_i2c_probe(struct i2c
++@@ -1469,20 +1493,27 @@ static int tps23881_i2c_probe(struct i2c
+  	if (ret < 0)
+  		return ret;
+  
+@@ -144,7 +144,7 @@ Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+  
+  	/* Set configuration B, 16 bit access on a single device address */
+  	ret = i2c_smbus_read_byte_data(client, TPS23881_REG_GEN_MASK);
+-@@ -1498,13 +1529,21 @@ static int tps23881_i2c_probe(struct i2c
++@@ -1518,13 +1549,21 @@ static int tps23881_i2c_probe(struct i2c
+  }
+  
+  static const struct i2c_device_id tps23881_id[] = {
+diff --git a/target/linux/generic/backport-6.18/650-v7.2-net-pppoe-implement-GRO-GSO-support.patch b/target/linux/generic/backport-6.18/650-v7.2-net-pppoe-implement-GRO-GSO-support.patch
+index 5025e76e67..472ba18cb2 100644
+--- a/target/linux/generic/backport-6.18/650-v7.2-net-pppoe-implement-GRO-GSO-support.patch
++++ b/target/linux/generic/backport-6.18/650-v7.2-net-pppoe-implement-GRO-GSO-support.patch
+@@ -222,7 +222,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+  	unregister_pernet_device(&pppoe_net_ops);
+ --- a/net/ipv4/af_inet.c
+ +++ b/net/ipv4/af_inet.c
+-@@ -1529,6 +1529,7 @@ out:
++@@ -1528,6 +1528,7 @@ out:
+  
+  	return pp;
+  }
+@@ -230,7 +230,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+  
+  static struct sk_buff *ipip_gro_receive(struct list_head *head,
+  					struct sk_buff *skb)
+-@@ -1614,6 +1615,7 @@ int inet_gro_complete(struct sk_buff *sk
++@@ -1613,6 +1614,7 @@ int inet_gro_complete(struct sk_buff *sk
+  out:
+  	return err;
+  }
+@@ -240,7 +240,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+  {
+ --- a/net/ipv6/ip6_offload.c
+ +++ b/net/ipv6/ip6_offload.c
+-@@ -310,6 +310,7 @@ out:
++@@ -315,6 +315,7 @@ out:
+  
+  	return pp;
+  }
+@@ -248,7 +248,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+  
+  static struct sk_buff *sit_ip6ip6_gro_receive(struct list_head *head,
+  					      struct sk_buff *skb)
+-@@ -391,6 +392,7 @@ INDIRECT_CALLABLE_SCOPE int ipv6_gro_com
++@@ -370,6 +371,7 @@ INDIRECT_CALLABLE_SCOPE int ipv6_gro_com
+  out:
+  	return err;
+  }
+diff --git a/target/linux/generic/backport-6.18/782-v7.0-net-dsa-eliminate-local-type-for-tc-policers.patch b/target/linux/generic/backport-6.18/782-v7.0-net-dsa-eliminate-local-type-for-tc-policers.patch
+index 8368d8b4d7..b42d1415ff 100644
+--- a/target/linux/generic/backport-6.18/782-v7.0-net-dsa-eliminate-local-type-for-tc-policers.patch
++++ b/target/linux/generic/backport-6.18/782-v7.0-net-dsa-eliminate-local-type-for-tc-policers.patch
+@@ -35,7 +35,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+ 
+ --- a/drivers/net/dsa/ocelot/felix.c
+ +++ b/drivers/net/dsa/ocelot/felix.c
+-@@ -1984,11 +1984,11 @@ static int felix_cls_flower_stats(struct
++@@ -1995,11 +1995,11 @@ static int felix_cls_flower_stats(struct
+  }
+  
+  static int felix_port_policer_add(struct dsa_switch *ds, int port,
+diff --git a/target/linux/generic/backport-6.18/783-v7.2-net-dsa-pass-extack-to-dsa_switch_ops-port_policer_.patch b/target/linux/generic/backport-6.18/783-v7.2-net-dsa-pass-extack-to-dsa_switch_ops-port_policer_.patch
+index 2673cf0df8..8f3ebcaad8 100644
+--- a/target/linux/generic/backport-6.18/783-v7.2-net-dsa-pass-extack-to-dsa_switch_ops-port_policer_.patch
++++ b/target/linux/generic/backport-6.18/783-v7.2-net-dsa-pass-extack-to-dsa_switch_ops-port_policer_.patch
+@@ -22,7 +22,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+ 
+ --- a/drivers/net/dsa/ocelot/felix.c
+ +++ b/drivers/net/dsa/ocelot/felix.c
+-@@ -1984,7 +1984,8 @@ static int felix_cls_flower_stats(struct
++@@ -1995,7 +1995,8 @@ static int felix_cls_flower_stats(struct
+  }
+  
+  static int felix_port_policer_add(struct dsa_switch *ds, int port,
+diff --git a/target/linux/generic/backport-6.18/786-01-v7.4-net-phy-add-phy_detach_internal-helper.patch b/target/linux/generic/backport-6.18/786-01-v7.4-net-phy-add-phy_detach_internal-helper.patch
+index 3b980dbaea..e84488d7bf 100644
+--- a/target/linux/generic/backport-6.18/786-01-v7.4-net-phy-add-phy_detach_internal-helper.patch
++++ b/target/linux/generic/backport-6.18/786-01-v7.4-net-phy-add-phy_detach_internal-helper.patch
+@@ -19,7 +19,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+ ---
+ --- a/drivers/net/phy/phy_device.c
+ +++ b/drivers/net/phy/phy_device.c
+-@@ -1612,6 +1612,95 @@ static bool phy_drv_supports_irq(const s
++@@ -1612,6 +1612,100 @@ static bool phy_drv_supports_irq(const s
+  }
+  
+  /**
+@@ -54,7 +54,12 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+ +	if (dev) {
+ +		struct hwtstamp_provider *hwprov;
+ +
+-+		hwprov = rtnl_dereference(dev->hwprov);
+++		/* Drivers may detach without RTNL while dev is unregistered,
+++		 * but then nothing else can reach hwprov.
+++		 */
+++		hwprov = rcu_dereference_protected(dev->hwprov,
+++						   lockdep_rtnl_is_held() ||
+++						   dev->reg_state != NETREG_REGISTERED);
+ +		/* Disable timestamp if it is the one selected */
+ +		if (hwprov && hwprov->phydev == phydev) {
+ +			rcu_assign_pointer(dev->hwprov, NULL);
+@@ -115,7 +120,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+   * phy_attach_direct - attach a network device to a given PHY device pointer
+   * @dev: network device to attach
+   * @phydev: Pointer to phy_device to attach
+-@@ -1821,83 +1910,6 @@ struct phy_device *phy_attach(struct net
++@@ -1821,88 +1915,6 @@ struct phy_device *phy_attach(struct net
+  }
+  EXPORT_SYMBOL(phy_attach);
+  
+@@ -151,7 +156,12 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+ -	if (dev) {
+ -		struct hwtstamp_provider *hwprov;
+ -
+--		hwprov = rtnl_dereference(dev->hwprov);
++-		/* Drivers may detach without RTNL while dev is unregistered,
++-		 * but then nothing else can reach hwprov.
++-		 */
++-		hwprov = rcu_dereference_protected(dev->hwprov,
++-						   lockdep_rtnl_is_held() ||
++-						   dev->reg_state != NETREG_REGISTERED);
+ -		/* Disable timestamp if it is the one selected */
+ -		if (hwprov && hwprov->phydev == phydev) {
+ -			rcu_assign_pointer(dev->hwprov, NULL);
+diff --git a/target/linux/generic/backport-6.18/786-02-v7.4-net-phy-add-notify_phy_attach_detach-hooks-to-struct-mii_bus.patch b/target/linux/generic/backport-6.18/786-02-v7.4-net-phy-add-notify_phy_attach_detach-hooks-to-struct-mii_bus.patch
+index 4027f14f2f..635d88cf66 100644
+--- a/target/linux/generic/backport-6.18/786-02-v7.4-net-phy-add-notify_phy_attach_detach-hooks-to-struct-mii_bus.patch
++++ b/target/linux/generic/backport-6.18/786-02-v7.4-net-phy-add-notify_phy_attach_detach-hooks-to-struct-mii_bus.patch
+@@ -75,7 +75,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  	if (dev) {
+  		struct hwtstamp_provider *hwprov;
+  
+-@@ -1696,7 +1701,8 @@ static void phy_detach_internal(struct p
++@@ -1701,7 +1706,8 @@ static void phy_detach_internal(struct p
+   */
+  void phy_detach(struct phy_device *phydev)
+  {
+@@ -85,7 +85,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  }
+  EXPORT_SYMBOL(phy_detach);
+  
+-@@ -1842,6 +1848,12 @@ int phy_attach_direct(struct net_device
++@@ -1847,6 +1853,12 @@ int phy_attach_direct(struct net_device
+  	if (err)
+  		goto error;
+  
+@@ -98,7 +98,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  	phy_resume(phydev);
+  
+  	/**
+-@@ -1856,8 +1868,8 @@ int phy_attach_direct(struct net_device
++@@ -1861,8 +1873,8 @@ int phy_attach_direct(struct net_device
+  	return err;
+  
+  error:
+diff --git a/target/linux/generic/backport-6.18/802-03-v7.4-net-phy-take-the-interrupt-back-from-the-bus-on-deta.patch b/target/linux/generic/backport-6.18/802-03-v7.4-net-phy-take-the-interrupt-back-from-the-bus-on-deta.patch
+index 6e1d97e339..cc483b4ad7 100644
+--- a/target/linux/generic/backport-6.18/802-03-v7.4-net-phy-take-the-interrupt-back-from-the-bus-on-deta.patch
++++ b/target/linux/generic/backport-6.18/802-03-v7.4-net-phy-take-the-interrupt-back-from-the-bus-on-deta.patch
+@@ -40,7 +40,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+ 
+ --- a/drivers/net/phy/phy_device.c
+ +++ b/drivers/net/phy/phy_device.c
+-@@ -1672,6 +1672,8 @@ static void phy_detach_internal(struct p
++@@ -1677,6 +1677,8 @@ static void phy_detach_internal(struct p
+  	 * real driver could be loaded
+  	 */
+  	if (phydev->is_genphy_driven) {
+diff --git a/target/linux/generic/backport-6.18/802-04-v7.4-net-phy-restore-the-interrupt-when-the-generic-bind-.patch b/target/linux/generic/backport-6.18/802-04-v7.4-net-phy-restore-the-interrupt-when-the-generic-bind-.patch
+index 71cf1e58cf..1b7cc63bd1 100644
+--- a/target/linux/generic/backport-6.18/802-04-v7.4-net-phy-restore-the-interrupt-when-the-generic-bind-.patch
++++ b/target/linux/generic/backport-6.18/802-04-v7.4-net-phy-restore-the-interrupt-when-the-generic-bind-.patch
+@@ -34,7 +34,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+ 
+ --- a/drivers/net/phy/phy_device.c
+ +++ b/drivers/net/phy/phy_device.c
+-@@ -1729,6 +1729,7 @@ int phy_attach_direct(struct net_device
++@@ -1734,6 +1734,7 @@ int phy_attach_direct(struct net_device
+  	struct mii_bus *bus = phydev->mdio.bus;
+  	struct device *d = &phydev->mdio.dev;
+  	struct module *ndev_owner = NULL;
+@@ -42,7 +42,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  	int err;
+  
+  	/* For Ethernet device drivers that register their own MDIO bus, we
+-@@ -1876,6 +1877,7 @@ error:
++@@ -1881,6 +1882,7 @@ error:
+  
+  error_module_put:
+  	module_put(d->driver->owner);
+diff --git a/target/linux/generic/hack-6.18/661-kernel-ct-size-the-hashtable-more-adequately.patch b/target/linux/generic/hack-6.18/661-kernel-ct-size-the-hashtable-more-adequately.patch
+index 6343fbf4e6..0d109517e6 100644
+--- a/target/linux/generic/hack-6.18/661-kernel-ct-size-the-hashtable-more-adequately.patch
++++ b/target/linux/generic/hack-6.18/661-kernel-ct-size-the-hashtable-more-adequately.patch
+@@ -14,7 +14,7 @@ Signed-off-by: Rui Salvaterra <rsalvaterra@gmail.com>
+ 
+ --- a/net/netfilter/nf_conntrack_core.c
+ +++ b/net/netfilter/nf_conntrack_core.c
+-@@ -2638,7 +2638,7 @@ int nf_conntrack_init_start(void)
++@@ -2639,7 +2639,7 @@ int nf_conntrack_init_start(void)
+  
+  	if (!nf_conntrack_htable_size) {
+  		nf_conntrack_htable_size
+diff --git a/target/linux/generic/hack-6.18/721-net-add-packet-mangeling.patch b/target/linux/generic/hack-6.18/721-net-add-packet-mangeling.patch
+index deaa85f9fa..f341e43f29 100644
+--- a/target/linux/generic/hack-6.18/721-net-add-packet-mangeling.patch
++++ b/target/linux/generic/hack-6.18/721-net-add-packet-mangeling.patch
+@@ -52,7 +52,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+   */
+ --- a/include/linux/skbuff.h
+ +++ b/include/linux/skbuff.h
+-@@ -3347,6 +3347,10 @@ static inline int pskb_trim(struct sk_bu
++@@ -3349,6 +3349,10 @@ static inline int pskb_trim(struct sk_bu
+  	return (len < skb->len) ? __pskb_trim(skb, len) : 0;
+  }
+  
+@@ -63,7 +63,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  /**
+   *	pskb_trim_unique - remove end from a paged unique (not cloned) buffer
+   *	@skb: buffer to alter
+-@@ -3512,16 +3516,6 @@ static inline struct sk_buff *dev_alloc_
++@@ -3514,16 +3518,6 @@ static inline struct sk_buff *dev_alloc_
+  }
+  
+  
+@@ -97,7 +97,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	help
+ --- a/net/core/dev.c
+ +++ b/net/core/dev.c
+-@@ -3897,6 +3897,11 @@ static int xmit_one(struct sk_buff *skb,
++@@ -3898,6 +3898,11 @@ static int xmit_one(struct sk_buff *skb,
+  	if (dev_nit_active_rcu(dev))
+  		dev_queue_xmit_nit(skb, dev);
+  
+diff --git a/target/linux/generic/hack-6.18/901-debloat_sock_diag.patch b/target/linux/generic/hack-6.18/901-debloat_sock_diag.patch
+index 36f3609290..1abd7d86a7 100644
+--- a/target/linux/generic/hack-6.18/901-debloat_sock_diag.patch
++++ b/target/linux/generic/hack-6.18/901-debloat_sock_diag.patch
+@@ -83,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  INDIRECT_CALLABLE_DECLARE(struct dst_entry *ip6_dst_check(struct dst_entry *,
+  							  u32));
+  INDIRECT_CALLABLE_DECLARE(struct dst_entry *ipv4_dst_check(struct dst_entry *,
+-@@ -2404,9 +2421,11 @@ static void __sk_free(struct sock *sk)
++@@ -2411,9 +2428,11 @@ static void __sk_free(struct sock *sk)
+  	if (likely(sk->sk_net_refcnt))
+  		sock_inuse_add(sock_net(sk), -1);
+  
+diff --git a/target/linux/generic/hack-6.18/902-debloat_proc.patch b/target/linux/generic/hack-6.18/902-debloat_proc.patch
+index 15d7982cee..d5c1f8fada 100644
+--- a/target/linux/generic/hack-6.18/902-debloat_proc.patch
++++ b/target/linux/generic/hack-6.18/902-debloat_proc.patch
+@@ -331,7 +331,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+ --- a/net/core/sock.c
+ +++ b/net/core/sock.c
+-@@ -4363,6 +4363,8 @@ static __net_initdata struct pernet_oper
++@@ -4377,6 +4377,8 @@ static __net_initdata struct pernet_oper
+  
+  static int __init proto_init(void)
+  {
+diff --git a/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch b/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch
+index 757ae876fe..5d59eb2955 100644
+--- a/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch
++++ b/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch
+@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ +MODULE_LICENSE("GPL");
+ --- a/kernel/sched/core.c
+ +++ b/kernel/sched/core.c
+-@@ -4423,6 +4423,7 @@ int wake_up_state(struct task_struct *p,
++@@ -4432,6 +4432,7 @@ int wake_up_state(struct task_struct *p,
+  {
+  	return try_to_wake_up(p, state, 0);
+  }
+diff --git a/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch b/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch
+index 542b9f0398..38482c84b2 100644
+--- a/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch
++++ b/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch
+@@ -13,7 +13,7 @@ Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+ 
+ --- a/include/net/ipv6.h
+ +++ b/include/net/ipv6.h
+-@@ -249,6 +249,8 @@ extern int sysctl_mld_qrv;
++@@ -238,6 +238,8 @@ extern int sysctl_mld_qrv;
+  	struct inet6_dev *_idev = (idev);				\
+  	unsigned long _field = (field);					\
+  	unsigned long _val = (val);					\
+@@ -22,7 +22,7 @@ Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+  	if (likely(_idev != NULL))					\
+  		mod##SNMP_ADD_STATS((_idev)->stats.statname, _field,  _val); \
+  	mod##SNMP_ADD_STATS((net)->mib.statname##_statistics, _field, _val);\
+-@@ -258,6 +260,7 @@ extern int sysctl_mld_qrv;
++@@ -247,6 +249,7 @@ extern int sysctl_mld_qrv;
+  ({									\
+  	struct inet6_dev *_idev = (idev);				\
+  	unsigned long _val = (val);					\
+diff --git a/target/linux/generic/kernel-6.18 b/target/linux/generic/kernel-6.18
+index 5414e55ccb..3d5f0e5bc2 100644
+--- a/target/linux/generic/kernel-6.18
++++ b/target/linux/generic/kernel-6.18
+@@ -1,2 +1,2 @@
+-LINUX_VERSION-6.18 = .66
+-LINUX_KERNEL_HASH-6.18.66 = ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9
++LINUX_VERSION-6.18 = .68
++LINUX_KERNEL_HASH-6.18.68 = 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
+diff --git a/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch b/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch
+index 20337fc75d..f6d403608c 100644
+--- a/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch
++++ b/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch
+@@ -10,7 +10,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/Makefile
+ +++ b/Makefile
+-@@ -634,7 +634,7 @@ export RUSTC_BOOTSTRAP := 1
++@@ -635,7 +635,7 @@ export RUSTC_BOOTSTRAP := 1
+  # Allows finding `.clippy.toml` in out-of-srctree builds.
+  export CLIPPY_CONF_DIR := $(srctree)
+  
+diff --git a/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch b/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch
+index 5ff5b6743b..e97d3f2dea 100644
+--- a/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch
++++ b/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch
+@@ -15,17 +15,29 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/net/bridge/br_input.c
+ +++ b/net/bridge/br_input.c
+-@@ -258,6 +258,9 @@ static void __br_handle_local_finish(str
+- /* note: already called with rcu_read_lock */
++@@ -255,15 +255,18 @@ static void __br_handle_local_finish(str
++ 		br_fdb_update(p->br, p, eth_hdr(skb)->h_source, vid, 0);
++ }
++ 
++-/* okfn of the link-local NF_BR_LOCAL_IN hook in br_handle_frame(). It is
++- * only called when a queued frame is reinjected, after br_handle_frame()
+++/* okfn for the link-local and disabled-port hooks in br_handle_frame().
+++ * It is only called when a queued frame is reinjected, after br_handle_frame()
++  * returned RX_HANDLER_CONSUMED for it, so the frame can no longer be
++  * passed up on the port and has to be freed here.
++  * note: already called with rcu_read_lock
++  */
+  static int br_handle_local_finish(struct net *net, struct sock *sk, struct sk_buff *skb)
+  {
++-	__br_handle_local_finish(skb);
+ +	struct net_bridge_port *p = br_port_get_rcu(skb->dev);
+ +
+ +	if (p->state != BR_STATE_DISABLED)
+- 	__br_handle_local_finish(skb);
+++		__br_handle_local_finish(skb);
++ 	kfree_skb(skb);
+  
+- 	/* return 1 to signal the okfn() was called so it's ok to use the skb */
+-@@ -442,6 +445,17 @@ forward:
++ 	return 0;
++@@ -450,6 +453,18 @@ forward:
+  		goto defer_stp_filtering;
+  
+  	switch (p->state) {
+@@ -33,9 +45,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ +		if (ether_addr_equal(p->br->dev->dev_addr, dest))
+ +			skb->pkt_type = PACKET_HOST;
+ +
+-+		if (NF_HOOK(NFPROTO_BRIDGE, NF_BR_PRE_ROUTING,
+-+			dev_net(skb->dev), NULL, skb, skb->dev, NULL,
+-+			br_handle_local_finish) == 1) {
+++		if (nf_hook(NFPROTO_BRIDGE, NF_BR_PRE_ROUTING,
+++			    dev_net(skb->dev), NULL, skb, skb->dev, NULL,
+++			    br_handle_local_finish) == 1) {
+++			*pskb = skb;
+ +			return RX_HANDLER_PASS;
+ +		}
+ +		break;
+diff --git a/target/linux/generic/pending-6.18/600-netfilter_conntrack_flush.patch b/target/linux/generic/pending-6.18/600-netfilter_conntrack_flush.patch
+index 2731b49862..44fe9c157c 100644
+--- a/target/linux/generic/pending-6.18/600-netfilter_conntrack_flush.patch
++++ b/target/linux/generic/pending-6.18/600-netfilter_conntrack_flush.patch
+@@ -17,7 +17,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  #include <net/net_namespace.h>
+  #ifdef CONFIG_SYSCTL
+  #include <linux/sysctl.h>
+-@@ -473,6 +474,58 @@ static int ct_cpu_seq_show(struct seq_fi
++@@ -476,6 +477,58 @@ static int ct_cpu_seq_show(struct seq_fi
+  	return 0;
+  }
+  
+@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  static const struct seq_operations ct_cpu_seq_ops = {
+  	.start	= ct_cpu_seq_start,
+  	.next	= ct_cpu_seq_next,
+-@@ -486,8 +539,9 @@ static int nf_conntrack_standalone_init_
++@@ -489,8 +542,9 @@ static int nf_conntrack_standalone_init_
+  	kuid_t root_uid;
+  	kgid_t root_gid;
+  
+diff --git a/target/linux/generic/pending-6.18/630-packet_socket_type.patch b/target/linux/generic/pending-6.18/630-packet_socket_type.patch
+index ad04a72457..52b4d57070 100644
+--- a/target/linux/generic/pending-6.18/630-packet_socket_type.patch
++++ b/target/linux/generic/pending-6.18/630-packet_socket_type.patch
+@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  #define PACKET_FANOUT_LB		1
+ --- a/net/packet/af_packet.c
+ +++ b/net/packet/af_packet.c
+-@@ -1873,6 +1873,7 @@ static int packet_rcv_spkt(struct sk_buf
++@@ -1893,6 +1893,7 @@ static int packet_rcv_spkt(struct sk_buf
+  {
+  	struct sock *sk;
+  	struct sockaddr_pkt *spkt;
+@@ -38,7 +38,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+  	/*
+  	 *	When we registered the protocol we saved the socket in the data
+-@@ -1880,6 +1881,7 @@ static int packet_rcv_spkt(struct sk_buf
++@@ -1900,6 +1901,7 @@ static int packet_rcv_spkt(struct sk_buf
+  	 */
+  
+  	sk = pt->af_packet_priv;
+@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+  	/*
+  	 *	Yank back the headers [hope the device set this
+-@@ -1892,7 +1894,7 @@ static int packet_rcv_spkt(struct sk_buf
++@@ -1912,7 +1914,7 @@ static int packet_rcv_spkt(struct sk_buf
+  	 *	so that this procedure is noop.
+  	 */
+  
+@@ -55,7 +55,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		goto out;
+  
+  	if (!net_eq(dev_net(dev), sock_net(sk)))
+-@@ -2144,12 +2146,12 @@ static int packet_rcv(struct sk_buff *sk
++@@ -2164,12 +2166,12 @@ static int packet_rcv(struct sk_buff *sk
+  	int skb_len = skb->len;
+  	unsigned int snaplen, res;
+  
+@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	if (!net_eq(dev_net(dev), sock_net(sk)))
+  		goto drop;
+  
+-@@ -2273,12 +2275,12 @@ static int tpacket_rcv(struct sk_buff *s
++@@ -2293,12 +2295,12 @@ static int tpacket_rcv(struct sk_buff *s
+  	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h2)) != 32);
+  	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h3)) != 48);
+  
+@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	if (!net_eq(dev_net(dev), sock_net(sk)))
+  		goto drop;
+  
+-@@ -3442,6 +3444,7 @@ static int packet_create(struct net *net
++@@ -3462,6 +3464,7 @@ static int packet_create(struct net *net
+  	mutex_init(&po->pg_vec_lock);
+  	po->rollover = NULL;
+  	po->prot_hook.func = packet_rcv;
+@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+  	if (sock->type == SOCK_PACKET)
+  		po->prot_hook.func = packet_rcv_spkt;
+-@@ -4110,6 +4113,16 @@ packet_setsockopt(struct socket *sock, i
++@@ -4130,6 +4133,16 @@ packet_setsockopt(struct socket *sock, i
+  		packet_sock_flag_set(po, PACKET_SOCK_QDISC_BYPASS, val);
+  		return 0;
+  	}
+@@ -112,7 +112,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	default:
+  		return -ENOPROTOOPT;
+  	}
+-@@ -4172,6 +4185,13 @@ static int packet_getsockopt(struct sock
++@@ -4192,6 +4205,13 @@ static int packet_getsockopt(struct sock
+  	case PACKET_COPY_THRESH:
+  		val = READ_ONCE(pkt_sk(sk)->copy_thresh);
+  		break;
+diff --git a/target/linux/generic/pending-6.18/655-increase_skb_pad.patch b/target/linux/generic/pending-6.18/655-increase_skb_pad.patch
+index 9fdd2c7f4b..ceb5c2226b 100644
+--- a/target/linux/generic/pending-6.18/655-increase_skb_pad.patch
++++ b/target/linux/generic/pending-6.18/655-increase_skb_pad.patch
+@@ -9,7 +9,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/include/linux/skbuff.h
+ +++ b/include/linux/skbuff.h
+-@@ -3313,7 +3313,7 @@ static inline int pskb_network_may_pull(
++@@ -3315,7 +3315,7 @@ static inline int pskb_network_may_pull(
+   * NET_IP_ALIGN(2) + ethernet_header(14) + IP_header(20/40) + ports(8)
+   */
+  #ifndef NET_SKB_PAD
+diff --git a/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch b/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch
+index 7d1c073b52..2704f7e5b3 100644
+--- a/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch
++++ b/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch
+@@ -76,7 +76,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  static inline const char *rtn_type(char *buf, size_t len, unsigned int t)
+ --- a/net/ipv4/ipmr.c
+ +++ b/net/ipv4/ipmr.c
+-@@ -184,6 +184,7 @@ static int ipmr_rule_action(struct fib_r
++@@ -185,6 +185,7 @@ static int ipmr_rule_action(struct fib_r
+  	case FR_ACT_UNREACHABLE:
+  		return -ENETUNREACH;
+  	case FR_ACT_PROHIBIT:
+@@ -119,7 +119,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  static void		ip6_link_failure(struct sk_buff *skb);
+  static void		ip6_rt_update_pmtu(struct dst_entry *dst, struct sock *sk,
+  					   struct sk_buff *skb, u32 mtu,
+-@@ -317,6 +319,18 @@ static const struct rt6_info ip6_prohibi
++@@ -331,6 +333,18 @@ static const struct rt6_info ip6_prohibi
+  	.rt6i_flags	= (RTF_REJECT | RTF_NONEXTHOP),
+  };
+  
+@@ -138,7 +138,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  static const struct rt6_info ip6_blk_hole_entry_template = {
+  	.dst = {
+  		.__rcuref	= RCUREF_INIT(1),
+-@@ -1090,6 +1104,7 @@ static const int fib6_prop[RTN_MAX + 1]
++@@ -1104,6 +1118,7 @@ static const int fib6_prop[RTN_MAX + 1]
+  	[RTN_BLACKHOLE]	= -EINVAL,
+  	[RTN_UNREACHABLE] = -EHOSTUNREACH,
+  	[RTN_PROHIBIT]	= -EACCES,
+@@ -146,7 +146,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	[RTN_THROW]	= -EAGAIN,
+  	[RTN_NAT]	= -EINVAL,
+  	[RTN_XRESOLVE]	= -EINVAL,
+-@@ -1125,6 +1140,10 @@ static void ip6_rt_init_dst_reject(struc
++@@ -1139,6 +1154,10 @@ static void ip6_rt_init_dst_reject(struc
+  		rt->dst.output = ip6_pkt_prohibit_out;
+  		rt->dst.input = ip6_pkt_prohibit;
+  		break;
+@@ -157,7 +157,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	case RTN_THROW:
+  	case RTN_UNREACHABLE:
+  	default:
+-@@ -4687,6 +4706,17 @@ static int ip6_pkt_prohibit_out(struct n
++@@ -4659,6 +4678,17 @@ static int ip6_pkt_prohibit_out(struct n
+  	return ip6_pkt_drop(skb, ICMPV6_ADM_PROHIBITED, IPSTATS_MIB_OUTNOROUTES);
+  }
+  
+@@ -175,7 +175,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  /*
+   *	Allocate a dst for local (unicast / anycast) address.
+   */
+-@@ -5244,7 +5274,8 @@ static int rtm_to_fib6_config(struct sk_
++@@ -5217,7 +5247,8 @@ static int rtm_to_fib6_config(struct sk_
+  	if (rtm->rtm_type == RTN_UNREACHABLE ||
+  	    rtm->rtm_type == RTN_BLACKHOLE ||
+  	    rtm->rtm_type == RTN_PROHIBIT ||
+@@ -185,7 +185,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  		cfg->fc_flags |= RTF_REJECT;
+  
+  	if (rtm->rtm_type == RTN_LOCAL)
+-@@ -6524,6 +6555,8 @@ static int ip6_route_dev_notify(struct n
++@@ -6497,6 +6528,8 @@ static int ip6_route_dev_notify(struct n
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  		net->ipv6.ip6_prohibit_entry->dst.dev = dev;
+  		net->ipv6.ip6_prohibit_entry->rt6i_idev = in6_dev_get(dev);
+@@ -194,7 +194,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  		net->ipv6.ip6_blk_hole_entry->dst.dev = dev;
+  		net->ipv6.ip6_blk_hole_entry->rt6i_idev = in6_dev_get(dev);
+  #endif
+-@@ -6535,6 +6568,7 @@ static int ip6_route_dev_notify(struct n
++@@ -6508,6 +6541,7 @@ static int ip6_route_dev_notify(struct n
+  		in6_dev_put_clear(&net->ipv6.ip6_null_entry->rt6i_idev);
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  		in6_dev_put_clear(&net->ipv6.ip6_prohibit_entry->rt6i_idev);
+@@ -202,7 +202,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  		in6_dev_put_clear(&net->ipv6.ip6_blk_hole_entry->rt6i_idev);
+  #endif
+  	}
+-@@ -6730,6 +6764,8 @@ static int __net_init ip6_route_net_init
++@@ -6703,6 +6737,8 @@ static int __net_init ip6_route_net_init
+  
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  	net->ipv6.fib6_has_custom_rules = false;
+@@ -211,7 +211,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	net->ipv6.ip6_prohibit_entry = kmemdup(&ip6_prohibit_entry_template,
+  					       sizeof(*net->ipv6.ip6_prohibit_entry),
+  					       GFP_KERNEL);
+-@@ -6740,11 +6776,21 @@ static int __net_init ip6_route_net_init
++@@ -6713,11 +6749,21 @@ static int __net_init ip6_route_net_init
+  			 ip6_template_metrics, true);
+  	INIT_LIST_HEAD(&net->ipv6.ip6_prohibit_entry->dst.rt_uncached);
+  
+@@ -234,7 +234,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	net->ipv6.ip6_blk_hole_entry->dst.ops = &net->ipv6.ip6_dst_ops;
+  	dst_init_metrics(&net->ipv6.ip6_blk_hole_entry->dst,
+  			 ip6_template_metrics, true);
+-@@ -6771,6 +6817,8 @@ out:
++@@ -6744,6 +6790,8 @@ out:
+  	return ret;
+  
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+@@ -243,7 +243,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  out_ip6_prohibit_entry:
+  	kfree(net->ipv6.ip6_prohibit_entry);
+  out_ip6_null_entry:
+-@@ -6790,6 +6838,7 @@ static void __net_exit ip6_route_net_exi
++@@ -6763,6 +6811,7 @@ static void __net_exit ip6_route_net_exi
+  	kfree(net->ipv6.ip6_null_entry);
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  	kfree(net->ipv6.ip6_prohibit_entry);
+@@ -251,7 +251,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	kfree(net->ipv6.ip6_blk_hole_entry);
+  #endif
+  	dst_entries_destroy(&net->ipv6.ip6_dst_ops);
+-@@ -6873,6 +6922,9 @@ void __init ip6_route_init_special_entri
++@@ -6846,6 +6895,9 @@ void __init ip6_route_init_special_entri
+  	init_net.ipv6.ip6_prohibit_entry->rt6i_idev = in6_dev_get(init_net.loopback_dev);
+  	init_net.ipv6.ip6_blk_hole_entry->dst.dev = init_net.loopback_dev;
+  	init_net.ipv6.ip6_blk_hole_entry->rt6i_idev = in6_dev_get(init_net.loopback_dev);
+diff --git a/target/linux/generic/pending-6.18/681-net-remove-NETIF_F_GSO_FRAGLIST-from-NETIF_F_GSO_SOF.patch b/target/linux/generic/pending-6.18/681-net-remove-NETIF_F_GSO_FRAGLIST-from-NETIF_F_GSO_SOF.patch
+index 2691e284f1..c7cb975823 100644
+--- a/target/linux/generic/pending-6.18/681-net-remove-NETIF_F_GSO_FRAGLIST-from-NETIF_F_GSO_SOF.patch
++++ b/target/linux/generic/pending-6.18/681-net-remove-NETIF_F_GSO_FRAGLIST-from-NETIF_F_GSO_SOF.patch
+@@ -76,7 +76,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	if ((ret & NETIF_F_GSO_ENCAP_ALL) && (ret & NETIF_F_CSUM_MASK))
+ --- a/net/8021q/vlan_dev.c
+ +++ b/net/8021q/vlan_dev.c
+-@@ -553,7 +553,7 @@ static int vlan_dev_init(struct net_devi
++@@ -558,7 +558,7 @@ static int vlan_dev_init(struct net_devi
+  		dev->state |= (1 << __LINK_STATE_NOCARRIER);
+  
+  	dev->hw_features = NETIF_F_HW_CSUM | NETIF_F_SG |
+@@ -85,7 +85,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  			   NETIF_F_GSO_ENCAP_ALL |
+  			   NETIF_F_HIGHDMA | NETIF_F_SCTP_CRC |
+  			   NETIF_F_FCOE_CRC | NETIF_F_FSO;
+-@@ -645,7 +645,7 @@ static netdev_features_t vlan_dev_fix_fe
++@@ -664,7 +664,7 @@ static netdev_features_t vlan_dev_fix_fe
+  	if (lower_features & (NETIF_F_IP_CSUM|NETIF_F_IPV6_CSUM))
+  		lower_features |= NETIF_F_HW_CSUM;
+  	features = netdev_intersect_features(features, lower_features);
+@@ -96,7 +96,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  }
+ --- a/net/core/sock.c
+ +++ b/net/core/sock.c
+-@@ -2624,7 +2624,7 @@ void sk_setup_caps(struct sock *sk, stru
++@@ -2640,7 +2640,7 @@ void sk_setup_caps(struct sock *sk, stru
+  		icsk->icsk_ack.dst_quick_ack = dst_metric(dst, RTAX_QUICKACK);
+  	}
+  	if (sk->sk_route_caps & NETIF_F_GSO)
+diff --git a/target/linux/generic/pending-6.18/710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch b/target/linux/generic/pending-6.18/710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch
+index 2516d6616a..deedcf74d3 100644
+--- a/target/linux/generic/pending-6.18/710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch
++++ b/target/linux/generic/pending-6.18/710-bridge-add-knob-for-filtering-rx-tx-BPDU-pack.patch
+@@ -53,7 +53,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  			if (!(p->flags & BR_BCAST_FLOOD) && skb->dev != br->dev)
+ --- a/net/bridge/br_input.c
+ +++ b/net/bridge/br_input.c
+-@@ -392,6 +392,8 @@ static rx_handler_result_t br_handle_fra
++@@ -397,6 +397,8 @@ static rx_handler_result_t br_handle_fra
+  		fwd_mask |= p->group_fwd_mask;
+  		switch (dest[5]) {
+  		case 0x00:	/* Bridge Group Address */
+diff --git a/target/linux/generic/pending-6.18/791-tg3-Fix-DMA-allocations-on-57766-devices.patch b/target/linux/generic/pending-6.18/791-tg3-Fix-DMA-allocations-on-57766-devices.patch
+deleted file mode 100644
+index 86bd399a36..0000000000
+--- a/target/linux/generic/pending-6.18/791-tg3-Fix-DMA-allocations-on-57766-devices.patch
++++ /dev/null
+@@ -1,31 +0,0 @@
+-From f992b15965177e2f280fb6f41f292214f9a6f8d5 Mon Sep 17 00:00:00 2001
+-From: Pavan Chebbi <pavan.chebbi@broadcom.com>
+-Date: Tue, 10 Dec 2024 03:28:31 -0800
+-Subject: [PATCH] tg3: Fix DMA allocations on 57766 devices
+-
+-The coherent DMA mask of 31b may not be accepted if
+-the DMA mask is configured to use higher memories of
+-64b. Set the DMA mask also to lower 32b for 57766
+-devices.
+-
+-Fixes: 614f4d166eee ("tg3: Set coherent DMA mask bits to 31 for BCM57766 chipsets")
+-Reported-By: Rui Salvaterra <rsalvaterra@gmail.com>
+-Signed-off-by: Pavan Chebbi <pavan.chebbi@broadcom.com>
+----
+- drivers/net/ethernet/broadcom/tg3.c | 4 +++-
+- 1 file changed, 3 insertions(+), 1 deletion(-)
+-
+---- a/drivers/net/ethernet/broadcom/tg3.c
+-+++ b/drivers/net/ethernet/broadcom/tg3.c
+-@@ -17839,8 +17839,10 @@ static int tg3_init_one(struct pci_dev *
+- 	} else
+- 		persist_dma_mask = dma_mask = DMA_BIT_MASK(64);
+- 
+--	if (tg3_asic_rev(tp) == ASIC_REV_57766)
+-+	if (tg3_asic_rev(tp) == ASIC_REV_57766) {
+-+		dma_mask = DMA_BIT_MASK(32);
+- 		persist_dma_mask = DMA_BIT_MASK(31);
+-+	}
+- 
+- 	/* Configure DMA attributes. */
+- 	if (dma_mask > DMA_BIT_MASK(32)) {
+diff --git a/target/linux/generic/pending-6.18/801-01-net-phy-add-PHY_DETACH_NO_HW_RESET-PHY-flag.patch b/target/linux/generic/pending-6.18/801-01-net-phy-add-PHY_DETACH_NO_HW_RESET-PHY-flag.patch
+index 93d59f06a3..ee783b9b4f 100644
+--- a/target/linux/generic/pending-6.18/801-01-net-phy-add-PHY_DETACH_NO_HW_RESET-PHY-flag.patch
++++ b/target/linux/generic/pending-6.18/801-01-net-phy-add-PHY_DETACH_NO_HW_RESET-PHY-flag.patch
+@@ -107,7 +107,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+  module_phy_driver(as21xxx_drivers);
+ --- a/drivers/net/phy/phy_device.c
+ +++ b/drivers/net/phy/phy_device.c
+-@@ -1682,7 +1682,8 @@ static void phy_detach_internal(struct p
++@@ -1687,7 +1687,8 @@ static void phy_detach_internal(struct p
+  	}
+  
+  	/* Assert the reset signal */
+diff --git a/target/linux/generic/pending-6.18/802-OPP-Provide-old-opp-to-config_clks-on-_set_opp.patch b/target/linux/generic/pending-6.18/802-OPP-Provide-old-opp-to-config_clks-on-_set_opp.patch
+index 9487be162c..45643ac523 100644
+--- a/target/linux/generic/pending-6.18/802-OPP-Provide-old-opp-to-config_clks-on-_set_opp.patch
++++ b/target/linux/generic/pending-6.18/802-OPP-Provide-old-opp-to-config_clks-on-_set_opp.patch
+@@ -74,7 +74,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+  
+ --- a/drivers/ufs/core/ufshcd.c
+ +++ b/drivers/ufs/core/ufshcd.c
+-@@ -1149,8 +1149,8 @@ out:
++@@ -1147,8 +1147,8 @@ out:
+  }
+  
+  int ufshcd_opp_config_clks(struct device *dev, struct opp_table *opp_table,
+@@ -121,7 +121,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+  }
+ --- a/include/ufs/ufshcd.h
+ +++ b/include/ufs/ufshcd.h
+-@@ -1327,8 +1327,8 @@ void ufshcd_mcq_enable_esi(struct ufs_hb
++@@ -1328,8 +1328,8 @@ void ufshcd_mcq_enable_esi(struct ufs_hb
+  void ufshcd_mcq_config_esi(struct ufs_hba *hba, struct msi_msg *msg);
+  
+  int ufshcd_opp_config_clks(struct device *dev, struct opp_table *opp_table,
+diff --git a/target/linux/generic/pending-6.18/834-ledtrig-libata.patch b/target/linux/generic/pending-6.18/834-ledtrig-libata.patch
+index 3483ab7396..c6916662c2 100644
+--- a/target/linux/generic/pending-6.18/834-ledtrig-libata.patch
++++ b/target/linux/generic/pending-6.18/834-ledtrig-libata.patch
+@@ -63,7 +63,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  /**
+   *	ata_build_rw_tf - Build ATA taskfile for given read/write request
+   *	@qc: Metadata associated with the taskfile to build
+-@@ -4996,6 +5007,9 @@ void __ata_qc_complete(struct ata_queued
++@@ -5000,6 +5011,9 @@ void __ata_qc_complete(struct ata_queued
+  		link->active_tag = ATA_TAG_POISON;
+  		ap->nr_active_links--;
+  	}
+@@ -73,7 +73,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	/* clear exclusive status */
+  	if (unlikely(qc->flags & ATA_QCFLAG_CLEAR_EXCL &&
+-@@ -5725,6 +5739,9 @@ struct ata_port *ata_port_alloc(struct a
++@@ -5729,6 +5743,9 @@ struct ata_port *ata_port_alloc(struct a
+  	ap->stats.unhandled_irq = 1;
+  	ap->stats.idle_irq = 1;
+  #endif
+@@ -83,7 +83,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	ata_sff_port_init(ap);
+  
+  	ata_force_pflags(ap);
+-@@ -5741,6 +5758,12 @@ void ata_port_free(struct ata_port *ap)
++@@ -5745,6 +5762,12 @@ void ata_port_free(struct ata_port *ap)
+  	kfree(ap->pmp_link);
+  	kfree(ap->slave_link);
+  	ida_free(&ata_ida, ap->print_id);
+@@ -96,7 +96,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	kfree(ap);
+  }
+  EXPORT_SYMBOL_GPL(ata_port_free);
+-@@ -6191,7 +6214,23 @@ int ata_host_register(struct ata_host *h
++@@ -6195,7 +6218,23 @@ int ata_host_register(struct ata_host *h
+  		WARN_ON(1);
+  		return -EINVAL;
+  	}
+diff --git a/target/linux/generic/pending-6.18/896-03-net-phy-own-phydev-psec-via-PSE-notifier-and-remove-.patch b/target/linux/generic/pending-6.18/896-03-net-phy-own-phydev-psec-via-PSE-notifier-and-remove-.patch
+index 637acdde5a..f299d9efa0 100644
+--- a/target/linux/generic/pending-6.18/896-03-net-phy-own-phydev-psec-via-PSE-notifier-and-remove-.patch
++++ b/target/linux/generic/pending-6.18/896-03-net-phy-own-phydev-psec-via-PSE-notifier-and-remove-.patch
+@@ -313,7 +313,7 @@ Tested-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+  	device_del(&phydev->mdio.dev);
+  
+  	/* Assert the reset signal */
+-@@ -3730,8 +3841,14 @@ static int __init phy_init(void)
++@@ -3735,8 +3846,14 @@ static int __init phy_init(void)
+  	if (rc)
+  		goto err_c45;
+  
+@@ -328,7 +328,7 @@ Tested-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+  err_c45:
+  	phy_driver_unregister(&genphy_c45_driver);
+  err_ethtool_phy_ops:
+-@@ -3745,6 +3862,7 @@ err_ethtool_phy_ops:
++@@ -3750,6 +3867,7 @@ err_ethtool_phy_ops:
+  
+  static void __exit phy_exit(void)
+  {
+diff --git a/target/linux/generic/pending-6.18/920-mangle_bootargs.patch b/target/linux/generic/pending-6.18/920-mangle_bootargs.patch
+index 774e388d15..4d9b171812 100644
+--- a/target/linux/generic/pending-6.18/920-mangle_bootargs.patch
++++ b/target/linux/generic/pending-6.18/920-mangle_bootargs.patch
+@@ -31,7 +31,7 @@ Signed-off-by: Imre Kaloz <kaloz@openwrt.org>
+  	help
+ --- a/init/main.c
+ +++ b/init/main.c
+-@@ -596,6 +596,29 @@ static inline void setup_nr_cpu_ids(void
++@@ -609,6 +609,29 @@ static inline void setup_nr_cpu_ids(void
+  static inline void smp_prepare_cpus(unsigned int maxcpus) { }
+  #endif
+  
+@@ -61,7 +61,7 @@ Signed-off-by: Imre Kaloz <kaloz@openwrt.org>
+  /*
+   * We need to store the untouched command line for future reference.
+   * We also need to store the touched command line since the parameter
+-@@ -894,6 +917,7 @@ void start_kernel(void)
++@@ -907,6 +930,7 @@ void start_kernel(void)
+  	jump_label_init();
+  	static_call_init();
+  	early_security_init();
+-- 
+2.56.1
+

@@ -17,7 +17,8 @@ set -e
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 OWRT=$REPO/openwrt
 W=${W:?set W to a work directory}
-KSRC=$OWRT/build_dir/target-mipsel_24kc_musl/linux-econet_en7528/linux-6.18.66
+# the kernel version this tree builds (target/linux/generic/kernel-6.18)
+KSRC=$OWRT/build_dir/target-mipsel_24kc_musl/linux-econet_en7528/linux-6.18$(sed -n "s/^LINUX_VERSION-6.18 = //p" "$OWRT/target/linux/generic/kernel-6.18")
 TC=$OWRT/staging_dir/toolchain-mipsel_24kc_gcc-15.3.0_musl
 QV=10.1.2
 mkdir -p "$W/tmp"
