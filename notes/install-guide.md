@@ -15,6 +15,12 @@ community route is:
 
 Newer firmwares use a per-device encryption that needs extra device info; see the tool's notes.
 
+The `admin` login on SSH opens Nokia's own CLI (`user>`), not a Linux shell. Its `shell`
+command asks for a dynamic `Password2` that changes per device. There is no way here to
+work it out, and the installer does not need it: use the configuration route above to get a
+root login instead. A root shell on the stock serial console works too, but there is no
+serial (UART) install path in this repo.
+
 The stock dropbear only speaks old algorithms, so connect with:
 ```sh
 ssh -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa \
