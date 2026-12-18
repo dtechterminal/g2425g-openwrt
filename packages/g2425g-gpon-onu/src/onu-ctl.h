@@ -29,7 +29,8 @@
  * Laser off at once (and disarm) on: loss of downstream sync, O2/O1 entry,
  * TO1 expiry, Deactivate_ONU-ID, watchdog expiry, disarm, module unload.
  * Laser off and HALT (sticky) on: O7, rogue indications (upstream counters
- * moving or upstream-sent status while the laser is off, more PHY bursts
+ * moving while the laser is off, or upstream-sent status then on
+ * burst_polls polls in a row, more PHY bursts
  * than MAC bursts since the laser went on (by more than burst_slack, for
  * burst_polls polls in a row), more bursts than downstream frames,
  * late-burst status,
@@ -70,7 +71,9 @@ struct onu_params {
 	u32 dark_tx_uw;		/* dark check / laser-off TX power limit */
 	u32 tx_power_max_uw;	/* laser-on TX power limit */
 	u32 burst_slack;	/* PHY bursts over MAC bursts since laser on, allowed */
-	u32 burst_polls;	/* polls in a row over burst_slack before a halt */
+	u32 burst_polls;	/* polls in a row a burst sign must last before a
+				 * halt: burst excess over burst_slack, or
+				 * upstream-sent status with the laser off */
 	u32 dark_test_ms;	/* dark test (fibre unplugged) duration */
 	u32 dark_live_ms;	/* dark check at every O2 -> O3 on the PON */
 	bool require_dark_test;	/* arm only after a passed dark test */
@@ -200,6 +203,7 @@ struct onu_ctl {
 	u32 on_base_mac_bursts, on_base_phy_bursts;
 	s32 burst_excess, burst_excess_max;
 	u32 burst_excess_polls;	/* polls in a row over burst_slack */
+	u32 sent_off_polls;	/* polls in a row with upstream-sent status, laser off */
 
 	/* sticky stop */
 	bool halted;

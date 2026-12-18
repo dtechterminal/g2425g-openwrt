@@ -754,9 +754,42 @@ static void t_rogue(void)
 	CHECK(C.halted);
 
 	setup("rogue: upstream-sent status while the laser is off", true);
+	for (n = 0; n < 2; n++) {
+		F.int_status |= ONU_INT_SN_ONU_SEND_O3;
+		run(20, true, 0);
+	}
+	CHECK(!C.halted && C.sent_off_polls == 2);
+	F.int_status |= ONU_INT_SN_ONU_SEND_O3;
+	run(20, true, 0);		/* the third poll in a row */
+	CHECK(C.halted && !F.laser);
+
+	/* issue #77: one stale status read just after the settle time */
+	setup("laser off: one upstream-sent status read with still counters does not halt", true);
+	to_o3();
+	onu_ctl_disarm(&C, "TO1 expired too often");
+	CHECK(!F.laser);
+	run(120, true, 0);		/* past settle_ms */
 	F.int_status |= ONU_INT_SN_ONU_SEND_O3;
 	run(20, true, 0);
-	CHECK(C.halted);
+	CHECK(!C.halted && C.sent_off_polls == 1);
+	run(1000, true, 0);
+	CHECK(!C.halted && C.sent_off_polls == 0);
+	F.int_status |= ONU_INT_PLOAMU_SEND;
+	run(20, true, 0);
+	F.int_status |= ONU_INT_PLOAMU_SEND;
+	run(20, true, 0);
+	run(20, true, 0);		/* two, then none: still running */
+	CHECK(!C.halted);
+
+	setup("rogue: upstream-sent status with moving counters while the laser is off", true);
+	to_o3();
+	onu_ctl_disarm(&C, "TO1 expired too often");
+	run(500, true, 0);
+	F.int_status |= ONU_INT_SN_ONU_SEND_O3;
+	F.mac_bursts++;
+	run(20, true, 0);		/* the counters halt it at once */
+	CHECK(C.halted && !F.laser);
+	CHECK(!strcmp(C.halt_reason, "upstream burst counters moved while the laser is off"));
 
 	setup("rogue: more bursts than downstream frames", true);
 	to_o5();

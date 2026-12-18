@@ -52,6 +52,7 @@ static void ctl_laser_off(struct onu_ctl *c, const char *why)
 	}
 	c->prev_valid = false;
 	c->on_base_valid = false;
+	c->sent_off_polls = 0;
 	if (ret && !c->halted)
 		ctl_halt(c, "laser-off readback failed (GPIO21 or optics)");
 }
@@ -646,9 +647,26 @@ static void ctl_check_mac(struct onu_ctl *c, const struct onu_readings *r)
 			ctl_halt(c, "MPI TX running while the laser is off");
 			return;
 		}
+		/*
+		 * An upstream-sent status bit alone, with the burst counters
+		 * standing still, is not light: GPIO21, the soft TX disable
+		 * and MPI TX are checked on their own. One such read just
+		 * after the settle time halted an ONU that had just been
+		 * disarmed (issue #77). Halt when the MAC raises it on
+		 * burst_polls polls in a row (the bits are cleared at every
+		 * read); a burst that really leaves moves the counters and
+		 * halts below at once.
+		 */
 		if (settled && (r->int_status & ONU_INT_UPSTREAM_SENT)) {
-			ctl_halt(c, "upstream-sent status while the laser is off");
-			return;
+			if (!c->sent_off_polls++)
+				ctl_eventf(c, false, "upstream-sent status 0x%x while the laser is off: watching",
+					   r->int_status & ONU_INT_UPSTREAM_SENT);
+			if (c->sent_off_polls >= c->p.burst_polls) {
+				ctl_halt(c, "upstream-sent status while the laser is off");
+				return;
+			}
+		} else {
+			c->sent_off_polls = 0;
 		}
 		if (!c->off_baseline_valid) {
 			if (settled) {
