@@ -803,6 +803,100 @@ static void test_provisioning(struct omci_ctx *ctx, const char *tmp)
 	free(json);
 }
 
+static void set_rule_on(struct omci_ctx *ctx, uint16_t inst, const uint8_t *rule)
+{
+	uint8_t c[18] = { 0x04, 0x00 };
+
+	memcpy(c + 2, rule, 16);
+	req(ctx, MT_SET, true, 171, inst, c, sizeof(c));
+}
+
+/* default drop rules for untagged, single- and double-tagged frames */
+static void default_drops(struct omci_ctx *ctx, uint16_t inst)
+{
+	uint8_t rule[16];
+
+	ev_rule(rule, 15, 4096, 14, 4096, 3, 15, 0, 15, 0, 0);
+	set_rule_on(ctx, inst, rule);
+	ev_rule(rule, 14, 4096, 14, 4096, 3, 15, 0, 15, 0, 0);
+	set_rule_on(ctx, inst, rule);
+	ev_rule(rule, 15, 4096, 15, 4096, 3, 15, 0, 15, 0, 0);
+	set_rule_on(ctx, inst, rule);
+}
+
+/*
+ * An OLT that builds a bridge on every LAN port's PPTP (no GEM port, only
+ * default drop rules) and the service bridge on the VEIP: the router's
+ * WAN is the VEIP one, although the configured router UNI (PPTP 1) has a
+ * bridge port too.
+ */
+static void test_veip_service(struct omci_ctx *ctx)
+{
+	uint8_t c[32], rule[16];
+	char *json = NULL;
+	size_t jlen = 0;
+
+	setup(ctx, 1);
+	/* T-CONT 0x8001 alloc 300, unicast GEM 300 */
+	req(ctx, MT_SET, true, 262, 0x8001, (uint8_t[]){ 0x80, 0, 0x01, 0x2c }, 4);
+	req(ctx, MT_CREATE, true, 268, 0x012c, (uint8_t[]){ 0x01, 0x2c, 0x80, 0x01, 3, 0x80, 0x01 }, 7);
+	/* LAN 1's bridge: PPTP port only, default drops */
+	req(ctx, MT_CREATE, true, 45, 0x0101, (uint8_t[]){ 0, 0, 0, 0x80, 0, 0x14, 0, 2, 0, 0x0f }, 10);
+	req(ctx, MT_CREATE, true, 47, 0x0101, (uint8_t[]){ 1, 1, 1, 1, 1, 1, 0, 0, 0, 1 }, 10);
+	req(ctx, MT_CREATE, true, 171, 0x0101, (uint8_t[]){ 2, 1, 1 }, 3);
+	default_drops(ctx, 0x0101);
+	/* the service bridge on the VEIP: mapper 0x0001 -> GEM IW 0x012c, VLAN 100 */
+	req(ctx, MT_CREATE, true, 45, 0x0e01, (uint8_t[]){ 0, 0, 0, 0x80, 0, 0x14, 0, 2, 0, 0x0f }, 10);
+	req(ctx, MT_CREATE, true, 47, 0x0e01, (uint8_t[]){ 0x0e, 0x01, 1, 11, 0x0e, 0x01, 0, 0, 0, 1 }, 10);
+	req(ctx, MT_CREATE, true, 171, 0x0e01, (uint8_t[]){ 10, 0x0e, 0x01 }, 3);
+	default_drops(ctx, 0x0e01);
+	memset(c, 0xff, 18);
+	req(ctx, MT_CREATE, true, 130, 0x0001, c, 18);
+	req(ctx, MT_CREATE, true, 47, 0x0001, (uint8_t[]){ 0x0e, 0x01, 0x81, 3, 0, 1, 0, 0, 0, 1 }, 10);
+	memset(c, 0, sizeof(c));
+	put16(c, 100);
+	c[24] = 0x10;
+	c[25] = 1;
+	req(ctx, MT_CREATE, true, 84, 0x0001, c, 26);
+	req(ctx, MT_CREATE, true, 266, 0x012c, (uint8_t[]){ 0x01, 0x2c, 5, 0, 1, 0, 0, 0, 1 }, 9);
+	memset(c, 0, sizeof(c));
+	c[0] = 0x7f; c[1] = 0x80;
+	for (int i = 0; i < 8; i++)
+		put16(c + 2 + 2 * i, 0x012c);
+	req(ctx, MT_SET, true, 130, 0x0001, c, 18);
+	/* single-tagged 100 passes as 100 */
+	ev_rule(rule, 15, 0, 8, 100, 1, 15, 0, 8, 100, 2);
+	set_rule_on(ctx, 0x0e01, rule);
+
+	struct dp *dp = dp_build(ctx);
+	FILE *m = open_memstream(&json, &jlen);
+
+	dp_json(dp, m);
+	fclose(m);
+	dp_free(dp);
+	OK(strstr(json, "\"uni\":3585,\"bridge\":3585,") != NULL, "VEIP service bridge, not LAN 1's GEM-less bridge");
+	OK(strstr(json, "{\"router_vid\":100,\"double_tagged\":false,\"action\":\"translate\",\"network_vid\":100,"
+		      "\"pcp\":\"copy\",\"gem_by_pcp\":[300,300,300,300,300,300,300,300]}") != NULL, "VLAN 100 via GEM 300");
+	OK(strstr(json, "{\"name\":\"internet\",\"vid\":100,\"device\":\"pon0.100\",\"proto\":\"pppoe\",\"omci\":true,")
+	   != NULL, "internet WAN on pon0.100, passed by the OLT");
+	free(json);
+
+	/* no bridge has a GEM port yet: the configured router UNI, as before */
+	setup(ctx, 1);
+	req(ctx, MT_CREATE, true, 45, 0x0101, (uint8_t[]){ 0, 0, 0, 0x80, 0, 0x14, 0, 2, 0, 0x0f }, 10);
+	req(ctx, MT_CREATE, true, 47, 0x0101, (uint8_t[]){ 1, 1, 1, 1, 1, 1, 0, 0, 0, 1 }, 10);
+	req(ctx, MT_CREATE, true, 45, 0x0e01, (uint8_t[]){ 0, 0, 0, 0x80, 0, 0x14, 0, 2, 0, 0x0f }, 10);
+	req(ctx, MT_CREATE, true, 47, 0x0e01, (uint8_t[]){ 0x0e, 0x01, 1, 11, 0x0e, 0x01, 0, 0, 0, 1 }, 10);
+	dp = dp_build(ctx);
+	json = NULL;
+	m = open_memstream(&json, &jlen);
+	dp_json(dp, m);
+	fclose(m);
+	dp_free(dp);
+	OK(strstr(json, "\"uni\":257,\"bridge\":257,") != NULL, "no GEM port anywhere: the configured router UNI");
+	free(json);
+}
+
 /* system() is wrapped; the identity test needs a real mkdir -p */
 int __real_system(const char *c);
 int __real_system_helper(const char *c)
@@ -907,6 +1001,7 @@ int main(int argc, char **argv)
 	test_protocol(&ctx);
 	test_alarms(&ctx);
 	test_provisioning(&ctx, tmp);
+	test_veip_service(&ctx);
 	omci_free(&ctx);
 	test_identity(&ctx, tmp);
 	test_shipped_config(tmp, nontmp);

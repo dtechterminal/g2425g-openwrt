@@ -102,10 +102,24 @@ static const char *rule_action(const struct dp_rule_info *ri)
 	return "modify";
 }
 
-static struct me *bridge_port_of(struct omci_ctx *ctx, uint16_t uni)
+/* a bridge with an ANI-side port (802.1p mapper or GEM interworking TP):
+ * only such a bridge carries the router's traffic to the fibre */
+static bool bridge_has_ani(struct omci_ctx *ctx, uint16_t bridge)
 {
 	for (struct me *m = ctx->head; m; m = m->next)
-		if (m->cls == 47 && (me_uint(m, 2) == 1 || me_uint(m, 2) == 11) && me_uint(m, 3) == uni)
+		if (m->cls == 47 && me_uint(m, 0) == bridge && (me_uint(m, 2) == 3 || me_uint(m, 2) == 5))
+			return true;
+	return false;
+}
+
+/* the UNI-side bridge port (PPTP Ethernet UNI or VEIP) of UNI, or with
+ * uni < 0 of any UNI; with need_ani, only one whose bridge has an ANI port */
+static struct me *bridge_port_of(struct omci_ctx *ctx, int uni, bool need_ani)
+{
+	for (struct me *m = ctx->head; m; m = m->next)
+		if (m->cls == 47 && (me_uint(m, 2) == 1 || me_uint(m, 2) == 11) &&
+		    (uni < 0 || me_uint(m, 3) == (unsigned)uni) &&
+		    (!need_ani || bridge_has_ani(ctx, (uint16_t)me_uint(m, 0))))
 			return m;
 	return NULL;
 }
@@ -370,18 +384,25 @@ struct dp *dp_build(struct omci_ctx *ctx)
 				dp->gem[i].role = G2425G_GEM_BROADCAST;
 		}
 	}
-	/* the first configured router UNI the OLT built a bridge on; failing
-	 * that, any UNI with a bridge port (an OLT that puts the router behind
-	 * the VEIP, e.g. 0x0e01, instead of PPTP 0x0101) */
+	/*
+	 * The router UNI: the first configured one whose bridge also has an
+	 * ANI port (the GEM ports), else any UNI whose bridge has one (an OLT
+	 * that puts the router behind the VEIP, e.g. 0x0e01, instead of the
+	 * configured PPTP). Some OLTs also build a bridge on every LAN port's
+	 * PPTP, with no GEM port and only default drop rules, next to the
+	 * service bridge on the VEIP: such a bridge is never the WAN. Only
+	 * when no bridge has an ANI port yet (provisioning half done), the
+	 * first configured UNI with a bridge port, else any.
+	 */
 	dp->uni = ctx->cfg.nrouter_uni ? ctx->cfg.router_uni[0] : OMCI_ROUTER_UNI_DEFAULT;
-	for (unsigned i = 0; i < ctx->cfg.nrouter_uni && !bp; i++)
-		if ((bp = bridge_port_of(ctx, ctx->cfg.router_uni[i])))
-			dp->uni = ctx->cfg.router_uni[i];
-	for (struct me *m = ctx->head; m && !bp; m = m->next)
-		if (m->cls == 47 && (me_uint(m, 2) == 11 || me_uint(m, 2) == 1)) {
-			bp = m;
-			dp->uni = (uint16_t)me_uint(m, 3);
-		}
+	for (int need_ani = 1; need_ani >= 0 && !bp; need_ani--) {
+		for (unsigned i = 0; i < ctx->cfg.nrouter_uni && !bp; i++)
+			bp = bridge_port_of(ctx, ctx->cfg.router_uni[i], need_ani);
+		if (!bp)
+			bp = bridge_port_of(ctx, -1, need_ani);
+	}
+	if (bp)
+		dp->uni = (uint16_t)me_uint(bp, 3);
 	dp->bridge = bp ? (uint16_t)me_uint(bp, 0) : 0;
 	if (bp)
 		build_vlans(ctx, dp, bp);
