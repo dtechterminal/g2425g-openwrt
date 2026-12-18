@@ -323,6 +323,60 @@ fresh; slotb_stock; sed -i 's/^mtd3: 02200000 00020000 "linux"/mtd3: 02000000 00
 box "slot-B layout with a wrong size" 1 -- -y; says "not the stock G-2425G-A layout"
 check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
 
+echo "=== install.sh: 14 partitions and 24-byte flags (issue #67): diagnostics only"
+# /proc/mtd without mtd14 "data"; the flag record as such a unit has it:
+# w2/w3 0x01000000, bytes 0x18-0x7b erased
+nand14() {	# nand14 A|B W0 W1 W5
+	sed -i '/^mtd14: /d' $T/dev/proc_mtd
+	[ "$1" = B ] && slotb_stock
+	python3 -I - $T/dev/mtd10 $T/dev/mtd11 "$2" "$3" "$4" <<'PY'
+import struct, sys
+for p in sys.argv[1:3]:
+    b = bytearray(open(p, "rb").read())
+    b[0:24] = struct.pack("<6I", int(sys.argv[3]), int(sys.argv[4]), 0x01000000, 0x01000000, 0, int(sys.argv[5]))
+    b[0x18:0x7c] = b"\xff" * (0x7c - 0x18)
+    open(p, "wb").write(b)
+PY
+	SLOTS=$(cat $T/dev/mtd2 $T/dev/mtd3 $T/dev/mtd4 | sha256sum | cut -d' ' -f1)
+	FLAGB=$(sha $T/dev/mtd10)
+}
+nand14_says() {
+	check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+	check "  no flag blocks saved" "[ -z \"\$(ls -d $T/work/flag-save-* 2>/dev/null)\" ]"
+	check "  only bootflag downloaded" "[ \"\$(cat $T/curl.log)\" = 'curl $BASE/bootflag' ]"
+	says "Nothing was written to flash"
+	says "14 flash partitions"
+	says "is not supported yet (issue #67"
+	says "^--- bootflag show"
+	says "^format: w2/w3 hold 0x01000000"
+	says "^format: bytes 0x18-0x7b: flag erased, flagback erased"
+	says "which bootflag does not write yet"
+}
+fresh; cp $T/dev/mtd2 $T/dev/mtd4; nand14 A 0 0 0	# slot B: the other stock image
+box "14 partitions, stock in slot A: diagnostics, refused" 1 -- -y
+nand14_says
+says "running from slot A"
+says "^--- bootflag oneshot-slot1 (dry run)"
+says "w3 image1_is_valid 16777216->16777216"
+fresh; nand14 B 1 1 1
+box "14 partitions, stock in slot B: diagnostics, refused" 1 -- -y
+nand14_says
+says "running from slot B"
+says "^--- bootflag commit-slot0 (dry run)"
+says "change: w0 commit 1->0, w1 next_active 1->0"
+fresh; nand14 A 0 0 0
+printf 'y\ny\n' > $T/ans; IN=$T/ans box "14 partitions: no question is asked, still refused" 1 --
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+check "  no question asked" "! grep -q '\\[y/n\\]' $OUT"
+fresh; sed -i '/^mtd14: /d' $T/dev/proc_mtd
+box "14 partitions with ordinary 0/1 flags: still refused" 1 -- -y
+untouched; says "is not supported yet (issue #67"
+fresh; sed -i -e '/^mtd14: /d' -e 's/^mtd13: 00040000/mtd13: 00080000/' $T/dev/proc_mtd
+box "14 partitions with a wrong size: unknown layout" 1 -- -y; untouched; says "not the stock G-2425G-A layout"
+check "  nothing downloaded" "[ ! -e $T/curl.log ]"
+fresh; sed -i -e '/^mtd13: /d' $T/dev/proc_mtd
+box "14 partitions without riback: unknown layout" 1 -- -y; untouched; says "not the stock G-2425G-A layout"
+
 echo "=== install.sh: local bundle and resume"
 fresh; mkdir -p $T/bundle && cp $D/slotcompose $D/slotwrite $D/bootflag $D/$FACT $T/bundle/
 box "--bundle DIR (no download)" 0 -- -y --bundle $T/bundle

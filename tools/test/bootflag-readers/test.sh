@@ -61,6 +61,13 @@ for v in new old; do
 	eq "bootflag.sh ($v bootflag) reads the flag record" "$(helper_words $T/bf-$v)" "1 1 1 1 3 1 1 "
 done
 eq "bootflag.sh (broken bootflag) says unreadable" "$(helper_words $T/bf-broken)" unreadable
+# issue #67 units hold w2/w3 as 0x01000000: the helper passes the raw values
+# (none of its callers reads w2/w3)
+setw 2 16777216; setw 3 16777216
+for v in new old; do
+	eq "bootflag.sh ($v bootflag): #67 validity words read raw" "$(helper_words $T/bf-$v)" "1 1 16777216 16777216 3 1 1 "
+done
+setw 2 1; setw 3 1
 cp "$T/dev/mtd11" "$T/mtd11.save"
 python3 -I -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(16); f.write(struct.pack('<I',7))" "$T/dev/mtd11"
 for v in new old; do

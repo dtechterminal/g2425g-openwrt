@@ -32,6 +32,17 @@
  *   0x00 w0 commit        0x04 w1 next_active   0x08 w2 image0_is_valid
  *   0x0c w3 image1_is_valid 0x10 w4 boot_fail_num 0x14 w5 active
  *   0x18 ver0[16]  0x28 ver1[16]  0x38 word  0x3c bootbase stamp .. 0x7b
+ *
+ * Issue #67: some G-2425G-A units (14 flash partitions, no "data") have a
+ * bootbase that reads and writes only the first 24 bytes (0x18-0x7b stay
+ * erased) and hold w2/w3 as VALID_BE (0x01000000, bytes 00 00 00 01), which
+ * this tool reads as "valid". show adds two "format:" lines for such a
+ * record (only then: for every other record the output is unchanged).
+ * Every write command still checks its preconditions and prints the record
+ * it would write, keeping each validity word exactly as read (a word it has
+ * to set takes the encoding the other one uses), but refuses to write it,
+ * dry run included (exit 1): writing that format is not supported until it
+ * has been tested on such a unit.
  */
 #define _GNU_SOURCE
 #include "common.h"
@@ -47,11 +58,42 @@
 #define PART_SIZE  0x40000u
 #define BLK        0x20000u
 #define REC        0x7cu
+#define REC24      0x18u          /* what the #67 bootbase reads and writes */
+#define VALID_BE   0x01000000u    /* "valid" as #67 units store w2/w3 */
 
 static const char *wname[6] = {
 	"commit", "next_active", "image0_is_valid", "image1_is_valid",
 	"boot_fail_num", "active",
 };
+
+/* w2/w3: 0 (not valid), 1 or VALID_BE (valid); anything else is unknown */
+static int vset(uint32_t v)
+{
+	return v == 1 || v == VALID_BE;
+}
+
+static int vknown(uint32_t v)
+{
+	return v <= 1 || v == VALID_BE;
+}
+
+/* the value that sets a clear validity word: the other word's encoding */
+static uint32_t vset_like(uint32_t other)
+{
+	return other == VALID_BE ? VALID_BE : 1;
+}
+
+/* a record in the #67 format (either validity word holds VALID_BE) */
+static int rec_be(const uint8_t *r)
+{
+	return le32(r + 0x08) == VALID_BE || le32(r + 0x0c) == VALID_BE;
+}
+
+/* w0..w3 range check of the write commands: w0/w1 0 or 1, w2/w3 vknown() */
+static int word_known(int i, uint32_t v)
+{
+	return i < 2 ? v <= 1 : vknown(v);
+}
 
 static void usage(void)
 {
@@ -429,6 +471,15 @@ int main(int argc, char **argv)
 		print_record("flagback", &pb, bb);
 		printf("records (0x00-0x7b): %s; full block 0: %s\n",
 		       rec_same ? "MATCH" : "DIFFER", blk_same ? "MATCH" : "DIFFER");
+		if (rec_be(bf) || rec_be(bb)) {
+			printf("format: w2/w3 hold 0x%08x (bytes 00 00 00 01), read as "
+			       "valid: the G-2425G-A flag format of issue #67. bootflag "
+			       "does not write it yet.\n", VALID_BE);
+			printf("format: bytes 0x%02x-0x%02x: flag %s, flagback %s\n",
+			       REC24, REC - 1,
+			       all_ff(bf + REC24, REC - REC24) ? "erased" : "in use",
+			       all_ff(bb + REC24, REC - REC24) ? "erased" : "in use");
+		}
 		rc = EX_OK;
 		goto out;
 	}
@@ -442,6 +493,7 @@ int main(int argc, char **argv)
 
 	if (cmd_one) {
 		uint32_t w0 = le32(bf), w1 = le32(bf + 4), w2 = le32(bf + 8);
+		uint32_t w3 = le32(bf + 0x0c), w3n = vset(w3) ? w3 : vset_like(w2);
 		int ok = 1;
 
 		print_record("flag (current)", &pf, bf);
@@ -457,7 +509,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "precondition: w1 next_active = %u, need 0\n", w1);
 			ok = 0;
 		}
-		if (w2 != 1) {
+		if (!vset(w2)) {
 			fprintf(stderr, "precondition: w2 image0_is_valid = %u, need 1\n", w2);
 			ok = 0;
 		}
@@ -473,11 +525,11 @@ int main(int argc, char **argv)
 		}
 		memcpy(nf, bf, BLK);
 		memcpy(nb, bb, BLK);
-		put_le32(nf + 0x04, 1); put_le32(nf + 0x0c, 1); put_le32(nf + 0x10, 0);
-		put_le32(nb + 0x04, 1); put_le32(nb + 0x0c, 1); put_le32(nb + 0x10, 0);
-		printf("change: w1 next_active %u->1, w3 image1_is_valid %u->1, "
+		put_le32(nf + 0x04, 1); put_le32(nf + 0x0c, w3n); put_le32(nf + 0x10, 0);
+		put_le32(nb + 0x04, 1); put_le32(nb + 0x0c, w3n); put_le32(nb + 0x10, 0);
+		printf("change: w1 next_active %u->1, w3 image1_is_valid %u->%u, "
 		       "w4 boot_fail_num %u->0; all other bytes unchanged\n",
-		       w1, le32(bf + 0x0c), le32(bf + 0x10));
+		       w1, w3, w3n, le32(bf + 0x10));
 		print_record("new record", NULL, nf);
 	} else if (cmd_tr) {
 		/* Before sysupgrade rewrites slot B: the next boot tries B once
@@ -491,7 +543,8 @@ int main(int argc, char **argv)
 			ok = 0;
 		}
 		for (int i = 0; i < 6; i++)
-			if (want[i] != ~0u && le32(bf + 4 * i) != want[i]) {
+			if (want[i] != ~0u && (i == 2 || i == 3 ?
+			    !vset(le32(bf + 4 * i)) : le32(bf + 4 * i) != want[i])) {
 				fprintf(stderr, "precondition: w%d %s = %u, need %u (slot B "
 					"committed and running, stock valid)\n", i, wname[i],
 					le32(bf + 4 * i), want[i]);
@@ -533,7 +586,7 @@ int main(int argc, char **argv)
 			ok = 0;
 		}
 		for (int i = 0; i < 4; i++)
-			if (w[i] > 1) {
+			if (!word_known(i, w[i])) {
 				fprintf(stderr, "precondition: w%d %s = %u (expect 0/1)\n",
 					i, wname[i], w[i]);
 				ok = 0;
@@ -542,8 +595,12 @@ int main(int argc, char **argv)
 			fprintf(stderr, "precondition: w4 boot_fail_num = %u > 8\n", w[4]);
 			ok = 0;
 		}
-		if (ok && w[2] == 1) {
-			printf("image0_is_valid already 1, nothing to do\n");
+		if (ok && vset(w[2])) {
+			if (w[2] == 1)
+				printf("image0_is_valid already 1, nothing to do\n");
+			else
+				printf("image0_is_valid already valid (0x%08x), nothing "
+				       "to do\n", w[2]);
 			rc = EX_OK;
 			goto out;
 		}
@@ -556,9 +613,10 @@ int main(int argc, char **argv)
 		}
 		memcpy(nf, bf, BLK);
 		memcpy(nb, bb, BLK);
-		put_le32(nf + 0x08, 1);
-		put_le32(nb + 0x08, 1);
-		printf("change: w2 image0_is_valid 0->1; all other bytes unchanged\n");
+		put_le32(nf + 0x08, vset_like(w[3]));
+		put_le32(nb + 0x08, vset_like(w[3]));
+		printf("change: w2 image0_is_valid 0->%u; all other bytes unchanged\n",
+		       vset_like(w[3]));
 		print_record("new record", NULL, nf);
 	} else if (cmd_c1 || cmd_c0 || cmd_clr) {
 		uint32_t w[6];
@@ -571,7 +629,7 @@ int main(int argc, char **argv)
 			ok = 0;
 		}
 		for (int i = 0; i < 4; i++)
-			if (w[i] > 1) {
+			if (!word_known(i, w[i])) {
 				fprintf(stderr, "precondition: w%d %s = %u (expect 0/1)\n",
 					i, wname[i], w[i]);
 				ok = 0;
@@ -588,7 +646,7 @@ int main(int argc, char **argv)
 					"must run from a booted slot B\n", w[5]);
 				ok = 0;
 			}
-			if (w[2] != 1) {
+			if (!vset(w[2])) {
 				fprintf(stderr, "precondition: w2 image0_is_valid = %u; stock "
 					"slot A must stay valid as the fallback\n", w[2]);
 				ok = 0;
@@ -596,7 +654,7 @@ int main(int argc, char **argv)
 			if (ok && check_slot1_image(&pm, dev_dir, file_mode) < 0)
 				ok = 0;
 		}
-		if (cmd_c0 && w[2] != 1) {
+		if (cmd_c0 && !vset(w[2])) {
 			fprintf(stderr, "precondition: w2 image0_is_valid = %u\n", w[2]);
 			ok = 0;
 		}
@@ -609,18 +667,21 @@ int main(int argc, char **argv)
 		memcpy(nb, bb, BLK);
 		if (cmd_c1 || cmd_c0) {
 			uint32_t s = cmd_c1 ? 1 : 0;
+			uint32_t w3n = vset(w[3]) ? w[3] : vset_like(w[2]);
 			uint8_t *b[2] = { nf, nb };
+			char w3msg[40] = "";
 			for (int k = 0; k < 2; k++) {
 				put_le32(b[k] + 0x00, s);
 				put_le32(b[k] + 0x04, s);
 				if (cmd_c1)
-					put_le32(b[k] + 0x0c, 1);
+					put_le32(b[k] + 0x0c, w3n);
 				put_le32(b[k] + 0x10, 0);
 			}
+			if (cmd_c1)
+				snprintf(w3msg, sizeof(w3msg), ", w3 image1_is_valid ->%u", w3n);
 			printf("change: w0 commit %u->%u, w1 next_active %u->%u, w4 "
 			       "boot_fail_num %u->0%s; all other bytes unchanged\n",
-			       w[0], s, w[1], s, w[4],
-			       cmd_c1 ? ", w3 image1_is_valid ->1" : "");
+			       w[0], s, w[1], s, w[4], w3msg);
 		} else {
 			if (w[4] == 0) {
 				printf("boot_fail_num already 0, nothing to do\n");
@@ -661,12 +722,12 @@ int main(int argc, char **argv)
 		}
 		close(fd);
 		for (int i = 0; i < 4; i++)
-			if (le32(nf + 4 * i) > 1) {
+			if (!word_known(i, le32(nf + 4 * i))) {
 				fprintf(stderr, "refuse: saved w%d %s = %u (expect 0/1)\n",
 					i, wname[i], le32(nf + 4 * i));
 				ok = 0;
 			}
-		if (le32(nf + 8) != 1 && le32(nf + 0xc) != 1) {
+		if (!vset(le32(nf + 8)) && !vset(le32(nf + 0xc))) {
 			fprintf(stderr, "refuse: saved record marks no image valid\n");
 			ok = 0;
 		}
@@ -691,6 +752,15 @@ int main(int argc, char **argv)
 		print_record("to restore", NULL, nf);
 	}
 
+	/* #67 format: preconditions checked and the new record printed above,
+	 * but nothing is saved or written (dry run included) */
+	if (rec_be(bf) || rec_be(bb) || rec_be(nf)) {
+		fprintf(stderr, "refuse: this flag record uses the 0x%08x validity "
+			"encoding of issue #67, which bootflag does not write yet. "
+			"Nothing changed.\n", VALID_BE);
+		rc = EX_REFUSE;
+		goto out;
+	}
 	if (!do_write) {
 		if (needs_save && save_dir) {
 			if (save_block(save_dir, "flag", bf) < 0 ||

@@ -59,6 +59,13 @@ on. The tools refuse to run on any other layout.
    restart. Nothing else is written. Run the same command again after the
    restart; slot A's stock may be an older version. Unplug the fibre first:
    on a live fibre the provider can write its firmware into slot B again.
+
+   Some G-2425G-A units show 14 partitions in `/proc/mtd` (no `mtd14 "data"`)
+   and keep a 24-byte boot-flag record whose "valid" words read `0x01000000`
+   (issue #67). They are not supported yet. On such a unit the installer
+   downloads only `bootflag`, prints `/proc/mtd`, `bootflag show` and the dry
+   run of the flag change it would make, and stops. Nothing is written, not
+   even the boot flags. Please post that output in issue #67.
 3. It downloads `slotcompose`, `slotwrite`, `bootflag` and the factory image, each
    checked against a SHA-256 pinned inside `install.sh`.
 4. `slotcompose` checks slot A and builds the slot-B image in `/tmp`. The Nokia

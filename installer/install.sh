@@ -34,6 +34,12 @@
 # (bootflag commit-slot0, the old flag blocks saved and printed) and restart;
 # run it again after the restart.
 #
+# G-2425G-A units with 14 flash partitions (no mtd14 "data") and 24-byte
+# boot flags (issue #67) are recognised but not supported yet: the installer
+# downloads only bootflag, prints read-only diagnostics (/proc/mtd,
+# "bootflag show" and the dry run of the flag change it would make) and
+# stops. Nothing is written, not even the boot flags.
+#
 # Slot A (stock), the bootloader and the calibration partitions (ri, bosa,
 # romfile) are never written. Until you choose "Keep OpenWrt" in the web UI,
 # any restart, or 15 minutes without that, brings the stock firmware back.
@@ -187,6 +193,10 @@ EXPECT_B=$(printf '%s\n' "$EXPECT" | sed \
 	-e 's/^mtd2: 02200000 00020000 "linux"$/mtd2: 02200000 00020000 "image0"/' \
 	-e 's/^mtd3: ROOTFS 00020000 "rootfs"$/mtd3: 02200000 00020000 "linux"/' \
 	-e 's/^mtd4: 02200000 00020000 "image1"$/mtd4: ROOTFS 00020000 "rootfs"/')
+# The same flash without mtd14 "data" (issue #67): recognised, not supported yet
+EXPECT14=$(printf '%s\n' "$EXPECT" | sed '/^mtd14: /d')
+EXPECT14_B=$(printf '%s\n' "$EXPECT_B" | sed '/^mtd14: /d')
+NAND14=0
 [ -r "$PROC_MTD" ] || die "cannot read $PROC_MTD."
 have=$(grep '^mtd' "$PROC_MTD" | sed 's/^\(mtd[34]: \)[0-9a-f]\{8\}\( 00020000 "rootfs"\)$/\1ROOTFS\2/')
 if [ "$have" = "$EXPECT" ]; then
@@ -194,6 +204,12 @@ if [ "$have" = "$EXPECT" ]; then
 	rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
 elif [ "$have" = "$EXPECT_B" ]; then
 	RUNNING=B
+	rootfs=$(sed -n 's/^mtd4: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+elif [ "$have" = "$EXPECT14" ]; then
+	RUNNING=A NAND14=1
+	rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+elif [ "$have" = "$EXPECT14_B" ]; then
+	RUNNING=B NAND14=1
 	rootfs=$(sed -n 's/^mtd4: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
 else
 	say "This box's $PROC_MTD:"
@@ -205,7 +221,9 @@ rootfs_dec=$(printf '%d' "0x$rootfs")
 if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((0x2200000)) ]; then
 	die "unexpected stock rootfs size 0x$rootfs."
 fi
-if [ "$RUNNING" = A ]; then
+if [ "$NAND14" = 1 ]; then
+	say "flash layout: G-2425G-A with 14 partitions (no mtd14 \"data\"), running from slot $RUNNING"
+elif [ "$RUNNING" = A ]; then
 	say "flash layout: stock G-2425G-A (15 partitions, slot A = mtd2 \"linux\", slot B = mtd4 \"image1\")"
 else
 	say "flash layout: stock G-2425G-A running from slot B (slot A = mtd2 \"image0\", slot B = mtd3 \"linux\")"
@@ -214,7 +232,7 @@ fi
 # Something mounted over a flash node, such as /dev/null bound over
 # /dev/mtd4 to keep the ISP from rewriting slot B while stock runs, would
 # swallow or block the write (slotwrite refuses it). Undo it first.
-if [ "$TEST" != 1 ]; then
+if [ "$TEST" != 1 ] && [ "$NAND14" = 0 ]; then
 	for _ in 1 2 3; do
 		for m in $(sed -n 's|^[^ ]* \(/dev/mtd[a-z]*[0-9]*\) .*|\1|p' /proc/mounts); do
 			umount "$m" 2>/dev/null && say "removed a mount over $m"
@@ -246,6 +264,7 @@ if [ -z "$BUNDLE" ] && [ -f "$WORK/$FACTORY" ]; then
 fi
 [ -n "$BUNDLE" ] && need_kb=$(( need_kb - SIZE_factory / 1024 ))
 [ "$RUNNING" = B ] && need_kb=2048	# the tools only: no image is written
+[ "$NAND14" = 1 ] && need_kb=2048	# bootflag only: diagnostics
 if [ -n "$FREE_KB" ]; then
 	free_kb=$FREE_KB
 else
@@ -306,9 +325,36 @@ fetch() {	# fetch NAME -> $WORK/NAME, verified
 
 files='slotcompose slotwrite bootflag'
 [ "$RUNNING" = A ] && files="$files $FACTORY"
+[ "$NAND14" = 1 ] && files=bootflag
 for f in $files; do
 	fetch "$f"
 done
+
+# ---- issue #67: 14 partitions, 24-byte flags: read-only diagnostics, stop --
+if [ "$NAND14" = 1 ]; then
+	chmod 755 "$WORK/bootflag"
+	BF=$WORK/bootflag
+	step "Read-only diagnostics for this G-2425G-A variant"
+	say "Nothing below writes to flash: bootflag show reads the boot flags and"
+	say "the bootflag command without --write is a dry run."
+	say ""
+	say "--- $PROC_MTD"
+	cat "$PROC_MTD"
+	say ""
+	say "--- bootflag show"
+	"$BF" show $BFLAGS 2>&1
+	say "(exit code $?)"
+	if [ "$RUNNING" = B ]; then
+		dry=commit-slot0
+	else
+		dry=oneshot-slot1
+	fi
+	say ""
+	say "--- bootflag $dry (dry run)"
+	"$BF" $dry $BFLAGS 2>&1
+	say "(exit code $?)"
+	die "this G-2425G-A has 14 flash partitions (no mtd14 \"data\") and is not supported yet (issue #67 on the project's GitHub page). Please post the diagnostics above in that issue."
+fi
 chmod 755 "$WORK/slotcompose" "$WORK/slotwrite" "$WORK/bootflag"
 SC=$WORK/slotcompose SW=$WORK/slotwrite BF=$WORK/bootflag
 
