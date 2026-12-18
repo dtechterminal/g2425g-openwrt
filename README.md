@@ -169,8 +169,8 @@ drops.
   them if your provider registered a different ONT.
 - After a power cut the router reloads the optics' laser calibration from the box's own
   factory data; nothing is written to flash.
-- It needs the box's usual optics (UX3320S0); with other optics Settings › Internet says so
-  and the laser stays off.
+- It works with the box's usual optics: UX3320S0, and UX3320B1 (optics whose chip ID reads
+  blank). With other optics Settings › Internet says so and the laser stays off.
 
 [GPON notes](notes/research/gpon.md).
 
