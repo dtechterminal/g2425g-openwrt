@@ -15,12 +15,15 @@
 #    packaged. Package g2425g-dxs-firmware installs the owner's own copies.
 #  - only the DXS path is packaged (no Le9642/ProSLIC packages);
 #  - patches 002-007 and src/en75xx-looptest.c come from the 2026-12-01
-#    bring-up on the box (fxs.md §9).
+#    bring-up on the box (fxs.md §9);
+#  - patch 008: a DXS with more FXS channels than the DT describes (the
+#    2-channel chip on some G-2425G-A units, issue #76) drives the
+#    described line and keeps the others powered down.
 #
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=en75xx-voip
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 
 include $(CURDIR)/airoha-voip.mk
 

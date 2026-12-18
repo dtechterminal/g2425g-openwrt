@@ -1,0 +1,145 @@
+en75xx-slic-dxs: accept a chip with more FXS channels than the DTS.
+
+Some Nokia G-2425G-A units carry the 2-channel DXS (ROM "HW 0xb ... 2 FXS")
+on a board that wires one line, and the bridge refused them with "DXS has
+2 FXS; DTS describes 1" (-ENODEV), so the phone port never came up
+(g2425g-openwrt issue #76).
+
+Keep refusing a chip with fewer channels than airoha,pcm-channels lists,
+or more than the bridge handles (DXS_LINES). A chip with more drives only
+the described lines and says so. The other channels get no PCM slot, no
+hook events and no /dev node. TAPI starts them disabled and the BBD
+calibration leaves them so; in voice mode the bridge opens each one and
+sets IFX_TAPI_LINE_FEED_DISABLED again (no feed, no ringing voltage), and
+dxs_shutdown() disables it once more. Line faults reported on an unused
+channel are logged and do not mark the port faulty. Firmware identity
+checks compare against the chip's own channel count, and the line's SLIC
+name follows the chip (PEF32002 for 2 channels).
+
+--- a/src/en75xx_slic_dxs.c
++++ b/src/en75xx_slic_dxs.c
+@@ -63,7 +63,8 @@ struct en75xx_dxs {
+ 	struct mutex lock;
+ 	IFX_TAPI_PCM_IF_CFG_t pcm_cfg;
+ 	unsigned int index;
+-	unsigned int count;
++	unsigned int count;		/* FXS lines in the DTS (airoha,pcm-channels) */
++	unsigned int chip_count;	/* FXS channels the chip reports, >= count */
+ 	bool basic;
+ 	bool started;
+ 	bool stopping;
+@@ -270,6 +271,11 @@ static void dxs_events(struct work_struct *work)
+ 			dxs->line[event.ch].ringing = false; /* TAPI ring trip stops ringing */
+ 		} else if (event.id == IFX_TAPI_EVENT_FXS_ONHOOK && event.ch < dxs->count) {
+ 			dxs->line[event.ch].hook = false;
++		} else if ((event.id & 0xffff0000) == IFX_TAPI_EVENT_TYPE_FAULT_LINE &&
++			   event.ch >= dxs->count && event.ch < dxs->chip_count) {
++			/* a channel the board does not wire: its line feed is off */
++			dev_info_ratelimited(dxs->dev, "DXS fault event %#x on unused channel %u; ignored\n",
++					     event.id, event.ch);
+ 		} else if ((event.id & 0xffff0000) == IFX_TAPI_EVENT_TYPE_FAULT_HW ||
+ 			   (event.id & 0xffff0000) == IFX_TAPI_EVENT_TYPE_FAULT_LINE) {
+ 			dxs->faults = event.id;
+@@ -301,7 +307,8 @@ static void dxs_shutdown(struct en75xx_dxs *dxs)
+ 
+ 	WRITE_ONCE(dxs->stopping, true);
+ 	cancel_delayed_work_sync(&dxs->events);
+-	for (i = 0; i < dxs->count; i++) {
++	/* all of line[]: unused channels hold a handle too (dxs_park_unused) */
++	for (i = 0; i < DXS_LINES; i++) {
+ 		struct en75xx_dxs_line *line = &dxs->line[i];
+ 		if (line->voice) {
+ 			en75xx_voice_unregister_line(line->voice);
+@@ -421,6 +428,35 @@ static int dxs_configure_pcm(struct en75xx_dxs *dxs)
+ 	return 0;
+ }
+ 
++/*
++ * Channels the chip has but the DTS does not describe get no PCM slot, no
++ * hook events and no /dev node. TAPI starts every channel disabled and the
++ * BBD calibration returns it there; set it again, so that the unwired line
++ * has no feed and no ringing voltage whatever the firmware did. The handle
++ * stays open, and dxs_shutdown() disables it once more.
++ */
++static int dxs_park_unused(struct en75xx_dxs *dxs)
++{
++	unsigned int i;
++	int ret;
++
++	for (i = dxs->count; i < dxs->chip_count; i++) {
++		struct en75xx_dxs_line *line = &dxs->line[i];
++		char name[24];
++
++		snprintf(name, sizeof(name), "dxs%u", (dxs->index + 1) * 10 + i + 1);
++		line->dxs = dxs;
++		line->handle = ifx_tapi_kopen(name);
++		if (!line->handle)
++			return -ENODEV;
++		ret = dxs_scalar(dxs, line->handle, IFX_TAPI_LINE_FEED_SET, IFX_TAPI_LINE_FEED_DISABLED);
++		if (ret)
++			return ret;
++		dev_info(dxs->dev, "FXS %u: not in the DTS; unused, line feed disabled\n", i);
++	}
++	return 0;
++}
++
+ /* This stage only uses control/mailbox commands. No BBD or linefeed. */
+ static int dxs_boot_firmware(struct en75xx_dxs *dxs, const struct firmware *fw)
+ {
+@@ -432,17 +468,26 @@ static int dxs_boot_firmware(struct en75xx_dxs *dxs, const struct firmware *fw)
+ 	if (ret)
+ 		return ret;
+ 	dev_info(dxs->dev, "DXS ROM: HW %#x FW %#x, %u FXS\n", hw, version, count);
+-	if (count != dxs->count) {
++	/*
++	 * Fewer channels than the DTS describes cannot work. More is fine:
++	 * some Nokia G-2425G-A units carry the 2-channel chip with only one
++	 * line wired. The extra channels stay unused (dxs_park_unused()).
++	 */
++	if (count < dxs->count || count > DXS_LINES) {
+ 		dev_err(dxs->dev, "DXS has %u FXS; DTS describes %u\n", count, dxs->count);
+ 		return -ENODEV;
+ 	}
++	if (count > dxs->count)
++		dev_info(dxs->dev, "DXS has %u FXS; DTS describes %u: using %u, the rest stay unused with the line feed disabled\n",
++			 count, dxs->count, dxs->count);
++	dxs->chip_count = count;
+ 	ret = en75xx_dxs_kernel_firmware(dxs->index, fw->data, fw->size);
+ 	if (ret)
+ 		return ret;
+ 	ret = en75xx_dxs_kernel_version(dxs->index, &hw, &version, &count);
+ 	if (ret)
+ 		return ret;
+-	if (count != dxs->count)
++	if (count != dxs->chip_count)
+ 		return -ENODEV;
+ 	dxs->loaded_fw = version;
+ 	dev_info(dxs->dev, "DXS firmware running: HW %#x FW %#x, %u FXS\n", hw, version, count);
+@@ -463,7 +508,7 @@ static int dxs_verify_firmware(struct en75xx_dxs *dxs, const char *stage)
+ 	}
+ 	dev_info(dxs->dev, "DXS %s: HW %#x FW %#x, %u FXS (expected FW %#x)\n",
+ 		 stage, hw, version, count, dxs->loaded_fw);
+-	if (version != dxs->loaded_fw || count != dxs->count) {
++	if (version != dxs->loaded_fw || count != dxs->chip_count) {
+ 		dev_err(dxs->dev, "DXS %s: firmware identity changed; stopping bring-up\n", stage);
+ 		return -EIO;
+ 	}
+@@ -721,6 +766,9 @@ static int en75xx_dxs_probe(struct platform_device *pdev)
+ 		release_firmware(fw);
+ 		return 0;
+ 	}
++	ret = dxs_park_unused(dxs);
++	if (ret)
++		goto fail;
+ 	ret = dxs_configure_pcm(dxs);
+ 	if (ret)
+ 		goto fail;
+@@ -745,7 +793,7 @@ static int en75xx_dxs_probe(struct platform_device *pdev)
+ 		line->notified_hook = line->hook;
+ 		line->voice = en75xx_voice_register_line(dev, dxs->pcm, line->pcm_channel,
+ 						   dxs->index * DXS_LINES + i,
+-						   count == 2 ? "PEF32002" : "PEF32001",
++						   dxs->chip_count == 2 ? "PEF32002" : "PEF32001",
+ 						   hardware_tones ? &dxs_tone_slic_ops :
+ 						   &dxs_slic_ops, line);
+ 		if (IS_ERR(line->voice)) {

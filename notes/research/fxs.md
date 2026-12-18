@@ -35,6 +35,7 @@ Status tags:
 | Fact | Status | Evidence |
 |---|---|---|
 | PEF32001 ("DUSLIC XS"), 1 FXS | [V] | hcfg `POTS.0.SOLUTION PEF32001` (board-hardware.md §9). `drv_dxs.ko` modinfo `description=DUSLIC XS device driver`. `spi.ko` strings `Intel chip SLIC_CHIP_PEF32001_A1V1/A2V1 found!` |
+| Some G-2425G-A units carry a 2-channel DXS | [V] | Issue #76: the ROM reports `HW 0xb FW 0x2000000, 2 FXS` (the owner's unit: `HW 0xc`, 1 FXS). The DT describes one line (TEL1; TEL2 is not fitted). Since en75xx-voip r9 (patch 008) the bridge drives the line the DT describes and keeps the other channel unused with its line feed disabled; it still refuses a chip with fewer channels than the DT. |
 | DC/DC topology IBB12 | [V] | `usr/exe/mtk_voice`: for PartNumber `3FE48300AC/BC/EC` it runs `insmod drv_dxs.ko major=93 dcdc_type="IBB12"`. Our unit is 3FE48300EC (hcfg 3FE48300ECAA). |
 | Stock driver versions | [V] | drv_dxs 1.0.0.4 (`@(#)IFX DUSLIC XS device driver, version 1.0.0.4`, configure `--enable-chip-v1_4 --with-max-devices=2 --enable-dcdc-hw=CIBB12 --disable-proc`). TAPI `4.14.0.3` (`--enable-tapi4`). LL interface string `1.4.8.2`. IFXOS 1.5.19. All built for MTK SDK 4.0 / Linux 3.18.21. |
 
