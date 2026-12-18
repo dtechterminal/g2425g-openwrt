@@ -115,6 +115,32 @@ ok(index(sp.files['pjsip.conf'], 'type=registration') < 0, 'softphone-only: no r
 let ac = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), { ...stock, etcdir: "/var/etc/g2425g-voice/asterisk" }).files["asterisk.conf"];
 ok(match(ac, /^\[directories\]\n/) && !match(ac, /\(!\)/), "asterisk.conf: [directories] is a real section, not a template");
 ok(index(ac, "astetcdir => /var/etc/g2425g-voice/asterisk\n") >= 0 && index(ac, "astetcdir => /etc/asterisk") < 0, "asterisk.conf: astetcdir points at the generated dir");
+/* issue #78: one active [directories] (the stock template and its preamble
+ * gone), every path from g2425g.voice, the other stock sections kept */
+function dirs_ok(text, what) {
+	let secs = match(text, /^[ \t]*\[[^\]]*\][^\n]*/g) ?? [];
+	let d = filter(secs, (m) => match(m[0], /directories/));
+
+	ok(length(d) == 1 && d[0][0] == '[directories]', `${what}: exactly one active [directories] section`);
+	ok(!match(text, /\(!\)/), `${what}: no template marker left`);
+	ok(length(match(text, /^astetcdir[ \t]*=>/g) ?? []) == 1 &&
+		index(text, `\nastetcdir => ${voice.ETC_DIR}\n`) >= 0, `${what}: astetcdir is voice.ETC_DIR`);
+	ok(index(text, `\nastmoddir => ${voice.MODULE_DIR}\n`) >= 0, `${what}: astmoddir is voice.MODULE_DIR`);
+	ok(index(text, `\nastrundir => ${replace(voice.ASTERISK_CTL, /\/[^\/]*$/, '')}\n`) >= 0, `${what}: astrundir holds voice.ASTERISK_CTL`);
+	ok(!match(text, /^ast(cache|varlib|db|key|data|agi|spool|log|sbin)dir/), `${what}: the other directories stay at the package defaults`);
+	/* the [directories] lines come before the next section */
+	let body = split(text, '[directories]\n')[1] ?? '';
+	ok(index(split(body, '\n[')[0], `astetcdir => ${voice.ETC_DIR}`) >= 0, `${what}: astetcdir is inside [directories]`);
+}
+let ar = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), { ...stock, etcdir: null });
+dirs_ok(ar.files['asterisk.conf'], 'asterisk.conf from the Asterisk 23 stock file');
+ok(index(ar.files['asterisk.conf'], '\n[options]\n') >= 0 && match(ar.files['asterisk.conf'], /^documentation_language = en_US/), 'asterisk.conf: the stock [options] kept');
+let an = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)), { ...stock, stock_asterisk: null }).files['asterisk.conf'];
+dirs_ok(an ?? '', 'asterisk.conf without a stock file');
+let au = voice.render(json(fs.readfile(`${dir}/fixtures/basic.json`)),
+	{ ...stock, stock_asterisk: '[directories]\nastetcdir => /var/etc/g2425g-voice/asterisk\n\n[options]\nverbose = 3\n' }).files['asterisk.conf'];
+dirs_ok(au, 'asterisk.conf from a stock file already edited by hand');
+ok(index(au, '[options]\nverbose = 3\n') >= 0, 'asterisk.conf: a hand-edited [options] kept');
 ok(index(sp.files['modules.conf'], 'noload=res_pjsip_outbound_registration.so') >= 0, 'softphone-only: outbound registration not loaded');
 ok(index(sp.files['extensions.conf'], 'exten => 200,1,Dial(EN75XX/0,30)') >= 0, 'softphone dials 200 to ring the handset');
 ok(index(sp.files['extensions.conf'], 'exten => 100,1,Dial(PJSIP/softphone,30)') >= 0, 'handset dials 100 to ring the softphone');

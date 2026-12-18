@@ -7,7 +7,8 @@
 // /etc/config/g2425g-voice into ETCDIR (tmpfs):
 //   pjsip.conf extensions.conf en75xx.conf rtp.conf modules.conf http.conf
 //   cdr.conf cdr_custom.conf                     (generated; the call log)
-//   indications.conf asterisk.conf               (stock file, one line changed)
+//   indications.conf                             (stock file, one line changed)
+//   asterisk.conf     (our [directories], the stock file's other sections)
 //   every other /etc/asterisk/*.conf              (symlink to the stock file)
 // /etc/init.d/g2425g-voice runs Asterisk with "-C ETCDIR/asterisk.conf".
 // /etc/asterisk itself is never written.
@@ -529,8 +530,13 @@ if (ids) {
 
 for (let name, text in r.files) {
 	let path = `${ETCDIR}/${name}`;
+	let st = fs.lstat(path);
 
-	if (fs.readfile(path) == text && fs.lstat(path)?.type == 'file')
+	/* same text, owner and mode: keep. A file written before the voice
+	 * add-on made the asterisk user is root's (0600) and Asterisk, which
+	 * runs as that user, could not read it: write it again */
+	if (st?.type == 'file' && (st.mode & 0777) == 0600 && (!ids || (st.uid == ids[0] && st.gid == ids[1])) &&
+	    fs.readfile(path) == text)
 		continue;
 
 	fs.unlink(path);
