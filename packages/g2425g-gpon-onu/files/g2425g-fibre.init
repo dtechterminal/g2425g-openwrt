@@ -37,7 +37,14 @@ start_service() {
 }
 
 stop_service() {
+	local msg
 	/usr/sbin/g2425g-gpon-onu disarm >/dev/null 2>&1
+	# a driver halt is sticky until the ONU driver is reloaded: a stop (so
+	# also a restart) unloads a halted ONU, and the next start loads it
+	# from the beginning, as at boot. procd's respawn of the keeper does
+	# not come here, so only a person (or an identity change) clears it.
+	msg=$(/usr/sbin/g2425g-gpon-onu clear-halt 2>&1) || msg="halt not cleared: ${msg:-g2425g-gpon-onu failed}"
+	[ -z "$msg" ] || logger -t g2425g-fibre "$msg"
 }
 
 id_sum() {

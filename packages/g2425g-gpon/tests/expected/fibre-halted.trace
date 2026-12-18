@@ -54,6 +54,6 @@ devmem 0x1fbf0204 32
 logger -t g2425g-fibre ONU identity: ri
 ip link set pon0 up
 omci running
-logger -t g2425g-fibre ONU halted: test; laser off until the service restarts
+logger -t g2425g-fibre ONU halted: test; laser off until the fibre service is restarted (@bin/g2425g-fibre restart)
 == output
 == exit 0

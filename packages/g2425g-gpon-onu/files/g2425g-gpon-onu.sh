@@ -9,6 +9,8 @@
 #   g2425g-gpon-onu arm        fibre plugged, downstream in sync: allow O3..O5
 #   g2425g-gpon-onu disarm     laser off, back to O2 (stays loaded)
 #   g2425g-gpon-onu halt       sticky emergency stop (until unload)
+#   g2425g-gpon-onu clear-halt if the ONU is halted: unload (the next load
+#                              starts afresh); else nothing
 #   g2425g-gpon-onu status     ONU and optics status
 #   g2425g-gpon-onu unload     laser off, remove the ONU modules
 #
@@ -117,7 +119,7 @@ arm() {
 	txdis_gpio_ok || die "GPIO21 is not driven high before arming: refusing"
 	[ "$(onu_field synced)" = 1 ] || die "downstream is not in sync: refusing"
 	[ "$(onu_field identity_loaded)" = 1 ] || die "no identity loaded: refusing"
-	[ "$(onu_field halted)" = 0 ] || die "ONU halted ($(onu_field halt_reason)): unload and reload"
+	[ "$(onu_field halted)" = 0 ] || die "ONU halted ($(onu_field halt_reason)): restart the fibre service (or unload and load)"
 	[ "$(onu_field laser)" = off ] || die "laser reported on while disarmed: refusing"
 	mark "arm"
 	echo 1 > "$d/arm" || die "arm refused (see dmesg)"
@@ -141,6 +143,19 @@ halt() {
 	mark "halt"
 	echo 1 > "$d/halt"
 	onu_status | grep -E '^(halted|halt_reason|laser)='
+}
+
+# A halt is sticky until the driver is reloaded (onu-ctl.h): unload a
+# halted ONU, so that the next load (the fibre service's start) runs it
+# from the beginning with every gate and the dark check, as at boot. The
+# one line it prints says what it did; nothing when the ONU is not halted.
+clear_halt() {
+	local why
+	[ "$(onu_field halted)" = 1 ] || return 0
+	why=$(onu_field halt_reason)
+	mark "clear halt"
+	unload >/dev/null
+	echo "halt cleared (${why:-no reason given}): ONU driver unloaded, the next start loads it afresh"
 }
 
 unload() {
@@ -170,7 +185,8 @@ case "$1" in
 	arm) arm ;;
 	disarm) disarm ;;
 	halt) halt ;;
+	clear-halt) clear_halt ;;
 	unload) unload ;;
 	status|"") status ;;
-	*) sed -n '2,20p' "$0"; exit 1 ;;
+	*) sed -n '2,22p' "$0"; exit 1 ;;
 esac

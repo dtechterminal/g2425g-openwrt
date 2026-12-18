@@ -33,6 +33,7 @@ mkdir -p "$B/lib"
 fake "$pkg/files/g2425g-gpon.sh" "$B/g2425g-gpon"
 fake "$onu/files/g2425g-gpon-onu.sh" "$B/g2425g-gpon-onu"
 fake "$onu/files/g2425g-fibre.sh" "$B/g2425g-fibre"
+fake "$onu/files/g2425g-fibre.init" "$tmp/fibre.init"
 [ -f "$pkg/files/gpon.sh" ] && fake "$pkg/files/gpon.sh" "$B/lib/gpon.sh"
 printf '#!/bin/sh\necho "omci $*" >> %s/trace\n' "$F" > "$B/g2425g-omci"
 
@@ -77,6 +78,7 @@ insmod() {
 }
 rmmod() {
 	echo "rmmod $*" >> "$F/trace"
+	[ "$1" = "$RMMOD_FAIL" ] && return 1
 	grep -v "^$1 " "$F/modules" > "$F/modules.new"; mv "$F/modules.new" "$F/modules"
 	case $1 in
 	ux3320) rm -rf "$F/sys/bus/i2c/drivers/ux3320b1" ;;
@@ -103,6 +105,8 @@ for t in g2425g-gpon g2425g-gpon-onu; do
 	chmod +x "$B/$t"
 done
 chmod +x "$B/g2425g-omci"
+# g2425g-fibre.init stop_service, run as a tool of its own
+{ sed -n '/^stop_service() {/,/^}/p' "$tmp/fibre.init"; echo stop_service; } > "$B/fibre-stop.sh"
 
 # run NAME TOOL ARGS...: a fresh fake root unless KEEP=1
 run() {
@@ -163,7 +167,16 @@ KEEP=1 run onu-arm g2425g-gpon-onu arm
 KEEP=1 run onu-disarm g2425g-gpon-onu disarm
 KEEP=1 run onu-status g2425g-gpon-onu status
 KEEP=1 run onu-halt g2425g-gpon-onu halt
+KEEP=1 run fibre-stop-running fibre-stop
 KEEP=1 run onu-unload g2425g-gpon-onu unload
+
+# a halt is sticky until the driver is reloaded: the fibre service's stop
+# (and so its restart) unloads a halted ONU, and does nothing once unloaded
+KEEP=1 ONU_HALTED=1 run onu-load-halted g2425g-gpon-onu load
+KEEP=1 run fibre-stop-halted fibre-stop
+KEEP=1 run fibre-stop-unloaded fibre-stop
+KEEP=1 ONU_HALTED=1 run onu-load-halted g2425g-gpon-onu load
+KEEP=1 RMMOD_FAIL=gpon_onu run fibre-stop-rmmod-fails fibre-stop
 
 # g2425g-fibre: a cold start up to the watch loop, and a halted ONU
 mkdir -p "$tmp/rxinit"

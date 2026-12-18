@@ -8,7 +8,8 @@
 #   arms the transmitter. While the ONU is registered (O5) it watches; when
 #   it falls back (TO1, deactivation, lost sync) it re-arms, backing off
 #   after repeated failures. A driver halt (TX fault, over-power) stops the
-#   loop: the laser stays off until the service is restarted.
+#   loop: the laser stays off until the service is restarted (the init
+#   script's stop unloads a halted driver, and the start loads it again).
 #
 # The laser goes on only through the driver's standard G.984 activation, on
 # the OLT's grants, with the unit's own identity.
@@ -104,7 +105,7 @@ ip link set "$GPON_NETDEV" up 2>/dev/null
 fails=0
 while :; do
 	if [ "$(field halted)" = 1 ]; then
-		log "ONU halted: $(field halt_reason); laser off until the service restarts"
+		log "ONU halted: $(field halt_reason); laser off until the fibre service is restarted (/etc/init.d/g2425g-fibre restart)"
 		echo halted > "$STATE/phase"
 		exec sleep 2147483647
 	fi

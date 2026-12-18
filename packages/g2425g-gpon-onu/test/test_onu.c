@@ -71,6 +71,11 @@ struct fake {
 
 	/* counters seen by the controller */
 	u32 mac_bursts, phy_bursts, mac_gem, phy_frames;
+	/*
+	 * next poll only: this many of the MAC's bursts land between the
+	 * PHY read and the MAC read, so the PHY looks that far ahead
+	 */
+	u32 mac_read_lag;
 	u64 ds_frames;
 	u32 int_status;
 	u32 tx_power_uw;	/* 0 = derived from the laser state */
@@ -110,6 +115,8 @@ static int f_dark_check(void *hw, u32 ms, struct onu_dark_result *res)
 	CHECK(F.laser && (F.act == ONU_O1 || F.act == ONU_O2) && !F.mpi_tx);
 	memset(res, 0, sizeof(*res));
 	res->samples = 6;
+	res->mac_tx_bursts = F.mac_bursts;
+	res->phy_tx_bursts = F.phy_bursts;
 	if (F.dark_ret)
 		res->tx_power_uw_max = 1700;
 	return F.dark_ret;
@@ -317,7 +324,8 @@ static void tick(bool synced)
 	r.int_status = F.int_status;
 	F.int_status = 0;
 	r.mpi_tx_stopped = !F.mpi_tx;
-	r.mac_tx_bursts = F.mac_bursts;
+	r.mac_tx_bursts = F.mac_bursts - F.mac_read_lag;
+	F.mac_read_lag = 0;
 	r.mac_tx_gem = F.mac_gem;
 	r.phy_tx_bursts = F.phy_bursts;
 	r.phy_tx_frames = F.phy_frames;
@@ -413,6 +421,7 @@ static struct onu_params params(void)
 		.dark_tx_uw = 50,
 		.tx_power_max_uw = 5000,
 		.burst_slack = 2,
+		.burst_polls = 3,
 		.dark_test_ms = 5000,
 		.dark_live_ms = 1500,
 		.require_dark_test = true,
@@ -730,6 +739,8 @@ static void t_password(void)
 
 static void t_rogue(void)
 {
+	int n;
+
 	setup("rogue: burst counter moves while the laser is off", true);
 	run(500, true, 0);
 	F.mac_bursts++;
@@ -755,8 +766,67 @@ static void t_rogue(void)
 	setup("rogue: PHY bursts the MAC did not schedule", true);
 	to_o5();
 	F.phy_bursts += 50;
-	run(20, true, 1);
+	run(40, true, 1);		/* two polls over the slack: not yet */
+	CHECK(!C.halted && F.laser && C.burst_excess == 50 && C.burst_excess_polls == 2);
+	run(20, true, 1);		/* the third: cut off */
 	CHECK(C.halted && !F.laser);
+	CHECK(!strcmp(C.halt_reason, "PHY sent more bursts than the MAC scheduled"));
+
+	/* the old per-poll check allowed slack + 1/16 of the MAC's bursts */
+	setup("rogue: a trickle of unscheduled PHY bursts adds up", true);
+	to_o5();
+	for (n = 0; n < 6 && !C.halted; n++) {
+		F.phy_bursts++;
+		run(20, true, 20);
+	}
+	CHECK(C.halted && !F.laser && n == 5);	/* excess 3, 4, 5: halt */
+
+	/* issue #73: the PHY read late under traffic, the counters agree */
+	setup("burst check: a read that sees the PHY ahead once does not halt", true);
+	to_o5();
+	for (n = 0; n < 50; n++) {
+		F.mac_read_lag = n % 2 ? 0 : 15;
+		run(20, true, 20);
+	}
+	CHECK(!C.halted && F.laser && C.burst_excess == 0 && C.burst_excess_max == 15);
+	F.mac_read_lag = 15;
+	run(20, true, 20);
+	F.mac_read_lag = 15;
+	run(20, true, 20);
+	CHECK(C.burst_excess_polls == 2);
+	run(20, true, 20);		/* two in a row, then none: still running */
+	CHECK(!C.halted && F.laser && C.burst_excess_polls == 0);
+
+	setup("burst check: an excess at the slack never halts", true);
+	to_o5();
+	F.phy_bursts += 2;
+	run(5000, true, 20);
+	CHECK(!C.halted && F.laser && C.burst_excess == 2);
+
+	/* issue #73: the MAC counter survives a module reload, the PHY one restarts */
+	setup("burst check: counters that differ before laser on", true);
+	F.mac_bursts = 892458;
+	F.phy_bursts = 0;
+	to_o5();
+	run(5000, true, 20);
+	CHECK(!C.halted && F.laser && C.burst_excess == 0);
+	CHECK(C.on_base_valid && C.on_base_mac_bursts == 892458 && C.on_base_phy_bursts == 0);
+
+	/* a new laser-on takes a new baseline: an old excess does not carry over */
+	setup("burst check: each laser-on takes its own baseline", true);
+	to_o5();
+	F.phy_bursts += 2;
+	run(100, true, 20);
+	CHECK(!C.halted && C.burst_excess == 2);
+	onu_ctl_disarm(&C, "test");
+	run(500, true, 0);
+	CHECK(!C.halted && !F.laser && !C.on_base_valid);
+	CHECK(arm() == 0);
+	rx_uo();
+	CHECK(F.laser && C.on_base_valid);
+	F.phy_bursts++;			/* 3 over the first laser-on's baseline */
+	run(1000, true, 20);
+	CHECK(!C.halted && F.laser && C.burst_excess == 1);
 
 	setup("rogue: late burst status", true);
 	to_o5();

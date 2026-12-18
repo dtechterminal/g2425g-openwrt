@@ -51,6 +51,7 @@ static void ctl_laser_off(struct onu_ctl *c, const char *why)
 		ctl_eventf(c, false, "laser off: %s", why);
 	}
 	c->prev_valid = false;
+	c->on_base_valid = false;
 	if (ret && !c->halted)
 		ctl_halt(c, "laser-off readback failed (GPIO21 or optics)");
 }
@@ -243,6 +244,16 @@ static int cb_set_overhead(void *priv, const struct onu_burst_overhead *uo)
 		ctl_halt(c, "dark check failed: light or bursts with no grant (burst enable polarity or stuck laser?)");
 		return -EIO;
 	}
+
+	/*
+	 * The burst baseline: the dark check saw both counters stand still,
+	 * and nothing can move them before MPI TX runs.
+	 */
+	c->on_base_mac_bursts = c->dark.mac_tx_bursts;
+	c->on_base_phy_bursts = c->dark.phy_tx_bursts;
+	c->on_base_valid = true;
+	c->burst_excess = 0;
+	c->burst_excess_polls = 0;
 
 	c->hw->set_serial(c->hw_priv, c->sn);
 	c->hw->mpi_tx(c->hw_priv, true);
@@ -561,6 +572,50 @@ void onu_ctl_rx(struct onu_ctl *c, const u32 w[ONU_PLOAM_WORDS])
 	onu_ploam_rx(&c->pp, w);
 }
 
+/*
+ * Laser on: did the PHY send bursts the MAC did not schedule? Compares the
+ * two counters' growth since the laser went on (onu_ctl.on_base_*), not
+ * one poll's deltas, so a slow trickle of extra bursts adds up too. The
+ * glue reads the PHY counter before the MAC counter and the MAC schedules
+ * a burst before the PHY sends it, so a burst that falls between the two
+ * reads (an interrupt or softirq can sit there for a millisecond or more
+ * under traffic) only makes the MAC look ahead: a read can understate the
+ * excess, never overstate it. burst_slack covers bursts on the wire at the
+ * read, and the excess must last burst_polls polls in a row. A PHY that
+ * really sends unscheduled bursts only adds to the excess, so it is cut
+ * off burst_polls - 1 polls after the excess first passes burst_slack.
+ * Returns false after a halt.
+ */
+static bool ctl_check_bursts(struct onu_ctl *c, const struct onu_readings *r)
+{
+	u32 d_mac, d_phy;
+	s32 excess;
+
+	if (!c->on_base_valid) {
+		/* not reached (the laser-on dark check sets it): start from here */
+		c->on_base_mac_bursts = r->mac_tx_bursts;
+		c->on_base_phy_bursts = r->phy_tx_bursts;
+		c->on_base_valid = true;
+		c->burst_excess_polls = 0;
+	}
+	d_mac = r->mac_tx_bursts - c->on_base_mac_bursts;
+	d_phy = r->phy_tx_bursts - c->on_base_phy_bursts;
+	excess = (s32)(d_phy - d_mac);
+	c->burst_excess = excess;
+	if (excess > c->burst_excess_max)
+		c->burst_excess_max = excess;
+	if (excess <= (s32)c->p.burst_slack) {
+		c->burst_excess_polls = 0;
+		return true;
+	}
+	if (++c->burst_excess_polls < c->p.burst_polls)
+		return true;
+	ctl_eventf(c, false, "burst check: PHY +%u, MAC +%u bursts since laser on, %u polls over %u",
+		   d_phy, d_mac, c->burst_excess_polls, c->p.burst_slack);
+	ctl_halt(c, "PHY sent more bursts than the MAC scheduled");
+	return false;
+}
+
 static void ctl_check_mac(struct onu_ctl *c, const struct onu_readings *r)
 {
 	enum onu_state s = c->pp.state;
@@ -617,14 +672,12 @@ static void ctl_check_mac(struct onu_ctl *c, const struct onu_readings *r)
 		ctl_halt(c, "MAC reported a late or mismatched upstream burst");
 		return;
 	}
+	if (!ctl_check_bursts(c, r))
+		return;
 	if (c->prev_valid) {
 		d_mac = r->mac_tx_bursts - c->prev_mac_bursts;
 		d_phy = r->phy_tx_bursts - c->prev_phy_bursts;
 		d_frames = (u32)(r->ds_frames - c->prev_ds_frames);
-		if (d_phy > d_mac + c->p.burst_slack + d_mac / 16) {
-			ctl_halt(c, "PHY sent more bursts than the MAC scheduled");
-			return;
-		}
 		if (d_mac > d_frames + c->p.burst_slack ||
 		    d_phy > d_frames + c->p.burst_slack) {
 			ctl_halt(c, "more upstream bursts than downstream frames");

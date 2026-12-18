@@ -16,7 +16,8 @@
  *     the last sync gain;
  *   - ONU identity loaded;
  *   - the optics report a calibrated transmitter (fresh read-only check);
- *   - not halted (halt is sticky until the module is reloaded) and the OLT
+ *   - not halted (halt is sticky until the module is reloaded; the fibre
+ *     service's stop and restart do that) and the OLT
  *     has not disabled this ONU (O7, also sticky);
  *   - with require_dark_test, a dark test passed since load (fibre
  *     unplugged, onu_ctl_dark_test());
@@ -29,7 +30,9 @@
  * TO1 expiry, Deactivate_ONU-ID, watchdog expiry, disarm, module unload.
  * Laser off and HALT (sticky) on: O7, rogue indications (upstream counters
  * moving or upstream-sent status while the laser is off, more PHY bursts
- * than MAC bursts, more bursts than downstream frames, late-burst status,
+ * than MAC bursts since the laser went on (by more than burst_slack, for
+ * burst_polls polls in a row), more bursts than downstream frames,
+ * late-burst status,
  * MAC activation state not the one written), optics TX fault or TX power
  * out of range, GPIO21/optics not in the commanded state, an EqD outside
  * the G.984 range, or any hardware error on a laser path.
@@ -66,7 +69,8 @@ struct onu_params {
 	u32 eqd_max;		/* largest acceptable EqD, bits */
 	u32 dark_tx_uw;		/* dark check / laser-off TX power limit */
 	u32 tx_power_max_uw;	/* laser-on TX power limit */
-	u32 burst_slack;	/* allowed PHY-over-MAC bursts per tick */
+	u32 burst_slack;	/* PHY bursts over MAC bursts since laser on, allowed */
+	u32 burst_polls;	/* polls in a row over burst_slack before a halt */
 	u32 dark_test_ms;	/* dark test (fibre unplugged) duration */
 	u32 dark_live_ms;	/* dark check at every O2 -> O3 on the PON */
 	bool require_dark_test;	/* arm only after a passed dark test */
@@ -99,6 +103,8 @@ struct onu_dark_result {
 	u32 bias_ua_max;
 	u32 bursts;		/* PHY + MAC burst counter movement */
 	u32 samples;
+	/* the burst counters at the last sample (they did not move) */
+	u32 mac_tx_bursts, phy_tx_bursts;
 };
 
 /* Hardware, implemented by gpon-onu.c (and by the fake in ../test). */
@@ -184,6 +190,16 @@ struct onu_ctl {
 	bool prev_valid;
 	u32 prev_mac_bursts, prev_phy_bursts;
 	u64 prev_ds_frames;
+
+	/*
+	 * PHY bursts over MAC bursts since the laser went on, against both
+	 * counters as they stood (still) at the laser-on dark check: the MAC
+	 * counter survives a module reload, the PHY one restarts at 0
+	 */
+	bool on_base_valid;
+	u32 on_base_mac_bursts, on_base_phy_bursts;
+	s32 burst_excess, burst_excess_max;
+	u32 burst_excess_polls;	/* polls in a row over burst_slack */
 
 	/* sticky stop */
 	bool halted;

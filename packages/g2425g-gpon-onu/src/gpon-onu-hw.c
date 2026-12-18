@@ -571,12 +571,19 @@ static int hw_laser(void *hw, bool on)
 	return ret ?: ret2;
 }
 
-static int hw_burst_counts(struct gpon_onu *o, u32 *mac, u32 *phy)
+/*
+ * The PHY counters first, then the MAC's (as in onu_read): *mac and *phy
+ * are burst + GEM and burst + frame sums, *mac_bst and *phy_bst the burst
+ * counters alone.
+ */
+static int hw_burst_counts(struct gpon_onu *o, u32 *mac, u32 *phy, u32 *mac_bst, u32 *phy_bst)
 {
 	u32 frames = 0, bursts = 0;
 	int ret = airoha_xpon_phy_get_gpon_tx_counters(o->phy, &frames, &bursts);
 
-	*mac = mac_rd(o, GPON_DBG_TX_BST_CNT) + mac_rd(o, GPON_DBG_TX_GEM_CNT);
+	*mac_bst = mac_rd(o, GPON_DBG_TX_BST_CNT);
+	*mac = *mac_bst + mac_rd(o, GPON_DBG_TX_GEM_CNT);
+	*phy_bst = bursts;
 	*phy = frames + bursts;
 	return ret;
 }
@@ -590,7 +597,7 @@ static int hw_dark_check(void *hw, u32 ms, struct onu_dark_result *res)
 	int ret;
 
 	memset(res, 0, sizeof(*res));
-	ret = hw_burst_counts(o, &mac0, &phy0);
+	ret = hw_burst_counts(o, &mac0, &phy0, &res->mac_tx_bursts, &res->phy_tx_bursts);
 	if (ret)
 		return ret;
 	for (waited = 0; waited < ms; waited += 100) {
@@ -603,7 +610,7 @@ static int hw_dark_check(void *hw, u32 ms, struct onu_dark_result *res)
 		ret = g2425g_ux3320_read_ddm(o->ux, &d);
 		if (ret)
 			return ret;
-		ret = hw_burst_counts(o, &mac1, &phy1);
+		ret = hw_burst_counts(o, &mac1, &phy1, &res->mac_tx_bursts, &res->phy_tx_bursts);
 		if (ret)
 			return ret;
 		res->samples++;
@@ -2098,12 +2105,20 @@ static void onu_read(struct gpon_onu *o, struct onu_readings *r, bool slow)
 		if (r->int_status)
 			mac_wr(o, GPON_INT_STATUS, r->int_status);	/* W1C */
 		r->mpi_tx_stopped = mac_rd(o, GPON_MBI_MPI_STOP) & MPI_TX_STOP;
-		r->mac_tx_bursts = mac_rd(o, GPON_DBG_TX_BST_CNT);
-		r->mac_tx_gem = mac_rd(o, GPON_DBG_TX_GEM_CNT);
+		/*
+		 * The PHY's TX counters before the MAC's: the MAC schedules a
+		 * burst before the PHY sends it, so one that falls between
+		 * the reads makes the MAC look ahead, never the PHY
+		 * (onu-ctl.c ctl_check_bursts). The other way round, an
+		 * interrupt between the reads under traffic made the PHY look
+		 * ahead and halted a healthy ONU (issue #73).
+		 */
 		if (!airoha_xpon_phy_get_gpon_tx_counters(o->phy, &frames, &bursts)) {
 			r->phy_tx_frames = frames;
 			r->phy_tx_bursts = bursts;
 		}
+		r->mac_tx_bursts = mac_rd(o, GPON_DBG_TX_BST_CNT);
+		r->mac_tx_gem = mac_rd(o, GPON_DBG_TX_GEM_CNT);
 		if (!airoha_xpon_phy_get_gpon_rx_counters(o->phy, &rc))
 			r->ds_frames = rc.frames;
 	}
@@ -2239,7 +2254,9 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 		"hw_nat=%u\nhw_nat_flows=%u\nhw_nat_misses=%u\nhw_nat_flushes=%u\n"
 		"optics_valid=%u\ntx_power_uw=%u\nbias_ua=%u\nrx_power_nw=%u\nsoft_tx_disable=%u\n"
 		"tx_disable_gpio=%s\ntx_power_gpio=%s\nint_delay=%u\nguard_bits=%u\n"
-		"cnt_on_mac_bursts=%u\ncnt_on_phy_bursts=%u\ncnt_off_mac_bursts=%u\ncnt_off_phy_bursts=%u\ncnt_off_phy_frames=%u\n",
+		"cnt_on_mac_bursts=%u\ncnt_on_phy_bursts=%u\ncnt_off_mac_bursts=%u\ncnt_off_phy_bursts=%u\ncnt_off_phy_frames=%u\n"
+		"cnt_on_base_valid=%u\ncnt_on_base_mac_bursts=%u\ncnt_on_base_phy_bursts=%u\n"
+		"burst_excess=%d\nburst_excess_max=%d\nburst_excess_polls=%u\nburst_slack=%u\nburst_polls=%u\n",
 		onu_state_name(c->pp.state), c->pp.onu_id, c->pp.eqd, c->omci_gem, c->omci_gem_valid,
 		c->armed, o->arm_pending, c->laser_on ? "on" : "off", c->halted, c->halt_reason,
 		c->gate, c->last_event,
@@ -2261,7 +2278,10 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 		!o->txpwr ? "unused" : txpwr_pin_high(o) ? "high (supply off)" : "low (supply on)",
 		o->int_delay, guard_bits,
 		c->prev_mac_bursts, c->prev_phy_bursts, c->base_mac_bursts, c->base_phy_bursts,
-		c->base_phy_frames);
+		c->base_phy_frames,
+		c->on_base_valid, c->on_base_mac_bursts, c->on_base_phy_bursts,
+		c->burst_excess, c->burst_excess_max, c->burst_excess_polls,
+		c->p.burst_slack, c->p.burst_polls);
 	if (c->uo_valid)
 		len += sysfs_emit_at(buf, len,
 			"uo_guard_bits=%u\nuo_preamble_t1_bits=%u\nuo_preamble_t2_bits=%u\n"
@@ -2596,6 +2616,7 @@ static int onu_probe(struct platform_device *pdev)
 		.settle_ms = 100,
 		.eqd_max = 0x60000,
 		.burst_slack = 2,
+		.burst_polls = 3,
 	};
 	struct device_node *fe;
 	struct gpon_onu *o;
