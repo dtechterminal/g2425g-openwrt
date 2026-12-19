@@ -256,9 +256,14 @@ static bool psync_track;
 module_param(psync_track, bool, 0444);
 MODULE_PARM_DESC(psync_track, "trial: as stock gpon_detect_phy_ready(), at every O3 entry after the first O5 set the fine tune to its first-O5 value + half the change of the PHY psync-to-SOF delay, when that moved by less than 16 (default 0; fine_delay wins)");
 
-static uint o5_eqd_mode;
+/* 1 by default since #89: the stock arithmetic moved the burst away from
+ * where the OLT asked (a -6 bit request moved it +10, and the OLT asked
+ * for -16 next); written as in O4 the next request matched to +-1 bit and
+ * the box stayed in O5 about three times longer. Units whose OLT never
+ * sends a Ranging_Time in O5 never take this path. */
+static uint o5_eqd_mode = 1;
 module_param(o5_eqd_mode, uint, 0444);
-MODULE_PARM_DESC(o5_eqd_mode, "trial: how a Ranging_Time in O5 is written: 0 = stock ploam_eqd_adjustment() arithmetic with the TX sync offset (default), 1 = like the O4 EqD (byte part to G_EQD, bit part to the PHY)");
+MODULE_PARM_DESC(o5_eqd_mode, "how a Ranging_Time in O5 is written: 1 = like the O4 EqD (byte part to G_EQD, bit part to the PHY; default), 0 = stock ploam_eqd_adjustment() arithmetic with the TX sync offset");
 static uint laser_hw = 7;
 module_param(laser_hw, uint, 0444);
 MODULE_PARM_DESC(laser_hw, "laser-on steps actually done (test): bit0 GPIO16 supply, bit1 UX3320 soft TX enable, bit2 GPIO21 TX_DISABLE low; 0 = dry run, optics stay dark (default 7)");
@@ -1612,7 +1617,8 @@ static void hw_set_eqd(void *hw, u32 eqd)
 
 /*
  * gpon_cb_adjust_eqd_o5() of the reference: stock ploam_eqd_adjustment()
- * arithmetic (onu-timing.h). o5_eqd_mode=1 writes it as in O4 instead.
+ * arithmetic (onu-timing.h) with o5_eqd_mode=0; by default (1) it is
+ * written as in O4.
  */
 static void hw_adjust_eqd(void *hw, u32 cur_eqd, u32 new_eqd)
 {

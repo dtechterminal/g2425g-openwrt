@@ -1242,3 +1242,11 @@ New read-only lines:
   `o5_eqd_changes`.
 
 The arithmetic is in `onu-timing.h`, with host tests that include vectors from the router log.
+
+gpon-onu r17 makes `o5_eqd_mode=1` the default (`o5_eqd_mode=0` keeps the stock arithmetic).
+The #89 trials showed the stock arithmetic moving the burst away from where the OLT asked: a
+-6 bit Ranging_Time moved it +10, and the OLT asked for -15 to -17 three seconds later, every
+time. Modelling the burst as G_EQD + PHY bit delay, as in O4, predicted the next request to
+within one bit in 13 of 16 cases, and with mode 1 the median time in O5 went from 8-15 s to 31 s.
+That unit still drops: its burst position wanders by about a byte on its own, which its other
+G-2425G on the same fibre and OLT does not do (#74), so the rest looks unit-specific.
