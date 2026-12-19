@@ -25,17 +25,25 @@ real LZMA streams.
      --kernel-len N --rootfs-len N --bootram-size N
      --trailer-byte B --corrupt-trailer --truncate-trailer N
      --bad-crc --load-addr N --exact (no 0xFF padding) --seed N
+     --slot-size N    pad to N instead (0x2980000 for the issue #72 layout)
 
   mkfixture.py devset DIR [--stock FILE]   fake /proc/mtd + /dev/mtdN files
                                     of a stock G-2425G (slot A = FILE or a
                                     fresh stock fixture, image1 erased, flag
                                     records {0,0,1,1,0,0}, RI "G-2425G-")
+     --layout 415m    the 14-partition G-2425G-A of issue #72 instead: no
+                      image_oflt, slots of 0x2980000, flag/flagback/ri at
+                      mtd9/10/11; slot B holds a second stock image
+     --running B      (with --layout 415m) stock runs from slot B: mtd2
+                      "image0", mtd3 "linux", mtd4 "rootfs", flag records
+                      {1,1,0,1,0,1} as the unit in issue #72 reported them
 """
 import lzma, os, random, struct, sys, zlib
 
 HL = 0x118
 UBI_OFF = 7 << 20
 SLOT = 0x2200000
+SLOT_415M = 0x2980000   # issue #72 (tools/flash/common.h SLOT_SIZE_415M)
 LOAD = 0x80002000
 
 def jam(b):
@@ -130,7 +138,8 @@ def stock_image(a):
                  "--bootram-size": (0x10000, num), "--trailer-byte": (None, num),
                  "--corrupt-trailer": (False, None), "--truncate-trailer": (0, num),
                  "--bad-crc": (False, None), "--load-addr": (LOAD, num),
-                 "--exact": (False, None), "--seed": (7, num)})
+                 "--exact": (False, None), "--seed": (7, num),
+                 "--slot-size": (SLOT, num)})
     r = random.Random(o["--seed"])
     boot = text_like(r, o["--bootram-size"])
     trl = bytearray(lzma_alone(boot, 3, 0, 2, 1 << 16))   # props 0x5d like stock
@@ -149,7 +158,7 @@ def stock_image(a):
         h[0x0C] ^= 1
     img = bytes(h) + payload
     if not o["--exact"]:
-        img += b"\xff" * (SLOT - len(img))
+        img += b"\xff" * (o["--slot-size"] - len(img))
     return img, o["--kernel-len"]
 
 def stock(out, a):
@@ -165,9 +174,76 @@ LAYOUT = [  # idx, size, name (stock G-2425G-A); rootfs size is computed
     (12, 0x40000, "ri"), (13, 0x40000, "riback"), (14, 0x6e00000, "data"),
 ]
 
+# issue #72: no image_oflt, 41.5 MiB slots; names for stock in slot A
+LAYOUT_415M = [
+    (0, 0x40000, "bootloader"), (1, 0x40000, "romfile"), (2, SLOT_415M, "linux"),
+    (3, None, "rootfs"), (4, SLOT_415M, "image1"), (5, 0x800000, "config"),
+    (6, 0xc00000, "log"), (7, 0x600000, "extfs"), (8, 0x40000, "bosa"),
+    (9, 0x40000, "flag"), (10, 0x40000, "flagback"), (11, 0x40000, "ri"),
+    (12, 0x40000, "riback"), (13, 0x6e00000, "data"),
+]
+
+def flag_block(w):
+    rec = struct.pack("<6I", *w) + b"3FE49362FIXT01".ljust(16, b"\0") + \
+        b"3FE49362FIXT00".ljust(16, b"\0") + b"\xff\xff\xff\xff" + \
+        b"Bootbase-fixture".ljust(0x7c - 0x3c, b"\0")
+    return rec + b"\xff" * (0x40000 - len(rec))
+
+def ri_block():
+    ri = bytearray(b"\xff" * 0x40000)
+    ri[0:0x40] = b"\0" * 0x40
+    ri[0x02:0x06] = b"FIXT"
+    ri[0x30:0x38] = b"G-2425G-"
+    return bytes(ri)
+
+def devset_415m(d, o):
+    """Issue #72. Only the partitions the tools open get a file: both
+    slots, the nested rootfs, flag, flagback, ri and riback."""
+    slot_b, _ = stock_image(["--seed", "11", "--slot-size", str(SLOT_415M)])
+    if o["--stock"]:
+        s = open(o["--stock"], "rb").read()
+        s += b"\xff" * (SLOT_415M - len(s))
+    else:
+        s, _ = stock_image(["--slot-size", str(SLOT_415M)])
+    run_b = o["--running"] == "B"
+    klen = struct.unpack_from("<I", slot_b if run_b else s, 0x50)[0]
+    rsize = SLOT_415M - (HL + klen)
+    names = {2: "image0", 3: "linux", 4: "rootfs"} if run_b else {}
+    with open(os.path.join(d, "proc_mtd"), "w") as f:
+        f.write("dev:    size   erasesize  name\n")
+        for i, size, name in LAYOUT_415M:
+            name = names.get(i, name)
+            if name == "rootfs":
+                size = rsize
+            elif name in ("linux", "image0", "image1"):
+                size = SLOT_415M
+            f.write(f'mtd{i}: {size:08x} 00020000 "{name}"\n')
+    def put(i, data):
+        with open(os.path.join(d, f"mtd{i}"), "wb") as f:
+            f.write(data)
+    put(2, s)
+    if run_b:
+        put(3, slot_b)
+        put(4, slot_b[SLOT_415M - rsize:])
+    else:
+        put(3, s[SLOT_415M - rsize:])
+        put(4, slot_b)
+    blk = flag_block((1, 1, 0, 1, 0, 1) if run_b else (0, 0, 1, 1, 0, 0))
+    put(9, blk)
+    put(10, blk)
+    put(11, ri_block())
+    put(12, ri_block())
+    with open(os.path.join(d, "cpuinfo"), "w") as f:
+        f.write("system type\t\t: EcoNet EN7528 SOC\nmachine\t\t\t: econet,en751221\n")
+
 def devset(d, a):
-    o = opts(a, {"--stock": (None, str)})
+    o = opts(a, {"--stock": (None, str), "--layout": (None, str),
+                 "--running": ("A", str)})
     os.makedirs(d, exist_ok=True)
+    if o["--layout"] == "415m":
+        return devset_415m(d, o)
+    if o["--layout"] is not None or o["--running"] != "A":
+        sys.exit("devset: --layout takes 415m; --running B needs it")
     if o["--stock"]:
         s = open(o["--stock"], "rb").read()
         s += b"\xff" * (SLOT - len(s))
@@ -185,17 +261,10 @@ def devset(d, a):
     put(2, s)
     put(3, s[SLOT - rsize:])
     put(4, b"\xff" * SLOT)
-    rec = struct.pack("<6I", 0, 0, 1, 1, 0, 0) + b"3FE49362FIXT01".ljust(16, b"\0") + \
-        b"3FE49362FIXT00".ljust(16, b"\0") + b"\xff\xff\xff\xff" + \
-        b"Bootbase-fixture".ljust(0x7c - 0x3c, b"\0")
-    blk = rec + b"\xff" * (0x40000 - len(rec))
+    blk = flag_block((0, 0, 1, 1, 0, 0))
     put(10, blk)
     put(11, blk)
-    ri = bytearray(b"\xff" * 0x40000)
-    ri[0:0x40] = b"\0" * 0x40
-    ri[0x02:0x06] = b"FIXT"
-    ri[0x30:0x38] = b"G-2425G-"
-    put(12, bytes(ri))
+    put(12, ri_block())
     with open(os.path.join(d, "cpuinfo"), "w") as f:
         f.write("system type\t\t: EcoNet EN7528 SOC\nmachine\t\t\t: econet,en751221\n")
 

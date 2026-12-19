@@ -89,6 +89,41 @@ const struct procmtd_ent *procmtd_by_name(const struct procmtd *pm,
 	return c == 1 ? r : NULL;
 }
 
+/* Issue #72 (common.h): 14 entries; a size of 0 is the nested "rootfs",
+ * whose size depends on the stock firmware (above 0, below the slot) */
+static const struct { const char *name; uint32_t size; } lay415[2][14] = {
+	{ { "bootloader", 0x40000 }, { "romfile", 0x40000 },
+	  { "linux", SLOT_SIZE_415M }, { "rootfs", 0 }, { "image1", SLOT_SIZE_415M },
+	  { "config", 0x800000 }, { "log", 0xc00000 }, { "extfs", 0x600000 },
+	  { "bosa", 0x40000 }, { "flag", 0x40000 }, { "flagback", 0x40000 },
+	  { "ri", 0x40000 }, { "riback", 0x40000 }, { "data", 0x6e00000 } },
+	{ { "bootloader", 0x40000 }, { "romfile", 0x40000 },
+	  { "image0", SLOT_SIZE_415M }, { "linux", SLOT_SIZE_415M }, { "rootfs", 0 },
+	  { "config", 0x800000 }, { "log", 0xc00000 }, { "extfs", 0x600000 },
+	  { "bosa", 0x40000 }, { "flag", 0x40000 }, { "flagback", 0x40000 },
+	  { "ri", 0x40000 }, { "riback", 0x40000 }, { "data", 0x6e00000 } },
+};
+
+int procmtd_layout_415m(const struct procmtd *pm)
+{
+	for (int v = 0; v < 2; v++) {
+		int ok = pm->n == 14;
+
+		for (int i = 0; ok && i < 14; i++) {
+			const struct procmtd_ent *e = procmtd_by_idx(pm, i);
+			uint32_t want = lay415[v][i].size;
+
+			ok = e && !strcmp(e->name, lay415[v][i].name) &&
+			     e->erasesize == ERASE_BLK &&
+			     (want ? e->size == want :
+			      e->size > 0 && e->size < SLOT_SIZE_415M);
+		}
+		if (ok)
+			return 1;
+	}
+	return 0;
+}
+
 int mtd_index_from_path(const char *path)
 {
 	const char *b = strrchr(path, '/');

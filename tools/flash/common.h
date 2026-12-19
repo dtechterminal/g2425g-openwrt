@@ -136,4 +136,20 @@ int parse_u64(const char *s, uint64_t *out);
 #define UBI_OFF    0x700000u
 #define ERASE_BLK  0x20000u
 
+/* Issue #72: a G-2425G-A (hardware 3TN00562DBAA, bootbase Nov-17-2023)
+ * whose flash has no image_oflt; its 15 MiB went to the two slots, which
+ * are SLOT_SIZE_415M (41.5 MiB) each: slot A at 0x80000, slot B at
+ * 0x2a00000. config and everything after it sit at the same offsets as on
+ * the 15-partition layout. procmtd_layout_415m() recognises its exact
+ * /proc/mtd; bootflag reads it but never writes on it, and slotwrite,
+ * kernelwrite and slotcompose's compose refuse its slots by size.
+ * installer/install.sh and tools/flash/mkfixture.py hold literal copies
+ * (ci/ssot.d/release.sh checks them). */
+#define SLOT_SIZE_415M 0x2980000u
+
+/* 1 if pm is exactly the issue #72 table, in either naming (stock running
+ * from slot A: mtd2 "linux", mtd3 "rootfs", mtd4 "image1"; from slot B:
+ * mtd2 "image0", mtd3 "linux", mtd4 "rootfs"), else 0 */
+int procmtd_layout_415m(const struct procmtd *pm);
+
 #endif

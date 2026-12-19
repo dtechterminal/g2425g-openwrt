@@ -75,7 +75,10 @@ change to one copy must be made to every copy, and tested on a router**:
   `g2425g-fxs.init`, `g2425g-voice.run`, `ci/build.sh`.
 - Flash slot names (`linux` = A, `image1` = B) and the UBI offset:
   `tools/flash/common.h`, `kernelwrite.c`, `installer/install.sh`,
-  `ci/build.sh`, patches 0002 and 0005.
+  `ci/build.sh`, patches 0002 and 0005. The 41.5 MiB slot size of the
+  issue #72 layout (`SLOT_SIZE_415M`, read-only support): `common.h`,
+  `common.c` (`procmtd_layout_415m`), `installer/install.sh`,
+  `tools/flash/mkfixture.py` (`ci/ssot.d/release.sh` checks the copies).
 - The `ri` factory record and its readers, and the `/proc/mtd` helper:
   `gpon-onu`, `omci` `identity.c`, `ims-identity.uc`, `cwmp-dm.uc`, and
   luci-cortex `cortex-hw.uc`.

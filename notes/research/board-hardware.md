@@ -46,6 +46,51 @@ No MAC, serial or password values appear in this file. Only offsets are given.
 | riback | 0x6e80000 | 0x40000 | byte-identical copy of ri [V] |
 | data | 0x6ec0000 | 0x6e00000 | UBI (ends 0xdcc0000) |
 
+### The 41.5 MiB-slot layout (issue #72, read-only support)
+Reported on a G-2425G-A with hardware version 3TN00562DBAA and bootbase
+`Bootbase1.1-Nov-17-2023`. Same SoC, the same two WiFi chips (PCI 14c3:7603 and
+14c3:7663) and the same 124-byte flag record (w0..w5, two version strings at
+0x18/0x28, bootbase stamp at 0x3c) as the units above. `/proc/mtd` has 14
+entries: no `image_oflt`, and its 15 MiB went to the two slots. The offsets
+below assume the partitions are contiguous from 0, as they are in the stock
+table above. [I] Nothing on such a unit has confirmed them yet.
+
+| name | offset | size | same offset as the 15-partition layout? |
+|---|---|---|---|
+| bootloader | 0x0 | 0x40000 | yes |
+| romfile | 0x40000 | 0x40000 | yes |
+| slot A (`linux`, or `image0` while stock runs from B) | 0x80000 | 0x2980000 | start yes, size no |
+| slot B (`image1`, or `linux` while stock runs from B) | 0x2a00000 | 0x2980000 | **no** (0x2280000 above) |
+| config | 0x5380000 | 0x800000 | yes |
+| log | 0x5b80000 | 0xc00000 | yes |
+| extfs | 0x6780000 | 0x600000 | yes |
+| bosa | 0x6d80000 | 0x40000 | yes |
+| flag | 0x6dc0000 | 0x40000 | yes |
+| flagback | 0x6e00000 | 0x40000 | yes |
+| ri | 0x6e40000 | 0x40000 | yes |
+| riback | 0x6e80000 | 0x40000 | yes |
+| data | 0x6ec0000 | 0x6e00000 | yes (ends 0xdcc0000) |
+
+- 2 x 0x2980000 = 2 x 0x2200000 + 0xf00000 = 0x5300000, so everything from
+  config on is where it is on the 15-partition layout, and the partitions end
+  at 0xdcc0000 on both. That fits a 256 MiB NAND with the same 163-block BMT
+  reserve (0xeba0000-0x10000000) and the same 15 MiB left unused below it.
+  The flag addresses the Aug-2023 bootbase hard-codes (0x6dc0000, 0x6e00000)
+  are this layout's flag and flagback too. [I]
+- Only the slot sizes and the slot-B start differ. The Aug-2023 bootbase
+  hard-codes slot B at 0x2280000 (bootloader-slot-logic.md); this unit's
+  bootbase must use 0x2a00000, since stock runs from slot B on the reporting
+  unit. [I: its bootbase has not been read]
+- The `mtd` numbers after the slots are one lower than on the 15-partition
+  layout: flag mtd9, flagback mtd10, ri mtd11.
+- An OpenWrt image for it would need its own device tree: slot B at
+  0x2a00000/0x2980000, UBI at slot B + 7 MiB (0x3100000, up to 0x2280000
+  long), `wifi-cal` at slot B + 0x6e0000 (0x30e0000), no `image_oflt`. The
+  15-partition image must never boot on it: its UBI (0x2980000) and
+  `wifi-cal` (0x2960000) lie in this unit's slot A.
+- Not known for this unit: the NAND chip, the BMT/BBT reserve contents and
+  table format, and the bootbase's slot-B address and fail logic.
+
 The vmlinux table at 0x97b6c8 is an alternate layout used when booted from the other image slot (image0/linux order swapped). Offsets were verified against /proc/mtd in backups/mtd-2026-12-01/proc_mtd.txt.
 
 ## 3. Ethernet switch / LAN

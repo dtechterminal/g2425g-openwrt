@@ -40,6 +40,12 @@
 # "bootflag show" and the dry run of the flag change it would make) and
 # stops. Nothing is written, not even the boot flags.
 #
+# G-2425G-A units with 41.5 MiB firmware slots and no image_oflt (issue #72,
+# hardware 3TN00562DBAA) are recognised but not supported yet either: the
+# installer downloads only slotcompose and bootflag, prints /proc/mtd,
+# "bootflag show", the slot A check and the dry run of the flag change it
+# would make, and stops. Nothing is written.
+#
 # Slot A (stock), the bootloader and the calibration partitions (ri, bosa,
 # romfile) are never written. Until you choose "Keep OpenWrt" in the web UI,
 # any restart, or 15 minutes without that, brings the stock firmware back.
@@ -196,7 +202,31 @@ EXPECT_B=$(printf '%s\n' "$EXPECT" | sed \
 # The same flash without mtd14 "data" (issue #67): recognised, not supported yet
 EXPECT14=$(printf '%s\n' "$EXPECT" | sed '/^mtd14: /d')
 EXPECT14_B=$(printf '%s\n' "$EXPECT_B" | sed '/^mtd14: /d')
-NAND14=0
+# Issue #72: no image_oflt, its 15 MiB split between the two slots
+# (tools/flash/common.h SLOT_SIZE_415M); config and everything after it at
+# the same flash offsets as above. Recognised, not supported yet.
+EXPECT72='mtd0: 00040000 00020000 "bootloader"
+mtd1: 00040000 00020000 "romfile"
+mtd2: 02980000 00020000 "linux"
+mtd3: ROOTFS 00020000 "rootfs"
+mtd4: 02980000 00020000 "image1"
+mtd5: 00800000 00020000 "config"
+mtd6: 00c00000 00020000 "log"
+mtd7: 00600000 00020000 "extfs"
+mtd8: 00040000 00020000 "bosa"
+mtd9: 00040000 00020000 "flag"
+mtd10: 00040000 00020000 "flagback"
+mtd11: 00040000 00020000 "ri"
+mtd12: 00040000 00020000 "riback"
+mtd13: 06e00000 00020000 "data"'
+EXPECT72_B=$(printf '%s\n' "$EXPECT72" | sed \
+	-e 's/^mtd2: 02980000 00020000 "linux"$/mtd2: 02980000 00020000 "image0"/' \
+	-e 's/^mtd3: ROOTFS 00020000 "rootfs"$/mtd3: 02980000 00020000 "linux"/' \
+	-e 's/^mtd4: 02980000 00020000 "image1"$/mtd4: ROOTFS 00020000 "rootfs"/')
+# VARIANT: empty for the supported layout, else the issue number of a
+# recognised layout that only gets read-only diagnostics
+VARIANT=
+SLOT=0x2200000 FLAG_N=10 RI_N=12
 [ -r "$PROC_MTD" ] || die "cannot read $PROC_MTD."
 have=$(grep '^mtd' "$PROC_MTD" | sed 's/^\(mtd[34]: \)[0-9a-f]\{8\}\( 00020000 "rootfs"\)$/\1ROOTFS\2/')
 if [ "$have" = "$EXPECT" ]; then
@@ -206,10 +236,16 @@ elif [ "$have" = "$EXPECT_B" ]; then
 	RUNNING=B
 	rootfs=$(sed -n 's/^mtd4: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
 elif [ "$have" = "$EXPECT14" ]; then
-	RUNNING=A NAND14=1
+	RUNNING=A VARIANT=67
 	rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
 elif [ "$have" = "$EXPECT14_B" ]; then
-	RUNNING=B NAND14=1
+	RUNNING=B VARIANT=67
+	rootfs=$(sed -n 's/^mtd4: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+elif [ "$have" = "$EXPECT72" ]; then
+	RUNNING=A VARIANT=72 SLOT=0x2980000 FLAG_N=9 RI_N=11
+	rootfs=$(sed -n 's/^mtd3: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
+elif [ "$have" = "$EXPECT72_B" ]; then
+	RUNNING=B VARIANT=72 SLOT=0x2980000 FLAG_N=9 RI_N=11
 	rootfs=$(sed -n 's/^mtd4: \([0-9a-f]\{8\}\) 00020000 "rootfs"$/\1/p' "$PROC_MTD")
 else
 	say "This box's $PROC_MTD:"
@@ -218,11 +254,13 @@ else
 fi
 [ -n "$rootfs" ] || die "cannot read the stock rootfs size from $PROC_MTD."
 rootfs_dec=$(printf '%d' "0x$rootfs")
-if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((0x2200000)) ]; then
+if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((SLOT)) ]; then
 	die "unexpected stock rootfs size 0x$rootfs."
 fi
-if [ "$NAND14" = 1 ]; then
+if [ "$VARIANT" = 67 ]; then
 	say "flash layout: G-2425G-A with 14 partitions (no mtd14 \"data\"), running from slot $RUNNING"
+elif [ "$VARIANT" = 72 ]; then
+	say "flash layout: G-2425G-A with 41.5 MiB slots and no image_oflt (14 partitions), running from slot $RUNNING"
 elif [ "$RUNNING" = A ]; then
 	say "flash layout: stock G-2425G-A (15 partitions, slot A = mtd2 \"linux\", slot B = mtd4 \"image1\")"
 else
@@ -232,7 +270,7 @@ fi
 # Something mounted over a flash node, such as /dev/null bound over
 # /dev/mtd4 to keep the ISP from rewriting slot B while stock runs, would
 # swallow or block the write (slotwrite refuses it). Undo it first.
-if [ "$TEST" != 1 ] && [ "$NAND14" = 0 ]; then
+if [ "$TEST" != 1 ] && [ -z "$VARIANT" ]; then
 	for _ in 1 2 3; do
 		for m in $(sed -n 's|^[^ ]* \(/dev/mtd[a-z]*[0-9]*\) .*|\1|p' /proc/mounts); do
 			umount "$m" 2>/dev/null && say "removed a mount over $m"
@@ -241,7 +279,7 @@ if [ "$TEST" != 1 ] && [ "$NAND14" = 0 ]; then
 	grep -q ' /dev/mtd' /proc/mounts && die "something is still mounted over /dev/mtd*; unmount it, then run this again."
 fi
 
-for n in 2 3 4 10 11 12; do
+for n in 2 3 4 $FLAG_N $((FLAG_N + 1)) $RI_N; do
 	if [ "$TEST" = 1 ]; then
 		[ -f "$DEV/mtd$n" ] || die "$DEV/mtd$n missing."
 	else
@@ -249,7 +287,7 @@ for n in 2 3 4 10 11 12; do
 	fi
 done
 
-model=$(dd if="$DEV/mtd12" bs=1 skip=48 count=8 2>/dev/null)
+model=$(dd if="$DEV/mtd$RI_N" bs=1 skip=48 count=8 2>/dev/null)
 [ "$model" = "G-2425G-" ] ||
 	die "the RI partition says this is not a G-2425G (model field \"$model\")."
 say "model: Nokia G-2425G (RI), SoC EN7528"
@@ -264,7 +302,7 @@ if [ -z "$BUNDLE" ] && [ -f "$WORK/$FACTORY" ]; then
 fi
 [ -n "$BUNDLE" ] && need_kb=$(( need_kb - SIZE_factory / 1024 ))
 [ "$RUNNING" = B ] && need_kb=2048	# the tools only: no image is written
-[ "$NAND14" = 1 ] && need_kb=2048	# bootflag only: diagnostics
+[ -n "$VARIANT" ] && need_kb=2048	# diagnostics: one or two tools
 if [ -n "$FREE_KB" ]; then
 	free_kb=$FREE_KB
 else
@@ -325,13 +363,14 @@ fetch() {	# fetch NAME -> $WORK/NAME, verified
 
 files='slotcompose slotwrite bootflag'
 [ "$RUNNING" = A ] && files="$files $FACTORY"
-[ "$NAND14" = 1 ] && files=bootflag
+[ "$VARIANT" = 67 ] && files=bootflag
+[ "$VARIANT" = 72 ] && files='slotcompose bootflag'
 for f in $files; do
 	fetch "$f"
 done
 
-# ---- issue #67: 14 partitions, 24-byte flags: read-only diagnostics, stop --
-if [ "$NAND14" = 1 ]; then
+# ---- issues #67 and #72: recognised layouts, read-only diagnostics, stop ---
+if [ -n "$VARIANT" ]; then
 	chmod 755 "$WORK/bootflag"
 	BF=$WORK/bootflag
 	step "Read-only diagnostics for this G-2425G-A variant"
@@ -344,6 +383,13 @@ if [ "$NAND14" = 1 ]; then
 	say "--- bootflag show"
 	"$BF" show $BFLAGS 2>&1
 	say "(exit code $?)"
+	if [ "$VARIANT" = 72 ]; then
+		chmod 755 "$WORK/slotcompose"
+		say ""
+		say "--- slotcompose --check-stock $DEV/mtd2 (slot A, read-only)"
+		"$WORK/slotcompose" --check-stock "$DEV/mtd2" $TFLAGS 2>&1
+		say "(exit code $?)"
+	fi
 	if [ "$RUNNING" = B ]; then
 		dry=commit-slot0
 	else
@@ -353,6 +399,8 @@ if [ "$NAND14" = 1 ]; then
 	say "--- bootflag $dry (dry run)"
 	"$BF" $dry $BFLAGS 2>&1
 	say "(exit code $?)"
+	[ "$VARIANT" = 72 ] &&
+		die "this G-2425G-A has 41.5 MiB firmware slots and no image_oflt partition and is not supported yet (issue #72 on the project's GitHub page). Please post the diagnostics above in that issue."
 	die "this G-2425G-A has 14 flash partitions (no mtd14 \"data\") and is not supported yet (issue #67 on the project's GitHub page). Please post the diagnostics above in that issue."
 fi
 chmod 755 "$WORK/slotcompose" "$WORK/slotwrite" "$WORK/bootflag"

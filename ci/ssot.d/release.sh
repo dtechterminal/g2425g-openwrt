@@ -4,6 +4,8 @@
 # - the HDR2 header length, load and bootram addresses and the kernel cap:
 #   tools/flash/common.h; copies in tools/add-bootram.py and openwrt-patches
 #   0002/0003 (a patch and a host script cannot include the header);
+# - the issue #72 slot size: common.h SLOT_SIZE_415M; copies in
+#   installer/install.sh and tools/flash/mkfixture.py;
 # - the bootloader's failed-start limit: common.h BOOT_FAIL_MAX, sent by
 #   g2425g-slot.uc as max_fail;
 # - the release LAN address: 99-g2425g-slotb-test (the box's only writer,
@@ -38,6 +40,23 @@ for f in tools/flash/bootflag.c tools/flash/kernelwrite.c tools/flash/slotcompos
 	grep -qE "^#define[[:space:]]+[A-Z_0-9]+[[:space:]]+(0x118u|0x80002000u|0x81f00000u)" "$f" &&
 		no "$f defines an HDR2 constant again (use $h)"
 done
+
+# ---- issue #72 slot size ----------------------------------------------------
+# common.h SLOT_SIZE_415M; installer/install.sh (its /proc/mtd tables and
+# the rootfs bound) and tools/flash/mkfixture.py (the fixture) keep copies
+S415=$(def SLOT_SIZE_415M)
+if [ -z "$S415" ]; then
+	no "$h: no value for SLOT_SIZE_415M"
+else
+	S415P=$(printf '%08x' "$S415")
+	i=installer/install.sh
+	[ "$(grep -c "^mtd[234]: $S415P 00020000 \"\(linux\|image0\|image1\)\"" "$i")" = 2 ] ||
+		no "$i: EXPECT72 does not have two slots of $S415P (SLOT_SIZE_415M, $h)"
+	[ "$(grep -c "$S415P" "$i")" = 5 ] ||
+		no "$i: want $S415P on five lines (EXPECT72 and its slot-B sed), found $(grep -c "$S415P" "$i")"
+	grep -q "VARIANT=72 SLOT=$S415 " "$i" || no "$i: the #72 rootfs bound is not SLOT=$S415 ($h)"
+	has tools/flash/mkfixture.py "^SLOT_415M = $S415 " "SLOT_SIZE_415M"
+fi
 
 # ---- failed-start limit ---------------------------------------------------
 s=configs/files/usr/share/rpcd/ucode/g2425g-slot.uc

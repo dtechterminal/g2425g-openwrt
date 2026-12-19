@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run two bootflag builds over the same flag records and compare them.
 
-  compat.py OLD NEW DEVDIR WORKDIR [--full]   (--full: about 25k runs)
+  compat.py OLD NEW DEVDIR WORKDIR [--full] [--with-be]
+      (--full: about 25k runs; --with-be: 0x01000000 in w2/w3 as well, for
+      a base that already has the issue #67 change)
 
 DEVDIR is a mkfixture.py devset (15 partitions). For every record of the
 matrix and every command (dry run, dry run with --save-dir, --write), both
@@ -14,6 +16,7 @@ import itertools, os, shutil, struct, subprocess, sys
 
 old, new, dev, work = sys.argv[1:5]
 full = "--full" in sys.argv[5:]
+with_be = "--with-be" in sys.argv[5:]
 pm = os.path.join(dev, "proc_mtd")
 flag0 = open(os.path.join(dev, "mtd10"), "rb").read()
 env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
@@ -68,7 +71,7 @@ mtd4 = os.path.join(dev, "mtd4")
 img = open(os.path.join(dev, "mtd2"), "rb").read()     # a complete HDR2 image
 erased = b"\xff" * len(img)
 w01 = (0, 1, 2)
-w23 = (0, 1, 7)
+w23 = (0, 1, 7, 0x01000000) if with_be else (0, 1, 7)
 w4s = (0, 3, 8, 9) if full else (0, 9)
 w5s = (0, 1, 2) if full else (0, 1)
 # the default run keeps the two extra cases small; --full runs every case

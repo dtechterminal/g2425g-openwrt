@@ -254,6 +254,76 @@ run "#67 show: only flagback in the #67 format" 0 $BFC show $CP --dev-dir $B6
 check "  DIFFER and the format lines" "grep -q '^records (0x00-0x7b): DIFFER' $OUT && grep -qx 'format: bytes 0x18-0x7b: flag erased, flagback erased' $OUT"
 rm -rf $C/save67 $C/be.blk $C/plain.blk
 
+echo "=== the flash layout of issue #72 (41.5 MiB slots, no image_oflt): read, never written"
+# mkfixture devset --layout 415m: flag/flagback are mtd9/mtd10 there
+for v in a b; do
+	$FX devset $C/d72$v --layout 415m $([ $v = b ] && echo --running B)
+done
+P72A="--proc-mtd $C/d72a/proc_mtd --dev-dir $C/d72a"
+P72B="--proc-mtd $C/d72b/proc_mtd --dev-dir $C/d72b"
+all72() { cat $C/d72a/mtd* $C/d72b/mtd* | sha256sum | cut -d' ' -f1; }
+A72=$(all72)
+kept72() { [ "$(all72)" = "$A72" ] && [ -z "$(ls $C/save72)" ]; }
+rm -rf $C/save72; mkdir -p $C/save72
+run "#72 show (stock in A)" 0 $BFC show $P72A
+check "  flag is mtd9, layout line" "grep -q '^flag (mtd9 ' $OUT && grep -qx 'layout: slots of 0x2980000 (41.5 MiB), no image_oflt: the G-2425G-A flash layout of issue #72. bootflag does not write on it yet.' $OUT"
+check "  no #67 format lines" "! grep -q '^format:' $OUT"
+run "#72 state: unchanged kv output" 0 $BFC state $P72B
+check "  exact kv output" "[ \"\$(cat $OUT)\" = \"\$(printf 'commit=1\nnext_active=1\nimage0_is_valid=0\nimage1_is_valid=1\nboot_fail_num=0\nactive=1\nrecords_match=1')\" ]"
+run "#72 oneshot-slot1 dry run: slot B checked at 0x2980000, previewed, refused" 1 $BFC oneshot-slot1 $P72A
+check "  slot B check OK, preview, refusal" "grep -q '^slot B check: image1 mtd4 HDR2' $OUT && grep -q '^change: w1 next_active 0->1' $OUT && grep -q 'which bootflag does not write on yet. Nothing changed.' $OUT && ! grep -q 'DRY RUN' $OUT"
+run "#72 oneshot-slot1 --write refused" 1 $BFC oneshot-slot1 --write --save-dir $C/save72 $P72A
+check "  every partition untouched, nothing saved" kept72
+run "#72 oneshot-slot1 dry run with --save-dir: nothing saved" 1 $BFC oneshot-slot1 --save-dir $C/save72 $P72A
+check "  nothing saved" kept72
+run "#72 mark-slot0-valid (stock in B, w2 0): slot A checked, refused" 1 $BFC mark-slot0-valid --write --save-dir $C/save72 $P72B
+check "  slot A check OK, preview, untouched" "grep -q '^slot A check: image0 mtd2 HDR2' $OUT && grep -q 'change: w2 image0_is_valid 0->1' $OUT && kept72"
+run "#72 commit-slot0 (w2 0): precondition" 1 $BFC commit-slot0 --write --save-dir $C/save72 $P72B
+check "  precondition, untouched" "grep -q 'precondition: w2 image0_is_valid = 0' $OUT && kept72"
+# w2 set: the commands get past their preconditions and stop at the layout
+setw72() { python3 -I -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(4*int(sys.argv[2])); f.write(struct.pack('<I',int(sys.argv[3])))" "$@"; }
+for m in mtd9 mtd10; do setw72 $C/d72b/$m 2 1; done; A72=$(all72)
+for c in commit-slot0 trial-slot1; do
+	run "#72 $c --write (stock in B, w2 1): previewed, refused" 1 $BFC $c --write --save-dir $C/save72 $P72B
+	check "  preview, layout refusal, untouched" "grep -q '^change: ' $OUT && grep -q 'which bootflag does not write on yet. Nothing changed.' $OUT && kept72"
+done
+# commit-slot1 checks "image1", which stock names "linux" while it runs from B
+run "#72 commit-slot1 --write (stock in B): no image1, refused" 1 $BFC commit-slot1 --write --save-dir $C/save72 $P72B
+check "  untouched" kept72
+run "#72 clear-fail-count, already 0: nothing to do" 0 $BFC clear-fail-count --write $P72A
+check "  untouched" kept72
+cp $C/d72a/mtd9 $C/mtd9.72; head -c 131072 $C/d72a/mtd9 > $C/blk72
+python3 -I -c "import struct,sys; f=open(sys.argv[1],'r+b'); f.seek(16); f.write(struct.pack('<I',3))" $C/d72a/mtd9
+cp $C/d72a/mtd9 $C/d72a/mtd10; A72=$(all72)
+run "#72 clear-fail-count --write refused" 1 $BFC clear-fail-count --write $P72A
+check "  untouched" kept72
+run "#72 restore --write refused" 1 $BFC restore $C/blk72 --write $P72A
+check "  untouched" kept72
+cp $C/mtd9.72 $C/d72a/mtd9; cp $C/mtd9.72 $C/d72a/mtd10; A72=$(all72)
+# an OpenWrt HDR2 kernel as kernelwrite takes it: the HDR2 part of a factory image
+head -c $(( $(od -An -tu4 -j8 -N4 $C/f-302.bin) )) $C/f-302.bin > $C/k72.hdr2
+run "#72 kernelwrite refuses the 41.5 MiB slots" 1 $HERE/build/host/kernelwrite $C/k72.hdr2 --write --proc-mtd $C/d72a/proc_mtd --dev-dir $C/d72a
+check "  slot size refusal, untouched" "grep -q 'need exactly one \"linux\" of size 0x2200000' $OUT && kept72"
+run "#72 slotwrite refuses the 41.5 MiB image1" 1 $SWC $C/d72a/mtd4 image1 $C/slotb.bin --ubi-at 0x700000 --proc-mtd $C/d72a/proc_mtd --write
+check "  slot size refusal, untouched" "grep -q 'size/erasesize 0x2980000/0x20000, expected 0x2200000' $OUT && kept72"
+run "#72 slotcompose --check-stock reads slot A" 0 $SC --check-stock $C/d72b/mtd2
+python3 -I -c "
+import re, sys
+out = []
+for l in open(sys.argv[1]):
+    m = re.match(r'mtd([0-9]+): (.*)', l)
+    if m and int(m.group(1)) >= 5:
+        if int(m.group(1)) == 5:
+            out.append('mtd5: 00f00000 00020000 \"image_oflt\"\n')
+        l = 'mtd%d: %s\n' % (int(m.group(1)) + 1, m.group(2))
+    out.append(l)
+open(sys.argv[2], 'w').write(''.join(out))" $C/d72a/proc_mtd $C/pm72x
+mkdir -p $C/d72x; cp $C/d72a/mtd2 $C/d72a/mtd3 $C/d72a/mtd4 $C/d72x/
+cp $C/d72a/mtd9 $C/d72x/mtd10; cp $C/d72a/mtd10 $C/d72x/mtd11
+run "#72 slots next to an image_oflt: not the #72 layout, slot check at 34 MiB" 1 $BFC oneshot-slot1 --proc-mtd $C/pm72x --dev-dir $C/d72x
+check "  no layout line, slot size refusal" "grep -q 'need exactly one \"image1\" of size 0x2200000' $OUT && ! grep -q 'issue #72' $OUT"
+rm -rf $C/d72a $C/d72b $C/d72x $C/save72 $C/mtd9.72 $C/blk72 $C/pm72x $C/k72.hdr2
+
 echo "=== slotcompose: real images (local only, never committed)"
 REALF=$TOP/openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin
 REALS=${BK:-$TOP/backups/mtd-2026-12-01}/mtd2_linux.bin

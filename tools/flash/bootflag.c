@@ -43,6 +43,13 @@
  * to set takes the encoding the other one uses), but refuses to write it,
  * dry run included (exit 1): writing that format is not supported until it
  * has been tested on such a unit.
+ *
+ * Issue #72: on the G-2425G-A flash layout with 41.5 MiB slots and no
+ * image_oflt (procmtd_layout_415m(), common.h) the slot checks expect
+ * slots of SLOT_SIZE_415M, show adds one "layout:" line, and every write
+ * command checks its preconditions and prints the record it would write,
+ * then refuses, dry run included (exit 1). On every other layout nothing
+ * changes.
  */
 #define _GNU_SOURCE
 #include "common.h"
@@ -60,6 +67,9 @@
 #define REC        0x7cu
 #define REC24      0x18u          /* what the #67 bootbase reads and writes */
 #define VALID_BE   0x01000000u    /* "valid" as #67 units store w2/w3 */
+
+/* the issue #72 layout (set once in main): slots of SLOT_SIZE_415M */
+static int lay415;
 
 static const char *wname[6] = {
 	"commit", "next_active", "image0_is_valid", "image1_is_valid",
@@ -166,12 +176,13 @@ static int check_slot_image(const struct procmtd *pm, const char *dev_dir,
 	char path[300];
 	uint8_t h[HDR2_LEN], *buf = NULL;
 	uint32_t total, klen, rlen, tlen, crc = 0;
+	uint32_t ssize = lay415 ? SLOT_SIZE_415M : SLOT_SIZE;
 	int cnt, rc = -1;
 
 	e = procmtd_by_name(pm, name, &cnt);
-	if (!e || e->size != SLOT_SIZE) {
+	if (!e || e->size != ssize) {
 		fprintf(stderr, "refuse: need exactly one \"%s\" of size 0x%x "
-			"(found %d)\n", name, SLOT_SIZE, cnt);
+			"(found %d)\n", name, ssize, cnt);
 		return -1;
 	}
 	snprintf(path, sizeof(path), "%s/mtd%d", dev_dir ? dev_dir : "/dev", e->idx);
@@ -420,6 +431,7 @@ int main(int argc, char **argv)
 		return EX_REFUSE;
 	if (lookup(&pm, "flag", &ef) < 0 || lookup(&pm, "flagback", &eb) < 0)
 		return EX_REFUSE;
+	lay415 = procmtd_layout_415m(&pm);
 
 	snprintf(path, sizeof(path), "%s/mtd%d", dev_dir ? dev_dir : "/dev", ef->idx);
 	if (part_open(&pf, path, ef, file_mode, do_write) < 0)
@@ -480,6 +492,10 @@ int main(int argc, char **argv)
 			       all_ff(bf + REC24, REC - REC24) ? "erased" : "in use",
 			       all_ff(bb + REC24, REC - REC24) ? "erased" : "in use");
 		}
+		if (lay415)
+			printf("layout: slots of 0x%x (41.5 MiB), no image_oflt: the "
+			       "G-2425G-A flash layout of issue #72. bootflag does "
+			       "not write on it yet.\n", SLOT_SIZE_415M);
 		rc = EX_OK;
 		goto out;
 	}
@@ -758,6 +774,14 @@ int main(int argc, char **argv)
 		fprintf(stderr, "refuse: this flag record uses the 0x%08x validity "
 			"encoding of issue #67, which bootflag does not write yet. "
 			"Nothing changed.\n", VALID_BE);
+		rc = EX_REFUSE;
+		goto out;
+	}
+	/* #72 layout: the same, for any record */
+	if (lay415) {
+		fprintf(stderr, "refuse: this flash has 41.5 MiB slots and no "
+			"image_oflt (the G-2425G-A layout of issue #72), which "
+			"bootflag does not write on yet. Nothing changed.\n");
 		rc = EX_REFUSE;
 		goto out;
 	}

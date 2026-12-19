@@ -377,6 +377,67 @@ check "  nothing downloaded" "[ ! -e $T/curl.log ]"
 fresh; sed -i -e '/^mtd13: /d' $T/dev/proc_mtd
 box "14 partitions without riback: unknown layout" 1 -- -y; untouched; says "not the stock G-2425G-A layout"
 
+echo "=== install.sh: 41.5 MiB slots, no image_oflt (issue #72): diagnostics only"
+# mkfixture devset --layout 415m: 14 partitions, slots of 0x2980000,
+# flag/flagback/ri at mtd9/10/11; --running B as the unit in #72 reported
+# it (mtd2 "image0", mtd3 "linux", flags {1,1,0,1,0,1})
+$FX devset "$T/dev72a" --layout 415m
+$FX devset "$T/dev72b" --layout 415m --running B
+fresh72() {	# fresh72 a|b
+	fresh
+	rm -rf "${T:?}/dev"
+	cp -r --reflink=auto "$T/dev72$1" "$T/dev"
+	ALL72=$(cat $T/dev/mtd* | sha256sum | cut -d' ' -f1)
+}
+same72() { [ "$(cat $T/dev/mtd* | sha256sum | cut -d' ' -f1)" = "$ALL72" ]; }
+says72() {
+	check "  every partition untouched, no reboot" 'same72 && [ ! -e $T/reboot.log ]'
+	check "  no flag blocks saved" "[ -z \"\$(ls -d $T/work/flag-save-* 2>/dev/null)\" ]"
+	check "  only slotcompose and bootflag downloaded" "[ \"\$(cat $T/curl.log)\" = \"\$(printf 'curl $BASE/slotcompose\ncurl $BASE/bootflag')\" ]"
+	says "Nothing was written to flash"
+	says "41.5 MiB slots and no image_oflt (14 partitions)"
+	says "is not supported yet (issue #72"
+	says "^--- bootflag show"
+	says "^layout: slots of 0x2980000 (41.5 MiB), no image_oflt"
+	says "^--- slotcompose --check-stock"
+	says "^slot A: HDR2 version \"3FE49362FIXT01\" total 0x[0-9a-f]* crc 0x[0-9a-f]* OK, bootram trailer OK"
+	check "  no DRY RUN line (bootflag refuses before it)" "! grep -q '^DRY RUN' $OUT"
+}
+fresh72 a
+box "#72 layout, stock in slot A: diagnostics, refused" 1 -- -y
+says72
+says "running from slot A"
+says "^--- bootflag oneshot-slot1 (dry run)"
+says "^slot B check: image1 mtd4 HDR2"
+says "change: w1 next_active 0->1"
+says "which bootflag does not write on yet. Nothing changed."
+fresh72 b
+box "#72 layout, stock in slot B: diagnostics, refused" 1 -- -y
+says72
+says "running from slot B"
+says "^--- bootflag commit-slot0 (dry run)"
+says "precondition: w2 image0_is_valid = 0"
+fresh72 a
+printf 'y\ny\n' > $T/ans; IN=$T/ans box "#72 layout: no question is asked, still refused" 1 --
+check "  every partition untouched, no reboot" 'same72 && [ ! -e $T/reboot.log ]'
+check "  no question asked" "! grep -q '\\[y/n\\]' $OUT"
+fresh72 a; printf '\377' | dd of=$T/dev/mtd2 bs=1 seek=8192 conv=notrunc status=none; ALL72=$(cat $T/dev/mtd* | sha256sum | cut -d' ' -f1)
+box "#72 layout, bad slot A: the check says so, still refused" 1 -- -y
+check "  every partition untouched" same72
+says "CRC mismatch"
+says "is not supported yet (issue #72"
+fresh72 a; sed -i 's/^mtd4: 02980000 00020000 "image1"/mtd4: 02200000 00020000 "image1"/' $T/dev/proc_mtd
+box "#72 layout with one 34 MiB slot: unknown layout" 1 -- -y; says "not the stock G-2425G-A layout"
+check "  nothing downloaded" "[ ! -e $T/curl.log ]"
+fresh72 a; sed -i '/^mtd13: /d' $T/dev/proc_mtd
+box "#72 layout without data: unknown layout" 1 -- -y; says "not the stock G-2425G-A layout"
+fresh72 a; sed -i 's/^mtd5: 00800000 00020000 "config"/mtd5: 00f00000 00020000 "image_oflt"\nmtd6: 00800000 00020000 "config"/' $T/dev/proc_mtd
+box "#72 slots with image_oflt: unknown layout" 1 -- -y; says "not the stock G-2425G-A layout"
+fresh72 a; sed -i 's/^mtd3: [0-9a-f]\{8\} 00020000 "rootfs"/mtd3: 02980000 00020000 "rootfs"/' $T/dev/proc_mtd
+box "#72 layout, rootfs as big as the slot" 1 -- -y; says "unexpected stock rootfs size"
+fresh72 a; printf 'X-1234X-' | dd of=$T/dev/mtd11 bs=1 seek=48 conv=notrunc status=none
+box "#72 layout: RI read from mtd11 (ri), not mtd12" 1 -- -y; says "not a G-2425G"
+
 echo "=== install.sh: local bundle and resume"
 fresh; mkdir -p $T/bundle && cp $D/slotcompose $D/slotwrite $D/bootflag $D/$FACT $T/bundle/
 box "--bundle DIR (no download)" 0 -- -y --bundle $T/bundle
