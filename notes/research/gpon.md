@@ -936,6 +936,7 @@ write set is complete, though:
 
 Stock keeps PHY 0x408[18:17] = 3 through O3, O4 and O5. Parameter `o3_phy_oper` (default 3) now
 matches it, and `hw_set_t3` re-applies it after the extended-preamble helper, which always selects 2.
+(Corrected in §13.4: the trace never sampled O3/O4, and stock selects 2 there.)
 
 Stock never touches GPIO21 or GPIO27 across O5, O1, O2, O5. GPIO21 stays low (driven), and GPIO27
 is an input reading high (OE clear). Parameter `tx_power_gpio=0` leaves GPIO27 alone as stock does.
@@ -1088,4 +1089,36 @@ no T-CONT or GEM port until the ONU-G version (the `ri` HardwareVersion, which d
 the two units) matched the Tata unit's too. The identity override therefore has a
 `hw_version` (g2425g-gpon), used by omcid and the TR-069 DeviceInfo, and the web UI asks for it
 next to the serial.
+
+### 13.4 The O3 preamble and the OLT type that never assigns an ONU-ID (2026-12-19, issues #75, #77)
+
+Some Airtel OLTs broadcast delimiter 0xab5983, options 0x20 (pre-assigned EqD flag, delay 0) and
+Extended_Burst_Length 41/18 bytes (O3/O4, O5), where Tata's send 0xab6073, 0x00 and 121/55. On
+them the ONU sends many Serial_Number_ONU bursts and the OLT never sends Assign_ONU-ID. Stock
+registers on the same lines.
+
+From the stock `xpon.ko` disassembly:
+
+- `gpon_act_change_gpon_state()` calls PHY set-cmd 0x12 (`phy_gpon_extend_preamble`, field mask
+  0x80, `oper_ranged_st` only) with **2 on O3 and O4 entry**, 3 on O5 entry, and clears the lengths,
+  mode and state (mask 0xf0) on O2.
+- `ploamRx_20_ExtBurstLen` acts only in O3. It writes PHY 0x408 = O3/O4 bytes | O5 bytes << 8 |
+  mode | state 2, and MAC 0x09c = bit 24 | O5 << 8 | O3. Each length is clamped so that
+  (guard + T1 + T2 + delimiter bits) / 8 + length <= 128.
+- `ploamRx_01_UpstreamOverhead` (O2 only) does what `hw_set_burst` does: guard from priv+410
+  (20; the OLT's 32 is ignored), PHY 0x404 = 0xaa << 24 | delimiter, MAC 0x0a4 = options bit 5 << 31
+  | pre-assigned delay, then `modify_mac_internal_delay()` and O3.
+- `modify_mac_internal_delay()` matches `onu_set_internal_delay()`. Its RSP term uses priv+396,
+  which is 1399, so the term is 0. The probe value is per OLT type (143-144 on Tata's, 14 on the
+  other), the same on different units, and stock reads it at the same moment.
+
+PHY state 3 sends the O5 length. §13.3 shows this: state 3 in O4 put EqD 523 bits too high,
+and (121 - 55) x 8 = 528. So since §13.2 the driver has sent Serial_Number_ONU bursts with the O5
+preamble. That is 55 bytes on Tata, which is enough, but only 18 on the other OLT type, which
+asked for 41.
+
+gpon-onu r11: `o3_phy_oper=0` (auto, new default) keeps state 3 for the first O3. After an O3
+window ends at TO1 with SN responses sent but no ONU-ID, it uses the other state for the next O3
+window. It stays on the one that got an ONU-ID. `2` and `3` fix the choice. Status:
+`o3_preamble=ranged|preranged`, `o3_preamble_switches`. Not yet tested on the other OLT type.
 

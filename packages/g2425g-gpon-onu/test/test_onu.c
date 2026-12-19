@@ -50,6 +50,8 @@ struct fake {
 	u8 serial[8];
 	bool serial_set;
 	u8 t3[2];
+	bool o3_preranged;	/* last set_o3_preamble */
+	int o3_preamble_calls;
 	bool burst_set;
 	struct onu_burst_overhead uo;
 	u16 omci_port;
@@ -167,6 +169,15 @@ static void f_set_t3(void *hw, u8 o3, u8 o5)
 	F.t3[1] = o5;
 }
 
+static void f_set_o3_preamble(void *hw, bool preranged)
+{
+	(void)hw;
+	/* chosen before the burst setup, while the MAC is still in O2 */
+	CHECK(F.act == ONU_O2 && !F.laser);
+	F.o3_preranged = preranged;
+	F.o3_preamble_calls++;
+}
+
 static void f_set_onu_id(void *hw, u8 id)
 {
 	(void)hw;
@@ -271,6 +282,7 @@ static const struct onu_hw_ops fake_ops = {
 	.set_serial = f_set_serial,
 	.set_burst = f_set_burst,
 	.set_t3 = f_set_t3,
+	.set_o3_preamble = f_set_o3_preamble,
 	.set_onu_id = f_set_onu_id,
 	.set_eqd = f_set_eqd,
 	.adjust_eqd = f_adjust_eqd,
@@ -429,9 +441,13 @@ static struct onu_params params(void)
 	return p;
 }
 
+static enum onu_o3_preamble setup_o3_preamble = ONU_O3_PRE_AUTO;
+
 static void setup(const char *name, bool identity)
 {
 	struct onu_params p = params();
+
+	p.o3_preamble = setup_o3_preamble;
 
 	cur_test = name;
 	printf("%s\n", name);
@@ -1136,6 +1152,94 @@ static void t_identity(void)
 	CHECK(onu_parse_ri(rec, 0x80, sn, pw) == -EINVAL);
 }
 
+/* O3 window that ends at TO1; @answer: the MAC sent SN responses */
+static void o3_no_onu_id(bool answer)
+{
+	if (!C.armed)
+		CHECK(arm() == 0);
+	rx_uo();
+	CHECK(C.pp.state == ONU_O3 && F.laser);
+	if (answer)
+		F.int_status |= ONU_INT_SN_REQ_RECV | ONU_INT_SN_ONU_SEND_O3;
+	run(10000, true, answer ? 1 : 0);
+	CHECK(C.pp.state == ONU_O2 && !F.laser);
+}
+
+static void t_o3_preamble(void)
+{
+	const u8 uo_75[10] = { 32, 0, 0, 0xaa, 0xab, 0x59, 0x83, 0x20, 0, 0 };
+	const u8 ebl_75[10] = { 41, 18 };
+
+	/* the OLTs that register today: O5 length in O3, nothing changes */
+	setup("O3 preamble auto: first O3 sends the O5 length, kept on success", true);
+	to_o5();
+	CHECK(F.o3_preamble_calls == 1 && !F.o3_preranged && !C.o3_preranged);
+	CHECK(C.o3_preamble_switches == 0);
+	rx(ONU_ID, PLOAMD_DEACTIVATE_ONU_ID, NULL);
+	CHECK(C.pp.state == ONU_O2 && !F.laser);
+	o3_no_onu_id(false);		/* no SN grant at all: proves nothing */
+	CHECK(F.o3_preamble_calls == 2 && !F.o3_preranged);
+	CHECK(C.o3_preamble_switches == 0);
+
+	/* issues #75/#77: SN responses, never an ONU-ID */
+	setup("O3 preamble auto: no ONU-ID after SN responses swaps to O3/O4", true);
+	CHECK(arm() == 0);
+	rx(ONU_ID_BCAST, PLOAMD_UPSTREAM_OVERHEAD, uo_75);
+	rx(ONU_ID_BCAST, PLOAMD_EXT_BURST_LENGTH, ebl_75);
+	CHECK(C.pp.state == ONU_O3 && !F.o3_preranged);
+	CHECK(F.t3[0] == 41 && F.t3[1] == 18);
+	F.int_status |= ONU_INT_SN_REQ_RECV | ONU_INT_SN_ONU_SEND_O3;
+	run(10000, true, 1);
+	CHECK(C.pp.state == ONU_O2 && C.o3_preamble_switches == 1 && C.o3_preranged);
+	rx(ONU_ID_BCAST, PLOAMD_UPSTREAM_OVERHEAD, uo_75);
+	CHECK(C.pp.state == ONU_O3 && F.o3_preranged && F.o3_preamble_calls == 2);
+	rx_assign(ONU_ID, SN);
+	CHECK(C.pp.state == ONU_O4);
+	F.int_status |= ONU_INT_RANGING_REQ_RECV | ONU_INT_SN_ONU_SEND_O4;
+	run(20, true, 1);
+	rx_ranging(ONU_ID, 12345);
+	CHECK(C.pp.state == ONU_O5 && !C.halted);
+	/* what got the ONU-ID stays for the next registration */
+	rx(ONU_ID, PLOAMD_DEACTIVATE_ONU_ID, NULL);
+	CHECK(arm() == 0);
+	rx(ONU_ID_BCAST, PLOAMD_UPSTREAM_OVERHEAD, uo_75);
+	CHECK(C.pp.state == ONU_O3 && F.o3_preranged && C.o3_preamble_switches == 1);
+
+	setup("O3 preamble auto: alternates while neither works, across arms", true);
+	o3_no_onu_id(true);
+	CHECK(C.o3_preranged && C.o3_preamble_switches == 1);
+	o3_no_onu_id(true);
+	CHECK(!C.o3_preranged && C.o3_preamble_switches == 2);
+	o3_no_onu_id(true);		/* 3rd TO1 disarms (max_to1 3) */
+	CHECK(!C.armed && C.o3_preranged && C.o3_preamble_switches == 3);
+	o3_no_onu_id(true);		/* re-armed by the service */
+	CHECK(F.o3_preamble_calls == 4 && F.o3_preranged);	/* sent this time */
+	CHECK(!C.o3_preranged && C.o3_preamble_switches == 4);	/* next time */
+	CHECK(F.crit_events == 0 && !C.halted);
+
+	setup("O3 preamble auto: TO1 in O4 swaps nothing", true);
+	to_o3();
+	rx_assign(ONU_ID, SN);
+	CHECK(C.pp.state == ONU_O4);
+	run(10000, true, 0);
+	CHECK(C.pp.state == ONU_O2 && C.o3_preamble_switches == 0 && !C.o3_preranged);
+
+	setup_o3_preamble = ONU_O3_PRE_PRERANGED;
+	setup("O3 preamble fixed pre-ranged (o3_phy_oper=2)", true);
+	o3_no_onu_id(true);
+	CHECK(F.o3_preranged && C.o3_preranged && C.o3_preamble_switches == 0);
+	rx_uo();
+	CHECK(F.o3_preranged);
+
+	setup_o3_preamble = ONU_O3_PRE_RANGED;
+	setup("O3 preamble fixed ranged (o3_phy_oper=3)", true);
+	o3_no_onu_id(true);
+	CHECK(!F.o3_preranged && !C.o3_preranged && C.o3_preamble_switches == 0);
+	rx_uo();
+	CHECK(!F.o3_preranged && F.o3_preamble_calls == 2);
+	setup_o3_preamble = ONU_O3_PRE_AUTO;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -1152,6 +1256,7 @@ int main(int argc, char **argv)
 	t_gates();
 	t_dark_test();
 	t_identity();
+	t_o3_preamble();
 
 	printf("\n%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

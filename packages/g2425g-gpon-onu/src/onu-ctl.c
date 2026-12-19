@@ -218,6 +218,7 @@ static int cb_set_overhead(void *priv, const struct onu_burst_overhead *uo)
 	}
 	c->gate[0] = '\0';
 
+	c->hw->set_o3_preamble(c->hw_priv, c->o3_preranged);
 	ret = c->hw->set_burst(c->hw_priv, uo);
 	if (ret) {
 		ctl_halt(c, "burst overhead programming failed");
@@ -356,6 +357,7 @@ static void cb_state_changed(void *priv, enum onu_state old, enum onu_state now)
 			return;
 		}
 		c->to1_start = c->now;
+		c->o3_sn_base = c->sn_responses;
 		break;
 	case ONU_O4:
 		c->to1_start = c->now;
@@ -413,7 +415,26 @@ void onu_ctl_init(struct onu_ctl *c, const struct onu_hw_ops *hw, void *hw_priv,
 	c->p = *p;
 	c->dark_ret = 1;
 	c->onu_id_hw = ONU_ID_UNASSIGNED;
+	c->o3_preranged = p->o3_preamble == ONU_O3_PRE_PRERANGED;
 	onu_ploam_init(&c->pp, &ctl_ploam_ops, c);
+}
+
+/*
+ * TO1 in O3: the OLT got serial number responses (or could have) and sent
+ * no Assign_ONU-ID. In auto mode the next O3 tries the other preamble
+ * length (enum onu_o3_preamble). A window with no response sent (no SN
+ * grant) proves nothing about the preamble and swaps nothing.
+ */
+static void ctl_o3_no_onu_id(struct onu_ctl *c)
+{
+	u32 sent = c->sn_responses - c->o3_sn_base;
+
+	if (c->p.o3_preamble != ONU_O3_PRE_AUTO || !sent)
+		return;
+	c->o3_preranged = !c->o3_preranged;
+	c->o3_preamble_switches++;
+	ctl_eventf(c, false, "no ONU-ID after %u SN responses: next O3 sends the %s preamble",
+		   sent, c->o3_preranged ? "O3/O4" : "O5");
 }
 
 int onu_ctl_set_identity(struct onu_ctl *c, const u8 sn[ONU_SN_LEN],
@@ -832,6 +853,8 @@ void onu_ctl_tick(struct onu_ctl *c, const struct onu_readings *r)
 	if ((s == ONU_O3 || s == ONU_O4) && c->now - c->to1_start >= c->p.to1_ms) {
 		bool disarm = ++c->to1_count >= c->p.max_to1;
 
+		if (s == ONU_O3)
+			ctl_o3_no_onu_id(c);
 		ctl_deactivate(c, disarm ? "TO1 expired too often" : "TO1 expired, back to O2",
 			       disarm);
 		return;

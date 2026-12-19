@@ -55,6 +55,28 @@
 					 ONU_INT_SN_ONU_SEND_O4)
 #define ONU_INT_ROGUE			(ONU_INT_BST_SGL_DIFF | ONU_INT_TX_LATE_START)
 
+/*
+ * Which extended (type 3) preamble the PHY sends in O3 (Serial_Number_ONU
+ * bursts). Extended_Burst_Length gives two lengths: one for the
+ * serial-number and ranging states, one for operation. PHY 0x408[18:17]
+ * picks one: 2 (ranging) the O3/O4 length, 3 (operation) the O5 length.
+ * Stock gpon_act_change_gpon_state() selects 2 on O3 and O4 entry, as
+ * G.984.3 asks. Until r11 this driver sent the O5 length in O3: 55 bytes
+ * on the OLTs that register (enough there), 18 bytes on the OLT type of
+ * issues #75 and #77, which asks for 41 before ranging and never answers.
+ */
+enum onu_o3_preamble {
+	/*
+	 * Start with the O5 length (unchanged on the OLTs that register),
+	 * and swap after an O3 window that ends at TO1 with serial number
+	 * responses sent but no ONU-ID. The choice that last got an ONU-ID
+	 * stays (it is never swapped away from by a success).
+	 */
+	ONU_O3_PRE_AUTO = 0,
+	ONU_O3_PRE_RANGED,	/* always the O5 length (driver before r11) */
+	ONU_O3_PRE_PRERANGED,	/* always the O3/O4 length (stock, G.984.3) */
+};
+
 enum onu_identity_source {
 	ONU_ID_SRC_NONE = 0,
 	ONU_ID_SRC_RI,
@@ -77,6 +99,7 @@ struct onu_params {
 	u32 dark_test_ms;	/* dark test (fibre unplugged) duration */
 	u32 dark_live_ms;	/* dark check at every O2 -> O3 on the PON */
 	bool require_dark_test;	/* arm only after a passed dark test */
+	enum onu_o3_preamble o3_preamble;
 };
 
 /* One poll's worth of hardware state, filled by the glue. */
@@ -134,6 +157,12 @@ struct onu_hw_ops {
 	void (*set_serial)(void *hw, const u8 *sn);
 	int (*set_burst)(void *hw, const struct onu_burst_overhead *uo);
 	void (*set_t3)(void *hw, u8 o3_t3, u8 o5_t3);
+	/*
+	 * the preamble the next O3 uses (enum onu_o3_preamble): true, the
+	 * O3/O4 (pre-ranged) length; false, the O5 (ranged) length. Called
+	 * before set_burst/set_t3 at every O2 -> O3.
+	 */
+	void (*set_o3_preamble)(void *hw, bool preranged);
 	void (*set_onu_id)(void *hw, u8 onu_id);
 	void (*set_eqd)(void *hw, u32 eqd);
 	void (*adjust_eqd)(void *hw, u32 cur_eqd, u32 new_eqd);
@@ -224,6 +253,9 @@ struct onu_ctl {
 	u8 onu_id_hw;
 	u32 eqd_hw;
 	bool in_set_overhead;
+	bool o3_preranged;	/* the next/current O3 sends the O3/O4 preamble */
+	u32 o3_sn_base;		/* sn_responses at O3 entry */
+	u32 o3_preamble_switches;
 
 	/* counters (no payloads) */
 	u32 ploam_tx, ploam_tx_dropped, ploam_rx;

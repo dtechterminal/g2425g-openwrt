@@ -221,9 +221,9 @@ MODULE_PARM_DESC(mbi_rx_release, "also release MBI RX (MAC <-> frame engine) whi
 static uint o4_phy_oper = 2;
 module_param(o4_phy_oper, uint, 0444);
 MODULE_PARM_DESC(o4_phy_oper, "PHY GPON operational state in O4 (2 = ranging: the O3/O4 extended preamble the OLT ranges with; 3 = operation; default 2)");
-static uint o3_phy_oper = 3;
+static uint o3_phy_oper;
 module_param(o3_phy_oper, uint, 0444);
-MODULE_PARM_DESC(o3_phy_oper, "PHY 0x408[18:17] in O3/O4 (stock trace 2026-12-05: 3 from the Upstream_Overhead on; reference: 2)");
+MODULE_PARM_DESC(o3_phy_oper, "PHY GPON operational state in O3, i.e. which extended preamble Serial_Number_ONU bursts carry (2 = ranging: the O3/O4 length, as stock; 3 = operation: the O5 length, the driver before r11; 0 = auto: 3, then the other one after an O3 window ends at TO1 with no ONU-ID; default 0)");
 static bool o3_int_clear = true;
 module_param(o3_int_clear, bool, 0644);
 MODULE_PARM_DESC(o3_int_clear, "clear all MAC INT_STATUS bits right before O3 (default 1)");
@@ -336,6 +336,7 @@ struct gpon_onu {
 	struct gpio_desc *txdis;
 	struct gpio_desc *txpwr;
 	u32 int_delay;
+	bool o3_preranged;	/* O3: PHY oper state 2 (O3/O4 preamble), else 3 */
 	struct delayed_work poll;
 	struct mutex lock;		/* everything below, and the controller */
 
@@ -1362,6 +1363,23 @@ static void hw_tcont_slot(struct gpon_onu *o, int n, u16 alloc_id, bool valid);
 static void onu_qdma_txbuf(struct gpon_onu *o);
 #define GPON_TCONT_SLOTS		16
 
+/*
+ * PHY oper state 3 (the O5 preamble length) rather than 2 (the O3/O4 one)
+ * in O3 or O4. O3 follows the controller (enum onu_o3_preamble), O4 the
+ * o4_phy_oper parameter.
+ */
+static bool onu_o3o4_operation(const struct gpon_onu *o, enum onu_state state)
+{
+	return state == ONU_O3 ? !o->o3_preranged : o4_phy_oper == 3;
+}
+
+static void hw_set_o3_preamble(void *hw, bool preranged)
+{
+	struct gpon_onu *o = hw;
+
+	o->o3_preranged = preranged;
+}
+
 static void hw_set_activation(void *hw, enum onu_state state)
 {
 	struct gpon_onu *o = hw;
@@ -1377,8 +1395,7 @@ static void hw_set_activation(void *hw, enum onu_state state)
 			onu_set_internal_delay(o);
 		if (o->t3_valid)
 			airoha_xpon_phy_set_gpon_extended_preamble(o->phy, o->t3[0], o->t3[1]);
-		airoha_xpon_phy_set_gpon_oper_state(o->phy,
-			(state == ONU_O3 ? o3_phy_oper : o4_phy_oper) == 3 ?
+		airoha_xpon_phy_set_gpon_oper_state(o->phy, onu_o3o4_operation(o, state) ?
 			AIROHA_XPON_PHY_GPON_OPER_OPERATION : AIROHA_XPON_PHY_GPON_OPER_RANGING);
 		break;
 	case ONU_O5:
@@ -1483,8 +1500,8 @@ static void hw_set_t3(void *hw, u8 o3_t3, u8 o5_t3)
 	 */
 	if (act >= ONU_O3 && act <= ONU_O4) {
 		airoha_xpon_phy_set_gpon_extended_preamble(o->phy, o3_t3, o5_t3);
-		/* the PHY helper selects state 2; stock keeps 3 in O3/O4 */
-		if ((act == ONU_O3 ? o3_phy_oper : o4_phy_oper) == 3)
+		/* the PHY helper selects state 2 (stock's choice in O3/O4) */
+		if (onu_o3o4_operation(o, act))
 			airoha_xpon_phy_set_gpon_oper_state(o->phy, AIROHA_XPON_PHY_GPON_OPER_OPERATION);
 	}
 }
@@ -1778,6 +1795,7 @@ static const struct onu_hw_ops onu_hw_ops = {
 	.set_serial = hw_set_serial,
 	.set_burst = hw_set_burst,
 	.set_t3 = hw_set_t3,
+	.set_o3_preamble = hw_set_o3_preamble,
 	.set_onu_id = hw_set_onu_id,
 	.set_eqd = hw_set_eqd,
 	.adjust_eqd = hw_adjust_eqd,
@@ -2293,6 +2311,8 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 	if (c->ebl_valid)
 		len += sysfs_emit_at(buf, len, "ebl_t3_preranged_bytes=%u\nebl_t3_ranged_bytes=%u\n",
 				     c->ebl[0], c->ebl[1]);
+	len += sysfs_emit_at(buf, len, "o3_preamble=%s\no3_preamble_switches=%u\n",
+			     c->o3_preranged ? "preranged" : "ranged", c->o3_preamble_switches);
 	mutex_unlock(&o->lock);
 	return len;
 }
@@ -2624,7 +2644,8 @@ static int onu_probe(struct platform_device *pdev)
 
 	if ((tx_max_seconds && (tx_max_seconds < 10 || tx_max_seconds > 3600)) ||
 	    dark_live_ms < 1100 ||
-	    dark_test_ms < dark_live_ms || !max_to1 || tx_power_max_uw > 10000)
+	    dark_test_ms < dark_live_ms || !max_to1 || tx_power_max_uw > 10000 ||
+	    (o3_phy_oper && o3_phy_oper != 2 && o3_phy_oper != 3))
 		return dev_err_probe(dev, -EINVAL, "module parameter out of range\n");
 	p.tx_max_ms = tx_max_seconds * 1000;	/* 0: no laser time limit */
 	p.max_to1 = max_to1;
@@ -2633,6 +2654,8 @@ static int onu_probe(struct platform_device *pdev)
 	p.dark_test_ms = dark_test_ms;
 	p.dark_live_ms = dark_live_ms;
 	p.require_dark_test = require_dark_test;
+	p.o3_preamble = o3_phy_oper == 2 ? ONU_O3_PRE_PRERANGED :
+			o3_phy_oper == 3 ? ONU_O3_PRE_RANGED : ONU_O3_PRE_AUTO;
 
 	o = devm_kzalloc(dev, sizeof(*o), GFP_KERNEL);
 	if (!o)
