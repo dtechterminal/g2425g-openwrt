@@ -877,12 +877,61 @@ static void t_rogue(void)
 	run(1000, true, 20);
 	CHECK(!C.halted && F.laser && C.burst_excess == 1);
 
-	setup("rogue: grant buffer mismatch with bursts out halts", true);
-	to_o5();
+	/*
+	 * issue #89 (v2026.12.41): burst and grant buffer mismatch (bit 18)
+	 * with bursts out, as stock: counted and logged, no halt.
+	 */
+	setup("grant buffer mismatch with bursts out: logged and counted, no halt", true);
+	to_o3();
+	rx_assign(ONU_ID, SN);
+	CHECK(C.pp.state == ONU_O4);
+	{
+		int i;
+
+		for (i = 0; i < 5; i++) {
+			F.int_status |= ONU_INT_BST_SGL_DIFF | ONU_INT_TX_LATE_START;
+			run(20, true, 1);
+		}
+	}
+	CHECK(!C.halted && F.laser && C.pp.state == ONU_O4);
+	CHECK(C.grant_mismatches == 5 && C.grant_mismatch_logged && C.late_starts == 5);
+	rx_ranging(ONU_ID, 289701);
+	CHECK(C.pp.state == ONU_O5);
 	F.int_status |= ONU_INT_BST_SGL_DIFF;
-	run(20, true, 1);
+	run(1000, true, 2);
+	CHECK(!C.halted && F.laser && C.grant_mismatches == 6 && F.crit_events == 0);
+	/* the OLT throws it out: back to O2, armed again by the service, retries */
+	rx(ONU_ID, PLOAMD_DEACTIVATE_ONU_ID, NULL);
+	CHECK(!C.halted && !F.laser && C.pp.state == ONU_O2);
+	CHECK(arm() == 0);
+	rx_uo();
+	CHECK(F.laser && C.pp.state == ONU_O3 && !C.grant_mismatch_logged);
+	/* a PHY burst the MAC did not send still halts */
+	F.int_status |= ONU_INT_BST_SGL_DIFF;
+	F.phy_bursts += 3;
+	run(100, true, 1);
 	CHECK(C.halted && !F.laser);
-	CHECK(!strcmp(C.halt_reason, "MAC reported a burst and grant buffer mismatch"));
+
+	setup("grant buffer mismatch with no burst sent: no halt", true);
+	CHECK(arm() == 0);
+	rx_uo();
+	rx_ebl();
+	CHECK(F.laser && C.pp.state == ONU_O3);
+	{
+		int i;
+
+		for (i = 0; i < 10; i++) {
+			F.int_status |= ONU_INT_BST_SGL_DIFF;
+			run(20, true, 0);
+		}
+	}
+	CHECK(!C.halted && F.laser && C.grant_mismatches == 10);
+
+	/* bits 18/19 with the laser off are not counted here; the off checks rule */
+	setup("grant buffer mismatch with the laser off: not counted", true);
+	F.int_status |= ONU_INT_BST_SGL_DIFF;
+	run(20, true, 0);
+	CHECK(!C.halted && C.grant_mismatches == 0);
 
 	/*
 	 * issue #89 (follow-up): TX late start (bit 19) with bursts flowing,
@@ -907,7 +956,7 @@ static void t_rogue(void)
 		}
 	}
 	CHECK(!C.halted && F.laser && C.pp.state == ONU_O5 && C.late_starts == 51);
-	CHECK(F.crit_events == 0 && C.rogue_idle_polls == 0);
+	CHECK(F.crit_events == 0);
 	/* the burst counter checks still guard: a PHY burst the MAC did not send */
 	F.phy_bursts += 3;
 	run(100, true, 1);
@@ -926,44 +975,13 @@ static void t_rogue(void)
 			run(20, true, 0);
 		}
 	}
-	CHECK(!C.halted && F.laser && C.late_starts == 10 && C.rogue_idle_polls == 0);
+	CHECK(!C.halted && F.laser && C.late_starts == 10);
 	onu_ctl_disarm(&C, "test");
 	CHECK(!F.laser && C.late_starts == 10);
 	CHECK(arm() == 0);
 	rx_uo();
 	CHECK(F.laser && !C.late_start_logged);	/* logged again per laser-on */
 	run(20, true, 0);
-
-	/* issue #89: the mismatch bit with no burst sent since laser on */
-	setup("rogue: grant buffer mismatch with no burst sent does not halt at once", true);
-	CHECK(arm() == 0);
-	rx_uo();
-	rx_ebl();
-	CHECK(F.laser && C.pp.state == ONU_O3);
-	F.int_status |= ONU_INT_BST_SGL_DIFF;
-	run(20, true, 0);
-	CHECK(!C.halted && F.laser && C.rogue_idle_polls == 1);
-	run(20, true, 0);		/* the bit went away */
-	CHECK(!C.halted && C.rogue_idle_polls == 0);
-	F.int_status |= ONU_INT_BST_SGL_DIFF;
-	run(20, true, 0);
-	F.int_status |= ONU_INT_BST_SGL_DIFF;
-	run(20, true, 0);
-	CHECK(!C.halted && F.laser && C.rogue_idle_polls == 2);
-	F.int_status |= ONU_INT_BST_SGL_DIFF;
-	run(20, true, 0);		/* the third poll in a row */
-	CHECK(C.halted && !F.laser);
-	CHECK(!strcmp(C.halt_reason, "MAC reported a burst and grant buffer mismatch with none sent"));
-
-	setup("rogue: idle mismatch count restarts at laser on", true);
-	CHECK(arm() == 0);
-	rx_uo();
-	rx_ebl();
-	F.int_status |= ONU_INT_BST_SGL_DIFF;
-	run(20, true, 0);
-	CHECK(C.rogue_idle_polls == 1);
-	onu_ctl_disarm(&C, "TO1 expired too often");
-	CHECK(!F.laser && C.rogue_idle_polls == 0);
 
 	setup("rogue: MAC activation state ahead of the controller", true);
 	F.act = ONU_O3;			/* nobody wrote O3 */

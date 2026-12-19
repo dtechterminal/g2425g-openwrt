@@ -692,21 +692,56 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(status);
 
-/* read-only calibration presence check (counts only) */
+/*
+ * Read-only calibration presence check (counts only), plus what the stock
+ * load branches on: the bosa mode bytes (APD mode p[42], loop mode p[87],
+ * 0x83 selector p[90]) and the live bank 3 loop-control registers they set
+ * (0x82 0x83 0x89 0x8c 0x8f 0x91). None of these identify a unit; they
+ * show which branch a B1 unit takes and let a cold load be compared with
+ * the state stock left behind (issue #89). -1 means the bosa read failed.
+ */
 static ssize_t tx_calibration_show(struct device *dev,
 				   struct device_attribute *attr, char *buf)
 {
+	static const u8 loop_regs[] = { 0x82, 0x83, 0x89, 0x8c, 0x8f, 0x91 };
 	struct g2425g_ux3320 *u = i2c_get_clientdata(to_i2c_client(dev));
 	struct g2425g_ux3320_cal cal;
 	int ret = g2425g_ux3320_tx_calibrated(u, &cal);
+	int apd = -1, loop = -1, sel83 = -1, i, len;
+	u8 *b3, *bosa;
 
 	if (ret && ret != -ENODEV)
 		return ret;
-	return sysfs_emit(buf,
+	b3 = kzalloc(128, GFP_KERNEL);
+	bosa = kzalloc(UX3320_BOSA_LEN, GFP_KERNEL);
+	if (!b3 || !bosa) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	if (!ux3320_read_bosa(bosa)) {
+		apd = bosa[42];
+		loop = bosa[87];
+		sel83 = bosa[90];
+	}
+	mutex_lock(&u->lock);
+	ret = ux3320_onu_read_bank(u, 3, b3, 128);
+	mutex_unlock(&u->lock);
+	if (ret)
+		goto out;
+	len = sysfs_emit(buf,
 		"calibrated=%u\nbank0_nonzero=%u\nbank3_cal_nonzero=%u/33\n"
-		"bank4_bias_lut_nonzero=%u/%u\nbank5_mod_lut_nonzero=%u/%u\n",
+		"bank4_bias_lut_nonzero=%u/%u\nbank5_mod_lut_nonzero=%u/%u\n"
+		"bosa_apd_mode=%d\nbosa_loop_mode=%d\nbosa_r83_sel=%d\n",
 		cal.ok, cal.bank0_nz, cal.bank3_cal_nz, cal.bank4_nz,
-		UX3320_LUT_LEN, cal.bank5_nz, UX3320_LUT_LEN);
+		UX3320_LUT_LEN, cal.bank5_nz, UX3320_LUT_LEN, apd, loop, sel83);
+	for (i = 0; i < ARRAY_SIZE(loop_regs); i++)
+		len += sysfs_emit_at(buf, len, "bank3_%02x=0x%02x\n",
+				     loop_regs[i], b3[loop_regs[i] - 0x80]);
+	ret = len;
+out:
+	kfree_sensitive(bosa);
+	kfree(b3);
+	return ret;
 }
 static DEVICE_ATTR_RO(tx_calibration);
 

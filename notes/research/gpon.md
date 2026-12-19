@@ -1151,3 +1151,40 @@ not explain it: it fires before ranging too. gpon-onu r12 follows stock: bit 19 
 (`late_starts` in status) and logged once per laser-on, and no longer halts. Bit 18 still halts
 as before. The burst counter checks (more PHY than MAC bursts, more bursts than frames,
 counters moving with the laser off) stay the rogue guard.
+
+
+### 13.6 B1 optics and the TX side; bit 18 log-only (2026-12-19, issues #89, #75)
+
+Every unit that fails to register so far has the blank-ID optics (handled as UX3320B1): #89 on
+r12 (Tata-type OLT, late starts in O4 and O5, O5 reached once then Deactivate_ONU-ID within
+~70 ms, then bit 18 in the next O4), #75 and #77 (the other Airtel OLT type), and a BSNL unit on
+v2026.12.39 (calibrated=1, 80 SN responses in O3, no Ranging_Request, delimiter 0xab5983, guard
+20, pre-assigned delay 0). Stock registers on all of those lines.
+
+What stock does by optics type, from the disassembly:
+
+- `xpon.ko` and `phy.ko` have no optics-type branch. The PHY TX commands that touch burst timing
+  (set-cmd 13 `phy_tx_burst_config`: 0x104/0x108/0x1f0; 16 `phy_trans_tx_setting`; 10
+  `phy_bit_delay`: 0x110; `phy_byte_delay_manual`: 0x430) are only reached from the debug
+  command path (`phy_cmd_proc`), never at activation. Set-cmd 11 (`tx_power_config`) is only
+  called from EPON. The UO handler calls set-cmd 12 (transceiver power on) and nothing else.
+- The only B1/S0 split is in `bosa_ux3320.ko`: the bank 3 device-settings table, which
+  `ux3320_cal_sequence()` already follows. The one copy on hand is the Tata BBDR2203 build; the
+  Airtel BBDR2003 build that B1 units ship with has not been looked at.
+- Stock's fine delay tracking (`gpon_detect_phy_ready`, 28 + (psync_to_sof - first) / 2) starts
+  only after the first O5, so it cannot explain failures in O3/O4.
+
+B1 alone does not explain it: #74 (blank ID, cold calibration load from bosa, Tata-type OLT)
+reached O5 at +2.3 dBm, and the bench unit (blank ID) registers on Tata. The int_delay probe also
+differs between attempts on #89 (143, 144, 205), and late starts happen at 143 too.
+
+The load branches on three bosa bytes: p[42] (APD mode), p[87] (loop mode; 0 = single loop with
+the scaled LUTs, 1 = a short branch that was never tested on a unit) and p[90] (the 0x83 value).
+#74 and the bench have p[42]=2, p[87]=0. gpon-onu r13 shows these and the live bank 3
+loop-control registers (0x82 0x83 0x89 0x8c 0x8f 0x91) in `tx_calibration`, so a failing unit
+can be compared with a working one, and a cold load with a warm reboot from stock on the same
+unit. None of these bytes identify a unit.
+
+r13 also makes bit 18 log-only, as stock does: it is counted (`grant_mismatches`) and logged once
+per laser-on. On #89 the bit-18 halt left the box needing a module reload after each attempt;
+now the ONU goes back to O2 and keeps trying. The burst counter checks stay the rogue guard.

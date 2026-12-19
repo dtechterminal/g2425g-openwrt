@@ -33,7 +33,6 @@
  * burst_polls polls in a row, more PHY bursts
  * than MAC bursts since the laser went on (by more than burst_slack, for
  * burst_polls polls in a row), more bursts than downstream frames,
- * burst and single grant buffer mismatch status (bit 18),
  * MAC activation state not the one written), optics TX fault or TX power
  * out of range, GPIO21/optics not in the commanded state, an EqD outside
  * the G.984 range, or any hardware error on a laser path.
@@ -54,13 +53,13 @@
 #define ONU_INT_UPSTREAM_SENT		(ONU_INT_PLOAMU_SEND | ONU_INT_SN_ONU_SEND_O3 | \
 					 ONU_INT_SN_ONU_SEND_O4)
 /*
- * Bit 18, "burst and single grant buffer mismatch". Bit 19, "Tx local time
- * late", is not in it: stock gpon_isr() only prints it (with its debug log
- * on) and never turns the laser off on it, and our MAC raises it on a line
- * where stock registers (issue #89). It is counted and logged; the burst
- * counter checks stay the rogue guard.
+ * Bits 18 ("burst and single grant buffer mismatch") and 19 ("Tx local time
+ * late"): stock gpon_isr() only prints them (with its debug log on) and
+ * never turns the laser off on them. They describe the MAC's own grant
+ * timing, not light, and halting on them left a box on #89 needing a
+ * module reload after every attempt. They are counted and logged once
+ * per laser-on; the burst counter checks are the rogue guard.
  */
-#define ONU_INT_ROGUE			ONU_INT_BST_SGL_DIFF
 
 /*
  * Which extended (type 3) preamble the PHY sends in O3 (Serial_Number_ONU
@@ -240,9 +239,10 @@ struct onu_ctl {
 	s32 burst_excess, burst_excess_max;
 	u32 burst_excess_polls;	/* polls in a row over burst_slack */
 	u32 sent_off_polls;	/* polls in a row with upstream-sent status, laser off */
-	u32 rogue_idle_polls;	/* polls in a row with rogue status, laser on, no burst */
 	u32 late_starts;	/* polls with TX late start status, laser on */
 	bool late_start_logged;	/* logged once per laser-on */
+	u32 grant_mismatches;	/* polls with burst/grant mismatch status, laser on */
+	bool grant_mismatch_logged;
 
 	/* sticky stop */
 	bool halted;
