@@ -258,12 +258,19 @@ CONFIG_PACKAGE_luci-mod-status=y
 CONFIG_PACKAGE_luci-mod-system=y
 CONFIG_PACKAGE_luci-proto-ipv6=y
 CONFIG_PACKAGE_luci-proto-ppp=y
+# luci-proto-relay: LuCI's Interfaces page shows the repeater's relay bridge
+# (relayd, below) instead of "unsupported protocol".
+CONFIG_PACKAGE_luci-proto-relay=y
 CONFIG_PACKAGE_luci-proto-wireguard=y
 CONFIG_PACKAGE_luci-theme-bootstrap=y
 CONFIG_PACKAGE_luci-theme-cortex=y
 CONFIG_PACKAGE_miniupnpd-nftables=y
 CONFIG_PACKAGE_nlbwmon=y
 CONFIG_PACKAGE_px5g-mbedtls=y
+# WiFi repeater (Settings > Internet > WiFi > Extend existing network, issue
+# #70): relayd bridges the WiFi uplink and the LAN on one IPv4 subnet
+# (proto relay). The Cortex UI offers repeater mode only when it is installed.
+CONFIG_PACKAGE_relayd=y
 CONFIG_PACKAGE_resolveip=y
 CONFIG_PACKAGE_rpcd=y
 CONFIG_PACKAGE_rpcd-mod-file=y
