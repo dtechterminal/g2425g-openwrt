@@ -45,8 +45,10 @@ idle=0
 . /lib/g2425g/flavour.sh
 [ "$(g2425g_flavour)" = release ] && LIMIT=900
 
-# "<last keepalive, epoch s> <window s>", for the web UI's countdown
-state() { echo "$(date +%s) $LIMIT" > /tmp/deadman.state; }
+# "<last keepalive, epoch s> <window s> <last keepalive, uptime s>", for
+# the web UI's countdown. The countdown uses the uptime: the clock is not
+# set yet at preinit, and NTP moving it forward made it read 0 (issue #67)
+state() { echo "$(date +%s) $LIMIT $(cut -d. -f1 /proc/uptime)" > /tmp/deadman.state; }
 
 log() { echo "deadman: $*" >/dev/kmsg; logger -t deadman "$*" 2>/dev/null; }
 

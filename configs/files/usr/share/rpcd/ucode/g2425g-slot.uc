@@ -107,13 +107,19 @@ function deadman() {
 	const st = split(trim(readfile('/tmp/deadman.state') ?? ''), ' ');
 	const armed = pid > 0 && !!access('/proc/' + pid + '/cmdline');
 	const now = time();
-	const last = +st[0], limit = +st[1];
+	const limit = +st[1];
+	/* the uptime of the last keepalive (third field) when the dead-man
+	   writes it: the clock can jump (NTP) after preinit armed it; else the
+	   epoch time, as older images wrote it */
+	const up = +split(readfile('/proc/uptime') ?? '', /[ .]/)[0];
+	const by_up = length(st) > 2 && st[2] != '' && up > 0;
+	const last = by_up ? +st[2] : +st[0], cur = by_up ? up : now;
 
 	return {
 		armed,
 		now,
 		window: limit || null,
-		remaining: (armed && last && limit) ? max(0, last + limit - now) : null
+		remaining: (armed && (last || by_up) && limit) ? max(0, last + limit - cur) : null
 	};
 }
 
