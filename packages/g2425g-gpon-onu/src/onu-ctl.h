@@ -259,6 +259,7 @@ struct onu_ctl {
 	u16 omci_gem;
 	bool omci_gem_valid;
 	u32 alloc_ids;
+	u32 frame_excess_polls;	/* polls in a row over the bursts-per-frame limit */
 	u8 onu_id_hw;
 	u32 eqd_hw;
 	bool in_set_overhead;

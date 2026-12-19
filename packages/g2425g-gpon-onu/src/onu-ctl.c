@@ -51,6 +51,7 @@ static void ctl_laser_off(struct onu_ctl *c, const char *why)
 		ctl_eventf(c, false, "laser off: %s", why);
 	}
 	c->prev_valid = false;
+	c->frame_excess_polls = 0;
 	c->on_base_valid = false;
 	c->sent_off_polls = 0;
 	if (ret && !c->halted)
@@ -231,6 +232,7 @@ static int cb_set_overhead(void *priv, const struct onu_burst_overhead *uo)
 	c->laser_on_at = c->now;
 	c->laser_on_count++;
 	c->prev_valid = false;
+	c->frame_excess_polls = 0;
 	if (!c->tx_window_valid) {
 		c->tx_window_valid = true;
 		c->tx_window_start = c->now;
@@ -525,6 +527,7 @@ int onu_ctl_dark_test(struct onu_ctl *c, u64 now_ms, const char **why)
 	c->laser_on_at = c->now;
 	c->laser_on_count++;
 	c->prev_valid = false;
+	c->frame_excess_polls = 0;
 	c->dark_ret = ret ? ret : c->hw->dark_check(c->hw_priv, c->p.dark_test_ms, &c->dark);
 	ctl_laser_off(c, "dark test done");
 	if (ret) {
@@ -644,7 +647,7 @@ static void ctl_check_mac(struct onu_ctl *c, const struct onu_readings *r)
 {
 	enum onu_state s = c->pp.state;
 	u8 expect = s == ONU_O7 ? ONU_O1 : (u8)s;
-	u32 d_mac, d_phy, d_frames;
+	u32 d_mac, d_phy, d_frames, limit;
 
 	c->int_seen |= r->int_status;
 	if (r->int_status & ONU_INT_SN_ONU_SEND_O3)
@@ -731,10 +734,26 @@ static void ctl_check_mac(struct onu_ctl *c, const struct onu_readings *r)
 		d_mac = r->mac_tx_bursts - c->prev_mac_bursts;
 		d_phy = r->phy_tx_bursts - c->prev_phy_bursts;
 		d_frames = (u32)(r->ds_frames - c->prev_ds_frames);
-		if (d_mac > d_frames + c->p.burst_slack ||
-		    d_phy > d_frames + c->p.burst_slack) {
-			ctl_halt(c, "more upstream bursts than downstream frames");
-			return;
+		/*
+		 * One downstream frame's bandwidth map can grant this ONU
+		 * one burst per T-CONT when the OLT places its allocations
+		 * apart (the OMCC one plus each data Alloc-ID): a BSNL OLT
+		 * did so under a speed test, two bursts per frame, and this
+		 * check halted a healthy ONU (issue #75). Allow that many,
+		 * and halt only when the excess lasts burst_polls polls in a
+		 * row (a late counter read only lasts one). PHY bursts the
+		 * MAC did not schedule are caught by ctl_check_bursts().
+		 */
+		limit = d_frames * (1 + c->alloc_ids) + c->p.burst_slack;
+		if (d_mac > limit || d_phy > limit) {
+			if (++c->frame_excess_polls >= c->p.burst_polls) {
+				ctl_eventf(c, false, "burst check: MAC +%u, PHY +%u bursts in %u frames with %u data Alloc-IDs, %u polls in a row",
+					   d_mac, d_phy, d_frames, c->alloc_ids, c->frame_excess_polls);
+				ctl_halt(c, "more upstream bursts than downstream frames");
+				return;
+			}
+		} else {
+			c->frame_excess_polls = 0;
 		}
 	}
 	c->prev_mac_bursts = r->mac_tx_bursts;
@@ -795,6 +814,7 @@ void onu_ctl_tick(struct onu_ctl *c, const struct onu_readings *r)
 		c->uo_valid = false;
 		c->ebl_valid = false;
 		c->prev_valid = false;
+	c->frame_excess_polls = 0;
 		ctl_eventf(c, false, "downstream sync acquired");
 		onu_ploam_start(&c->pp);
 		if (c->halted)

@@ -809,8 +809,34 @@ static void t_rogue(void)
 
 	setup("rogue: more bursts than downstream frames", true);
 	to_o5();
-	run(20, true, 400);		/* 400 bursts in 160 frames */
+	run(40, true, 400);		/* 400 bursts in 160 frames, two polls */
+	CHECK(!C.halted && F.laser && C.frame_excess_polls == 2);
+	run(20, true, 400);		/* the third poll in a row */
 	CHECK(C.halted && !F.laser);
+	CHECK(!strcmp(C.halt_reason, "more upstream bursts than downstream frames"));
+
+	/* issue #75: OMCC and a data T-CONT granted apart, two bursts a frame */
+	setup("burst check: one burst per T-CONT per frame is allowed", true);
+	to_o5();
+	{
+		u8 a[10] = { 0x10, 0x00, 0x01 };	/* Alloc-ID 256, allocate */
+
+		rx(ONU_ID, PLOAMD_ASSIGN_ALLOC_ID, a);
+	}
+	CHECK(C.alloc_ids == 1);
+	run(5000, true, 320);		/* 320 bursts in 160 frames, every poll */
+	CHECK(!C.halted && F.laser && C.frame_excess_polls == 0);
+	run(60, true, 500);		/* more than two a frame, three polls: halt */
+	CHECK(C.halted && !F.laser);
+
+	setup("burst check: one poll over the frame limit does not halt", true);
+	to_o5();
+	run(20, true, 400);
+	CHECK(!C.halted && C.frame_excess_polls == 1);
+	run(20, true, 1);
+	CHECK(!C.halted && C.frame_excess_polls == 0);
+	run(1000, true, 1);
+	CHECK(!C.halted && F.laser);
 
 	setup("rogue: PHY bursts the MAC did not schedule", true);
 	to_o5();
