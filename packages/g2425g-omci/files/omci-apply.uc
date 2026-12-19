@@ -11,7 +11,9 @@
 // firewall isp_iptv_*, igmpproxy isp_*), so OMCI and TR-069 never keep
 // two parallel copies of the WAN. Rules:
 //   - nothing happens unless network.wan is already on pon0 (the owner
-//     chose the fibre port in Settings > Internet);
+//     chose the fibre port in Settings > Internet), or in bridge mode with
+//     a bridge port on pon0 (g2425g.voice wan_bridge): then network.wan
+//     itself is never written, only the voice and IPTV VLANs;
 //   - nothing happens while the ACS provisions the WAN (g2425g-cwmp in
 //     provision/full mode with isp_conn sections): TR-069 wins;
 //   - the PPPoE user name and password are never touched (OMCI does not
@@ -163,9 +165,17 @@ let c = cursor();
 c.load('network');
 
 let w = c.get_all('network', 'wan');
+let devs = [];
 
-if (cwmp.wan_port(w) != cwmp.PON) {
-	note(`network.wan is not on the fibre port (${cwmp.PON}): OMCI service recorded, not applied`);
+c.foreach('network', 'device', (d) => { push(devs, d); });
+
+/* a WAN in bridge mode (g2425g.voice wan_bridge) counts as on the fibre
+ * when the bridge has a port on it; plan_isp then leaves network.wan alone */
+let ip = cwmp.isp_port(w, devs);
+
+if (ip.port != cwmp.PON) {
+	note(ip.bridge ? `network.wan is in bridge mode (${ip.bridge.device}) without a port on the fibre (${cwmp.PON}): OMCI service recorded, not applied`
+		: `network.wan is not on the fibre port (${cwmp.PON}): OMCI service recorded, not applied`);
 	finish();
 }
 
@@ -248,7 +258,7 @@ c.foreach('network', 'interface', (s) => {
 	if (type(s.device) == 'string' && s['.name'] != 'wan') used[s.device] = s['.name'];
 });
 
-let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: cwmp.PON, wan: w, used });
+let plan = cwmp.plan_isp({ conns, cdevs: {}, iptv: { igmp: dp.igmp ? '1' : '0' } }, { port: cwmp.PON, wan: w, used, bridge: ip.bridge });
 
 /* multicast arrives where the OLT's rules put it, which need not be the
  * IPTV connection's VLAN (on the reference OLT it is the Internet VLAN) */

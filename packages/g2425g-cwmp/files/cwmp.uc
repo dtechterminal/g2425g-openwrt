@@ -1792,6 +1792,23 @@ export function wan_port(w) {
 	return (w?.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
 }
 
+/*
+ * The port the ISP's settings (TR-069, the pre-configuration file, OMCI)
+ * work on, for network.wan w and the network device sections devs:
+ * -> { port, bridge }. port: wan_port(w); for a WAN in bridge mode
+ * (voice.wan_bridge()) PON when the bridge has a port on the fibre, else
+ * null. bridge: voice.wan_bridge()'s answer (plan_isp leaves network.wan
+ * alone then), or null.
+ */
+export function isp_port(w, devs) {
+	let br = voice.wan_bridge(w, devs);
+
+	if (!br)
+		return { port: wan_port(w), bridge: null };
+
+	return { port: length(filter(br.ports, (p) => split(p, '.')[0] == PON)) ? PON : null, bridge: br };
+}
+
 /* z: a firewall zone section; whether it is the WAN zone */
 export function wan_zone(z) {
 	return z?.name == WAN_ZONE;
@@ -1810,7 +1827,9 @@ export function lan_bridge(dev) {
  *   ctx: { port: base device of network.wan (eth0, pon0, ...) or null,
  *          wan: network.wan as it is now or null,
  *          used: { device: interface } the devices other interfaces of
- *                network already use (optional) }
+ *                network already use (optional),
+ *          bridge: isp_port()'s bridge: network.wan is in bridge mode
+ *                (optional) }
  * -> { network: { sid: { '.type', opt: value|null } }, zone_join: [ iface ],
  *      fw_rules: { sid: {...} }, igmpproxy: { upstream } | null,
  *      snooping: '0'|'1'|null, wan: bool, notes: [ text ] }
@@ -1821,6 +1840,11 @@ export function lan_bridge(dev) {
  * IGMP proxy and its firewall rules), a VOIP-only connection on its own
  * VLAN becomes "voip". TR069-only connections are left alone: the router
  * keeps the management link it has.
+ * Bridge mode (ctx.bridge, voice.wan_bridge()): a router behind this one
+ * dials the Internet connection, so network.wan is never written and
+ * multicast on the Internet VLAN is left to that router (it passes the
+ * bridge); the voice and IPTV VLANs are still set up here. The bridge's
+ * ports count as used by "wan".
  */
 /*
  * A routed IPTV VLAN never takes the default route or the router's DNS:
@@ -1881,8 +1905,9 @@ export function plan_isp(st, ctx) {
 	/* a second interface on a device another one already uses (e.g. an
 	 * "iptv" the OLT's service made on the voice VLAN) would run two
 	 * clients on one link: keep the existing one */
+	let br = ctx?.bridge;
 	let taken = (sid, d) => {
-		let o = ctx?.used?.[d];
+		let o = (br && d in br.ports) ? 'wan' : ctx?.used?.[d];
 
 		if (o == null || o == sid) return false;
 		note(`${d} is already used by interface "${o}": "${sid}" not set up`);
@@ -1931,7 +1956,15 @@ export function plan_isp(st, ctx) {
 	/* the Internet connection -> network.wan */
 	let ivlan = null;
 
-	if (roles.internet) {
+	if (roles.internet && br) {
+		/* bridge mode: the VLAN the bridge passes is the Internet one */
+		let bp = filter(br.ports, (p) => split(p, '.')[0] == port)[0];
+		let bm = match(bp ?? '', /\.([0-9]+)$/);
+
+		ivlan = bm ? bm[1] : vlan_of(conns[roles.internet]);
+		note(`${label(roles.internet)}: network.wan is in bridge mode (${br.device}): the Internet connection is left to the router behind it, not changed`);
+	}
+	else if (roles.internet) {
 		let c = conns[roles.internet];
 		let vid = vlan_of(c);
 		let cur = ctx?.wan?.device;
@@ -2035,6 +2068,11 @@ export function plan_isp(st, ctx) {
 
 	if (!up && iptv.igmp == '1' && ctx?.wan)
 		up = 'wan';
+
+	if (up == 'wan' && br) {
+		note('IPTV multicast on the Internet connection passes the bridge to the router behind it: no IGMP proxy here');
+		up = null;
+	}
 
 	if (up == 'iptv')
 		push(out.zone_join, 'iptv');

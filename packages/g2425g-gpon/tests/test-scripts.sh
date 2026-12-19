@@ -196,7 +196,8 @@ if [ -f "$B/lib/gpon.sh" ]; then
 fi
 
 # g2425g-fibre.init wan_on_pon: an interface on gpon.sh's GPON_NETDEV
-# (pon0) or a VLAN on it, against a fake "uci show network"
+# (pon0) or a VLAN on it, or a bridge port on one, against a fake "uci
+# show network"
 sed -n '/^wan_on_pon() {/,/^}/p' "$onu/files/g2425g-fibre.init" > "$tmp/wan_on_pon"
 wop() { # name, want (0 on the fibre, 1 not), uci show lines...
 	local name=$1 want=$2 got
@@ -215,6 +216,10 @@ if [ -z "$record" ]; then
 	wop vlan 0 "network.lan.device='br-lan'" "network.internet.device='pon0.100'"
 	wop eth 1 "network.wan.device='eth0'" "network.wan6.device='@wan'"
 	wop other-vlan 1 "network.wan.device='eth0.100'" "network.x.device='pon00'"
+	# bridge mode (g2425g.voice wan_bridge): a bridge port on the fibre
+	wop bridge-vlan 0 "network.wan.device='br-wan'" "network.cfg0a.ports='lan4' 'pon0.100'"
+	wop bridge-pon 0 "network.wan.device='br-wan'" "network.cfg0a.ports='pon0' 'lan4'"
+	wop bridge-lan 1 "network.cfg01.ports='lan1' 'lan2'" "network.wan.device='br-wan'" "network.cfg0a.ports='lan4' 'pon00'"
 fi
 
 [ -n "$record" ] && exit 0

@@ -95,10 +95,23 @@ ok('registrar' in (cat?.account_fields ?? []) && !('qualify' in (cat?.account_fi
 ok(st.lines?.[0]?.device == 'EN75XX/0' && st.service?.line_device === true, 'status: line channel and device');
 ok(st.softphone?.port == 5060, 'status: softphone port, the main.sip_port default');
 ok(st.cwmp?.modes == null, 'status: no TR-069 rules without g2425g-cwmp');
+ok('wan_bridge' in st.cwmp && st.cwmp.wan_bridge === null, 'status.cwmp.wan_bridge: sent, null without bridge mode');
 
 print(`status: ${n} commands: ${join(' | ', global.SPAWNS)}\n`);
 print(`status: ${length(global.UBUS_CALLS)} ubus calls: ${join(', ', global.UBUS_CALLS)}\n`);
 /* with g2425g-cwmp: its rules and choices, and the settings it runs with */
+/* bridge mode: network.wan with proto none on a bridge of LAN 4 and the fibre */
+global.UCI.network = {
+	wan: { '.type': 'interface', proto: 'none', device: 'br-wan', username: 'u@example.net', password: 'x' },
+	cfg0a: { '.type': 'device', type: 'bridge', name: 'br-wan', ports: [ 'lan4', 'pon0.100' ] }
+};
+{
+	const b = methods.status.call({ args: {} }).cwmp?.wan_bridge;
+
+	ok(b?.device == 'br-wan' && join(',', b?.ports ?? []) == 'lan4,pon0.100', `status.cwmp.wan_bridge: the bridge (${sprintf('%J', b)})`);
+}
+delete global.UCI.network;
+
 global.UCI['g2425g-cwmp'] = {
 	main: { '.type': 'cwmp', mode: 'provision', auto_mode: 'provision', datamodel: 'bogus' },
 	acs: { '.type': 'acs', url: 'https://acs.example.net/x', periodic_enable: '1', verify_tls: '0' },

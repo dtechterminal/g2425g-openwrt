@@ -826,6 +826,14 @@ function capture_firmware_image(c2, cmd) {
 		: `firmware-capture: download failed from ${cmd.url}`);
 }
 
+/* the network "device" sections (network must be loaded) */
+function uci_devices() {
+	let l = [];
+
+	uci.foreach('network', 'device', (d) => { push(l, d); });
+	return l;
+}
+
 function same_val(a, b) {
 	return sprintf('%J', a) == sprintf('%J', b);
 }
@@ -845,7 +853,8 @@ function apply_isp() {
 	need('firewall');
 
 	let w = sect('network', 'wan');
-	let base = (w?.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null;
+	/* bridge mode (g2425g.voice wan_bridge): plan_isp leaves network.wan alone */
+	let ip = cwmp.isp_port(w, uci_devices());
 	let used = {};
 
 	uci.foreach('network', 'interface', (s) => {
@@ -856,7 +865,7 @@ function apply_isp() {
 		conns: store.isp_all('isp_conn'),
 		cdevs: store.isp_all('isp_cdev'),
 		iptv: sect(CCONF, 'isp_iptv') ?? {}
-	}, { port: base, wan: w, used });
+	}, { port: ip.port, wan: w, used, bridge: ip.bridge });
 	let undo = [];
 	let changed = { network: false, firewall: false };
 	let wan_changed = false;
@@ -1126,7 +1135,10 @@ function preconfig(files, reload) {
 	let w = sect('network', 'wan') ?? {};
 
 	if (cwmp.wan_port(w) != cwmp.PON) {
-		logmsg(`ISP pre-configuration: network.wan is not on the fibre port (${cwmp.PON}): not used`);
+		/* bridge mode (g2425g.voice wan_bridge) too: the file's WAN login
+		 * and its wait for the customer's are for a router that dials */
+		logmsg(cwmp.isp_port(w, uci_devices()).bridge ? 'ISP pre-configuration: network.wan is in bridge mode: not used'
+			: `ISP pre-configuration: network.wan is not on the fibre port (${cwmp.PON}): not used`);
 		return 0;
 	}
 

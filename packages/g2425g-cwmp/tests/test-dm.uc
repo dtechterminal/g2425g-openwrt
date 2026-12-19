@@ -281,6 +281,24 @@ u = uci();
 ok(u.network.wan.device == 'eth0.977' && u.network.wan.proto == 'pppoe', `WAN watch: a WAN changed by hand since is kept (${sprintf('%J', u.network.wan)})`);
 ok(u.network.iptv == null, 'WAN watch: the rest of the ISP change still rolled back');
 
+/* bridge mode (voice.wan_bridge): the ISP's PPPoE login and VLAN are
+ * stored, network.wan is not touched, the IPTV VLAN is still set up */
+reset(false);
+{
+	let fx = uci();
+
+	fx.network.wan = { '.type': 'interface', '.index': 3, proto: 'none', device: 'br-wan', username: 'own@example.net', password: 'own-fake' };
+	fx.network.brwan = { '.type': 'device', '.index': 4, name: 'br-wan', type: 'bridge', ports: [ 'lan4', 'pon0.100' ] };
+	fs.writefile(`${ROOT}/uci.json`, sprintf('%J', fx));
+}
+r = dm([ ...MIXED, { command: 'apply', class: 'service' } ]);
+u = uci();
+ok(u.network.wan.proto == 'none' && u.network.wan.device == 'br-wan' && u.network.wan.username == 'own@example.net' && u.network.wan.password == 'own-fake' &&
+	u.network.isp_vlan_100 == null, `bridge mode: network.wan untouched (${sprintf('%J', u.network.wan)})`);
+ok(u['g2425g-cwmp'].igd_1_1_ppp_1?.username == 'user@isp.example.invalid', 'bridge mode: the ISP\'s login is still stored');
+ok(u.network.iptv?.device == 'pon0.200' && u.igmpproxy.up.network == 'iptv', 'bridge mode: the IPTV VLAN on the fibre');
+ok(index(text(`${ROOT}/commands.log`), '--wan-watch') < 0, 'bridge mode: no WAN watch (the WAN did not change)');
+
 /* a vendor configuration file: only the wanted parameters */
 reset(false);
 system(`mkdir -p '${ROOT}/tmp/g2425g-cwmp-dl'`);

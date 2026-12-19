@@ -717,6 +717,20 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(voice.cwmp_waiting('provision', 'provision') && !voice.cwmp_waiting('full', 'provision') && !voice.cwmp_waiting('provision', 'done'), 'cwmp_waiting');
 	ok(voice.one_of([ 'a', 'b', 'c' ]) == 'a, b or c', 'one_of');
 
+	/* bridge mode: network.wan with proto none on a bridge device */
+	let bw = { '.type': 'interface', proto: voice.WAN_BRIDGE_PROTO, device: 'br-wan', username: 'u@example.net' };
+	let bd = { '.type': 'device', type: 'bridge', name: 'br-wan', ports: [ 'lan4', 'pon0.100' ] };
+	let wb = voice.wan_bridge(bw, [ { '.type': 'device', type: 'bridge', name: 'br-lan', ports: [ 'lan1' ] }, bd ]);
+
+	ok(voice.WAN_BRIDGE_PROTO == 'none' && wb?.device == 'br-wan' && join(',', wb.ports) == 'lan4,pon0.100', `wan_bridge: the bridge and its ports (${sprintf('%J', wb)})`);
+	ok(join(',', voice.wan_bridge(bw, { cfg0a: { ...bd, ports: 'pon0 lan4' } })?.ports ?? []) == 'pon0,lan4', 'wan_bridge: devices by name, ports as a string');
+	ok(voice.wan_bridge({ ...bw, proto: 'pppoe' }, [ bd ]) == null, 'wan_bridge: PPPoE on the bridge is no bridge mode');
+	ok(voice.wan_bridge(bw, [ { ...bd, type: '8021q' } ]) == null && voice.wan_bridge(bw, [ { ...bd, name: 'br-x' } ]) == null,
+		'wan_bridge: the device must be a bridge of that name');
+	ok(voice.wan_bridge({ ...bw, device: 'pon0.100' }, [ bd ]) == null && voice.wan_bridge(null, [ bd ]) == null && voice.wan_bridge(bw, null) == null,
+		'wan_bridge: proto none on a port, no WAN, no devices');
+	ok(voice.wan_bridge(bw, [ { ...bd, '.type': 'interface' } ]) == null, 'wan_bridge: only device sections');
+
 	/* the catalog keys the web UI reads */
 	let c = voice.catalog(null);
 

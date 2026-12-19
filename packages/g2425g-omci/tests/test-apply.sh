@@ -72,6 +72,17 @@ ok 'any("user name" in n for n in a["notes"])' "the reason is noted"
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"eth1","proto":"dhcp"}},'"$FW"'}'
 ok 'd["network"]["wan"]["device"] == "eth1" and "iptv" not in d["network"]' "WAN not on pon0: nothing written"
 
+# bridge mode (g2425g.voice wan_bridge): LAN 4 and pon0.4051 in br-wan,
+# network.wan proto none: the WAN is left alone, the voice VLAN set up
+BRW='"wan":{".type":"interface",".index":0,"device":"br-wan","proto":"none","username":"u","password":"p"}'
+run '{"network":{'"$BRW"',"brw":{".type":"device",".index":1,"type":"bridge","name":"br-wan","ports":["lan4","pon0.4051"]}},'"$FW"','"$TATA"'}'
+ok 'd["network"]["wan"] == {".type":"interface",".index":0,"device":"br-wan","proto":"none","username":"u","password":"p"} and "isp_vlan_4051" not in d["network"]' "bridge mode: network.wan unchanged"
+ok 'd["network"]["voip"]["device"] == "pon0.4052" and d["network"]["voip"]["ip4table"] == "5052"' "bridge mode: the voice VLAN still set up"
+ok 'not any(s.get("direction") == "upstream" for s in d["igmpproxy"].values()) and "isp_iptv_mcast" not in d["firewall"]' "bridge mode: no IGMP proxy for the bridged VLAN"
+ok 'any("bridge mode" in n for n in a["notes"]) and any("passes the bridge" in n for n in a["notes"])' "bridge mode: the reasons are noted"
+run '{"network":{'"$BRW"',"brw":{".type":"device",".index":1,"type":"bridge","name":"br-wan","ports":["lan4","eth1"]}},'"$FW"','"$TATA"'}'
+ok '"voip" not in d["network"] and any("without a port on the fibre" in n for n in a["notes"])' "bridge mode without the fibre: nothing written"
+
 # TR-069 provisions the WAN: TR-069 wins
 run '{"network":{"wan":{".type":"interface",".index":0,"device":"pon0","proto":"pppoe","username":"u"}},"g2425g-cwmp":{"main":{".type":"cwmp",".index":5,"mode":"provision"},"c1":{".type":"isp_conn",".index":6,"services":"INTERNET"}},'"$FW"'}'
 ok 'd["network"]["wan"]["device"] == "pon0" and any("TR-069" in n for n in a["notes"])' "ACS-provisioned WAN: OMCI defers"

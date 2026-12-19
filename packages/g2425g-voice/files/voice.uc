@@ -387,6 +387,41 @@ export function cwmp_settings(main, acs) {
 	};
 }
 
+/*
+ * Bridge mode (Settings > Internet, luci-cortex cortex/bridge.js): this
+ * router stays the fibre ONT (registration, OMCI, the phone) and a router
+ * behind one of its LAN ports dials PPPoE itself. network.wan then has
+ * proto WAN_BRIDGE_PROTO on a bridge device ("config device", type
+ * bridge) whose ports join that LAN port and the fibre (pon0 or a VLAN on
+ * it). The PPPoE login stays on network.wan (netifd ignores it with proto
+ * none), so undoing it only puts proto and device back.
+ * While it is on, the ISP's settings (TR-069 and OMCI, g2425g.cwmp
+ * plan_isp) leave network.wan alone. The one rule for "is the WAN
+ * bridged"; cortex.voice status sends its answer as cwmp.wan_bridge (the
+ * web UI keeps a copy for its pages, checked against this one by its
+ * tests/wan).
+ *   w:    network.wan (a uci section), or null
+ *   devs: the network "device" sections (an array, or an object by name)
+ * -> { device, ports: [ port, ... ] } or null
+ */
+export const WAN_BRIDGE_PROTO = 'none';
+
+export function wan_bridge(w, devs) {
+	if (w?.proto != WAN_BRIDGE_PROTO || type(w.device) != 'string' || w.device == '')
+		return null;
+
+	for (let d in (type(devs) == 'object' ? values(devs) : (devs ?? []))) {
+		if (d?.type != 'bridge' || d.name != w.device || (d['.type'] != null && d['.type'] != 'device'))
+			continue;
+
+		let p = d.ports;
+
+		return { device: d.name, ports: filter(type(p) == 'array' ? p : split(p ?? '', /[ \t]+/), (x) => type(x) == 'string' && x != '') };
+	}
+
+	return null;
+}
+
 /* the ACS URL: http or https, up to ACS_URL_MAX characters, no blanks,
  * quotes or angle brackets (regex source, for the web UI too) */
 export const ACS_URL_MAX = 500;

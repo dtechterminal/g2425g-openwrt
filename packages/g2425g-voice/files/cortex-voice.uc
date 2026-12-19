@@ -4,6 +4,8 @@
 // backend for the Cortex UI. Exact API: notes/research/voice-tr069.md §6.
 //
 //   status                     read-only state, never a secret
+//              (cwmp.wan_bridge: network.wan in bridge mode, see
+//              voice.wan_bridge(), or null)
 //   set_mode   { mode, allow_firmware_download?, voice_only_mgmt?, apply_all?, commit? }
 //              mode: off | voice-only | provision | full
 //   set_acs    { url?, username?, password?, ... , mode?, commit? }
@@ -380,6 +382,16 @@ function status() {
 		length(filter(length(fw_files) ? fw_files : voice.CWMP_FW_INCLUDES, (f) => access(f))) > 0;
 
 	out.cwmp.installed = c.load(CCONF) ? true : false;
+
+	/* network.wan in bridge mode (voice.wan_bridge(): { device, ports }),
+	 * else null. Sent by every firmware whose TR-069 and OMCI provisioning
+	 * leave a bridged WAN alone, so the web UI offers Bridge mode only
+	 * where the key is there. */
+	let wdevs = [];
+
+	if (c.load('network'))
+		c.foreach('network', 'device', (d) => { push(wdevs, d); });
+	out.cwmp.wan_bridge = voice.wan_bridge(c.get_all('network', 'wan'), wdevs);
 
 	if (out.cwmp.installed) {
 		let m = c.get_all(CCONF, 'main') ?? {};

@@ -6,3 +6,4 @@ let url_ok = (v) => (length(v) <= 500 && match(v, /^https?:\/\/[^ \t\r\n"<>]+$/)
 if (fs.access('/var/run/asterisk/asterisk.ctl')) {
 	let port = (w.device && !match(w.device, /^@/)) ? split(w.device, '.')[0] : null; if (port != 'pon0') {
 		if (index(cmd.file_type ?? '', 'Vendor Configuration File') >= 0) {
+	if (c.get('network', 'wan', 'proto') == 'none') return;
