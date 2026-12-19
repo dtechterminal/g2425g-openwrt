@@ -105,7 +105,7 @@ unload_fxs_later() {
 			/etc/init.d/g2425g-fxs unload >/dev/null 2>&1
 			logger -t g2425g-voice "FXS stack unloaded"
 		fi
-	) >/dev/null 2>&1 &
+	) >/dev/null 2>&1 1000>&- &
 }
 
 # g2425g-voice owns the line and the SIP port (main.sip_port). The stock
@@ -168,10 +168,14 @@ start_service() {
 		log_once no-asterisk "Asterisk or asterisk-chan-en75xx is not installed; not starting"
 		set_state no-asterisk "install asterisk, asterisk-pjsip, asterisk-chan-en75xx (notes/research/fxs.md)"
 		# after a firmware update: the add-on of this release, in the
-		# background (it waits for the internet), once per boot
+		# background (it waits for the internet), once per boot. fd 1000
+		# is procd's lock of this service (procd.sh procd_lock): closed,
+		# or the helper holds it while it waits and every later
+		# g2425g-voice call blocks, and with it procd's queue of config
+		# reloads (a network change in the web UI never applied)
 		if [ -x "$ADDON" ] && [ ! -e "$STATE_DIR/addon.auto" ]; then
 			touch "$STATE_DIR/addon.auto"
-			setsid "$ADDON" auto </dev/null >/dev/null 2>&1 &
+			setsid "$ADDON" auto </dev/null >/dev/null 2>&1 1000>&- &
 		fi
 		return 0
 	fi

@@ -29,6 +29,13 @@ done
 rm -f "$mods/out.uc"
 mkdir -p "$mods/g2425g"
 ln -s "$here/../files/voice.uc" "$mods/g2425g/voice.uc"
+# a job the init script leaves running in the background must not keep
+# procd's lock of the service (fd 1000, procd.sh procd_lock): it blocks
+# every later g2425g-voice call and procd's queue of config reloads
+if grep -nE '[^&]&[ \t]*$' "$here/../files/g2425g-voice.init" | grep -v '1000>&-'; then
+	echo "g2425g-voice.init: close fd 1000 (1000>&-) on every background job" >&2
+	exit 1
+fi
 # the shell scripts' copy of the paths (files/voice-paths.sh) has the
 # g2425g.voice values; sh -n on every shipped script
 for f in voice-paths.sh g2425g-voice.init g2425g-voice.run calllog.sh voice-addon.sh; do
