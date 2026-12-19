@@ -29,6 +29,11 @@ const SAVE = '/root/g2425g-flag-save';
 const BOOT_FAIL_MAX = 9;
 const WORDS = [ 'commit', 'next_active', 'image0_is_valid', 'image1_is_valid',
 		'boot_fail_num', 'active' ];
+/* tools/flash/bootflag.c VALID_BE: "valid" in w2/w3 as G-2425G-A units of
+ * issue #67 store it (bytes 00 00 00 01); read as 1, so record.image0_is_valid
+ * and image1_is_valid stay 0/1 for the web UI (ci/ssot.d/release.sh checks
+ * the copy) */
+const VALID_BE = 16777216;
 
 function run(cmd) {
 	const p = popen(cmd + ' 2>&1', 'r');
@@ -88,7 +93,13 @@ function record_show() {
 }
 
 function record() {
-	return record_state() ?? record_show();
+	const w = record_state() ?? record_show();
+
+	for (let k in [ 'image0_is_valid', 'image1_is_valid' ])
+		if (w?.[k] == VALID_BE)
+			w[k] = 1;
+
+	return w;
 }
 
 function deadman() {

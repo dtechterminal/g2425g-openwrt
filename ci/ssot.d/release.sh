@@ -8,6 +8,9 @@
 #   installer/install.sh and tools/flash/mkfixture.py;
 # - the bootloader's failed-start limit: common.h BOOT_FAIL_MAX, sent by
 #   g2425g-slot.uc as max_fail;
+# - the issue #67 "valid" encoding of w2/w3: tools/flash/bootflag.c VALID_BE;
+#   copies in installer/install.sh, /lib/g2425g/bootflag.sh and
+#   g2425g-slot.uc (the boot-flag parsers, AGENTS.md section 1);
 # - the release LAN address: 99-g2425g-slotb-test (the box's only writer,
 #   not touched here) against the installers, README, the install guide and
 #   ci/build.sh's release notes;
@@ -61,6 +64,19 @@ fi
 # ---- failed-start limit ---------------------------------------------------
 s=configs/files/usr/share/rpcd/ucode/g2425g-slot.uc
 grep -qx "const BOOT_FAIL_MAX = $FAILMAX;" "$s" || no "$s BOOT_FAIL_MAX is not $FAILMAX ($h)"
+
+# ---- issue #67 validity encoding -------------------------------------------
+b=tools/flash/bootflag.c
+vbe=$(sed -n 's/^#define VALID_BE[[:space:]]*\(0x[0-9a-fA-F]*\)u.*/\1/p' "$b")
+if [ -z "$vbe" ]; then
+	no "$b: no value for VALID_BE"
+else
+	vbe=$(printf '%d' "$vbe")
+	grep -qx "VALID_BE=$vbe" installer/install.sh || no "installer/install.sh VALID_BE is not $vbe ($b)"
+	grep -qx "G2425G_BF_VALID_BE=$vbe" configs/files/lib/g2425g/bootflag.sh ||
+		no "configs/files/lib/g2425g/bootflag.sh G2425G_BF_VALID_BE is not $vbe ($b)"
+	grep -qx "const VALID_BE = $vbe;" "$s" || no "$s VALID_BE is not $vbe ($b)"
+fi
 
 # ---- release LAN address --------------------------------------------------
 d=configs/files/etc/uci-defaults/99-g2425g-slotb-test

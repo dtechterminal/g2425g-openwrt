@@ -3,9 +3,10 @@
 #
 # Run it as root on the stock firmware's shell (busybox 1.16 ash):
 #
-#   sh install.sh [-y] [--base-url URL] [--bundle DIR] [--work DIR]
+#   sh install.sh [-y] [--base-url URL] [--bundle DIR] [--work DIR] [--allow-67]
 #
 #   -y              do not ask before writing slot B and before rebooting
+#   --allow-67      install on a G-2425G-A of issue #67 (untested; see below)
 #   --base-url URL  download the release files from URL (e.g. the PC that
 #                   runs install-from-pc.sh) instead of GitHub
 #   --bundle DIR    take the release files from DIR, no download
@@ -35,10 +36,16 @@
 # run it again after the restart.
 #
 # G-2425G-A units with 14 flash partitions (no mtd14 "data") and 24-byte
-# boot flags (issue #67) are recognised but not supported yet: the installer
-# downloads only bootflag, prints read-only diagnostics (/proc/mtd,
-# "bootflag show" and the dry run of the flag change it would make) and
-# stops. Nothing is written, not even the boot flags.
+# boot flags whose valid words read 0x01000000 (issue #67) get the normal
+# install above only with --allow-67 (or G2425G_ALLOW_67=1 in the
+# environment), while that path is untested on such a unit: the flash
+# partitions up to mtd13 are the same, so the same partitions are written,
+# and bootflag writes the valid words back in the box's own encoding.
+# Without it the installer downloads only slotcompose and bootflag, prints
+# read-only diagnostics (/proc/mtd, "bootflag show", the slot A check and
+# the dry run of the flag change it would make), says what --allow-67
+# would do, and stops. Nothing is written. A box with the 15-partition
+# layout whose boot flags use the 0x01000000 encoding needs --allow-67 too.
 #
 # G-2425G-A units with 41.5 MiB firmware slots and no image_oflt (issue #72,
 # hardware 3TN00562DBAA) are recognised but not supported yet either: the
@@ -70,7 +77,12 @@ PIN_factory='@SHA256_factory@'
 # ------------------------------------------------------------------------
 
 UBI_AT=0x700000	# fallback; the release's slotcompose --print-layout wins
+# "valid" in w2/w3 as G-2425G-A units of issue #67 store it (bytes 00 00 00
+# 01); tools/flash/bootflag.c VALID_BE, checked by ci/ssot.d/release.sh
+VALID_BE=16777216
 YES=0
+ALLOW67=0
+[ "${G2425G_ALLOW_67:-}" = 1 ] && ALLOW67=1
 BUNDLE=
 WORK=/tmp/g2425g
 WROTE=0
@@ -89,13 +101,14 @@ die() {
 }
 
 usage() {
-	sed -n '4,12p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+	sed -n '4,13p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-y|--yes) YES=1 ;;
+	--allow-67) ALLOW67=1 ;;
 	--base-url) [ $# -ge 2 ] || usage; BASE_URL=$2; shift ;;
 	--bundle) [ $# -ge 2 ] || usage; BUNDLE=$2; shift ;;
 	--work) [ $# -ge 2 ] || usage; WORK=$2; shift ;;
@@ -223,8 +236,9 @@ EXPECT72_B=$(printf '%s\n' "$EXPECT72" | sed \
 	-e 's/^mtd2: 02980000 00020000 "linux"$/mtd2: 02980000 00020000 "image0"/' \
 	-e 's/^mtd3: ROOTFS 00020000 "rootfs"$/mtd3: 02980000 00020000 "linux"/' \
 	-e 's/^mtd4: 02980000 00020000 "image1"$/mtd4: ROOTFS 00020000 "rootfs"/')
-# VARIANT: empty for the supported layout, else the issue number of a
-# recognised layout that only gets read-only diagnostics
+# VARIANT: empty for the 15-partition layout, else the issue number of
+# another recognised layout. READONLY=1: read-only diagnostics, then stop
+# (issue #72 always; issue #67 without --allow-67).
 VARIANT=
 SLOT=0x2200000 FLAG_N=10 RI_N=12
 [ -r "$PROC_MTD" ] || die "cannot read $PROC_MTD."
@@ -257,8 +271,16 @@ rootfs_dec=$(printf '%d' "0x$rootfs")
 if [ "$rootfs_dec" -le 0 ] || [ "$rootfs_dec" -ge $((SLOT)) ]; then
 	die "unexpected stock rootfs size 0x$rootfs."
 fi
+READONLY=0
+[ "$VARIANT" = 72 ] && READONLY=1
+[ "$VARIANT" = 67 ] && [ "$ALLOW67" != 1 ] && READONLY=1
 if [ "$VARIANT" = 67 ]; then
 	say "flash layout: G-2425G-A with 14 partitions (no mtd14 \"data\"), running from slot $RUNNING"
+	if [ "$ALLOW67" = 1 ]; then
+		say "--allow-67: installing on this G-2425G-A is untested (issue #67). The steps"
+		say "below are the normal install; mtd0-mtd13 are where they are on the"
+		say "15-partition layout, and nothing beyond them is written."
+	fi
 elif [ "$VARIANT" = 72 ]; then
 	say "flash layout: G-2425G-A with 41.5 MiB slots and no image_oflt (14 partitions), running from slot $RUNNING"
 elif [ "$RUNNING" = A ]; then
@@ -270,7 +292,7 @@ fi
 # Something mounted over a flash node, such as /dev/null bound over
 # /dev/mtd4 to keep the ISP from rewriting slot B while stock runs, would
 # swallow or block the write (slotwrite refuses it). Undo it first.
-if [ "$TEST" != 1 ] && [ -z "$VARIANT" ]; then
+if [ "$TEST" != 1 ] && [ "$READONLY" = 0 ]; then
 	for _ in 1 2 3; do
 		for m in $(sed -n 's|^[^ ]* \(/dev/mtd[a-z]*[0-9]*\) .*|\1|p' /proc/mounts); do
 			umount "$m" 2>/dev/null && say "removed a mount over $m"
@@ -302,7 +324,7 @@ if [ -z "$BUNDLE" ] && [ -f "$WORK/$FACTORY" ]; then
 fi
 [ -n "$BUNDLE" ] && need_kb=$(( need_kb - SIZE_factory / 1024 ))
 [ "$RUNNING" = B ] && need_kb=2048	# the tools only: no image is written
-[ -n "$VARIANT" ] && need_kb=2048	# diagnostics: one or two tools
+[ "$READONLY" = 1 ] && need_kb=2048	# diagnostics: two tools
 if [ -n "$FREE_KB" ]; then
 	free_kb=$FREE_KB
 else
@@ -363,19 +385,19 @@ fetch() {	# fetch NAME -> $WORK/NAME, verified
 
 files='slotcompose slotwrite bootflag'
 [ "$RUNNING" = A ] && files="$files $FACTORY"
-[ "$VARIANT" = 67 ] && files=bootflag
-[ "$VARIANT" = 72 ] && files='slotcompose bootflag'
+[ "$READONLY" = 1 ] && files='slotcompose bootflag'
 for f in $files; do
 	fetch "$f"
 done
 
 # ---- issues #67 and #72: recognised layouts, read-only diagnostics, stop ---
-if [ -n "$VARIANT" ]; then
-	chmod 755 "$WORK/bootflag"
+if [ "$READONLY" = 1 ]; then
+	chmod 755 "$WORK/bootflag" "$WORK/slotcompose"
 	BF=$WORK/bootflag
 	step "Read-only diagnostics for this G-2425G-A variant"
 	say "Nothing below writes to flash: bootflag show reads the boot flags and"
-	say "the bootflag command without --write is a dry run."
+	say "the bootflag command without --write is a dry run. Do not run bootflag"
+	say "with --write yourself: the installer saves and prints the flag blocks first."
 	say ""
 	say "--- $PROC_MTD"
 	cat "$PROC_MTD"
@@ -383,13 +405,10 @@ if [ -n "$VARIANT" ]; then
 	say "--- bootflag show"
 	"$BF" show $BFLAGS 2>&1
 	say "(exit code $?)"
-	if [ "$VARIANT" = 72 ]; then
-		chmod 755 "$WORK/slotcompose"
-		say ""
-		say "--- slotcompose --check-stock $DEV/mtd2 (slot A, read-only)"
-		"$WORK/slotcompose" --check-stock "$DEV/mtd2" $TFLAGS 2>&1
-		say "(exit code $?)"
-	fi
+	say ""
+	say "--- slotcompose --check-stock $DEV/mtd2 (slot A, read-only)"
+	"$WORK/slotcompose" --check-stock "$DEV/mtd2" $TFLAGS 2>&1
+	say "(exit code $?)"
 	if [ "$RUNNING" = B ]; then
 		dry=commit-slot0
 	else
@@ -401,7 +420,22 @@ if [ -n "$VARIANT" ]; then
 	say "(exit code $?)"
 	[ "$VARIANT" = 72 ] &&
 		die "this G-2425G-A has 41.5 MiB firmware slots and no image_oflt partition and is not supported yet (issue #72 on the project's GitHub page). Please post the diagnostics above in that issue."
-	die "this G-2425G-A has 14 flash partitions (no mtd14 \"data\") and is not supported yet (issue #67 on the project's GitHub page). Please post the diagnostics above in that issue."
+	say ""
+	say "With --allow-67 the installer would run the normal install, which is"
+	say "untested on this G-2425G-A:"
+	if [ "$RUNNING" = B ]; then
+		say "  change   the boot flags: slot A becomes the default (bootflag commit-slot0)"
+		say "  then     restart into the stock firmware in slot A"
+		say "  then     (you run it again from slot A) write OpenWrt to slot B"
+		say "           (mtd4 \"image1\"), verified by read-back, and arm ONE trial boot"
+		say "           of slot B (bootflag oneshot-slot1)"
+	else
+		say "  write    OpenWrt to slot B (mtd4 \"image1\"), verified by read-back"
+		say "  then     arm ONE trial boot of slot B (bootflag oneshot-slot1)"
+	fi
+	say "  keep     the boot flags' 0x01000000 encoding, and their erased bytes 0x18-0x7b"
+	say "  never    slot A (stock), the bootloader, ri/bosa/romfile, or flash past mtd13"
+	die "this G-2425G-A has 14 flash partitions (no mtd14 \"data\"), and installing on it is untested (issue #67 on the project's GitHub page). To install anyway, run the installer again with --allow-67 (see the install guide)."
 fi
 chmod 755 "$WORK/slotcompose" "$WORK/slotwrite" "$WORK/bootflag"
 SC=$WORK/slotcompose SW=$WORK/slotwrite BF=$WORK/bootflag
@@ -446,7 +480,7 @@ flag_report() {	# flag_report SAVEDIR: print the saved flag blocks
 step "Checking the boot flags"
 flags=$("$BF" show $BFLAGS 2>&1) || { say "$flags"; die "cannot read the boot flags."; }
 wv() { say "$flags" | sed -n "s/^  w$1 [a-z0-9_]* *= *\([0-9]*\) (.*/\1/p" | head -n 1; }
-w0=$(wv 0) w1=$(wv 1) w2=$(wv 2) w5=$(wv 5)
+w0=$(wv 0) w1=$(wv 1) w2=$(wv 2) w3=$(wv 3) w5=$(wv 5)
 # Slot A's valid bit (w2). Some units come with it clear although slot A
 # holds a working stock image: the bootloader does not read the bit, but
 # bootflag keeps slot A as the fallback only while it is set. Such a unit
@@ -454,8 +488,8 @@ w0=$(wv 0) w1=$(wv 1) w2=$(wv 2) w5=$(wv 5)
 # holds a complete image), the original flag block saved first.
 FIX_A=0
 valid_a_or_die() {
-	[ "$w2" = 1 ] && return 0
-	[ "$w2" = 0 ] || die "slot A's valid flag reads $w2 (expected 0 or 1). Refusing."
+	[ "$w2" = 1 ] || [ "$w2" = "$VALID_BE" ] && return 0
+	[ "$w2" = 0 ] || die "slot A's valid flag reads $w2 (expected 0 or 1, or $VALID_BE on issue #67 units). Refusing."
 	FIX_A=1
 	say "Slot A is not marked valid in the boot flags (image0_is_valid=0)."
 	say "Some units come like that although slot A holds working stock firmware;"
@@ -484,6 +518,11 @@ flag_fail() {
 say "flag record: commit=$w0 next_active=$w1 image0_is_valid=$w2 active=$w5"
 say "$flags" | grep -q 'records (0x00-0x7b): MATCH' ||
 	die "the flag and flagback records differ. Fix that first (README: Recovery)."
+if [ "$w2" = "$VALID_BE" ] || [ "$w3" = "$VALID_BE" ]; then
+	say "flag format: w2/w3 hold 0x01000000 (issue #67); bootflag writes them back that way"
+	[ "$ALLOW67" = 1 ] ||
+		die "this box's boot flags use the 0x01000000 encoding of issue #67, and installing on such a box is untested. Post the output above in issue #67 on the project's GitHub page, or run the installer again with --allow-67 to install anyway."
+fi
 if [ "$RUNNING" = B ]; then
 	[ "$w5" = 1 ] || die "/proc/mtd says stock runs from slot B, but the boot flags say slot A is running (active=$w5). Refusing."
 	valid_a_or_die

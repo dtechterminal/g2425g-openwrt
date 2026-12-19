@@ -25,7 +25,7 @@ No MAC, serial or password values appear in this file. Only offsets are given.
 |---|---|---|
 | Type | SPI-NAND, 256 MiB, page 2048, OOB 64, erase block 128 KiB | [V] sysfs mtd, /proc/driver/spi_nand_debug "flash size=[268435456]" |
 | ECC | On-die ECC (stock calls SPI_NAND_Flash_Enable_OnDie_ECC; no SoC BCH). In OpenWrt, airoha,en7581-snand with on-die ECC. | [V] vmlinux strings |
-| Chip ID | **Unknown on this unit.** Stock prints "spi_nand_probe: mfr_id=0x%x, dev_id=0x%x" only at boot, and that log line was overwritten in the live dmesg. The community unit had a Micron MT29F2G01. The stock ID table includes GD5F, F50L, W25N, MX35LF, EM73, TC58CV, MT29F1G/2G/4G01 and HYF. | [O] needs a UART boot log |
+| Chip ID | **Unknown on this unit.** Stock prints "spi_nand_probe: mfr_id=0x%x, dev_id=0x%x" only at boot, and that log line was overwritten in the live dmesg. The community unit had a Micron MT29F2G01, and so does the unit of issue #67 (ID `2c:24`, read from the stock kernel's RAM; see below). The stock ID table includes GD5F, F50L, W25N, MX35LF, EM73, TC58CV, MT29F1G/2G/4G01 and HYF. | [O] needs a UART boot log |
 | BMT | The stock kernel uses an EcoNet BMT. The logical space ends 0xdcc0000 for partitions, and the community bootram `mtd` shows reservearea 0xddc0000–0xe000000. Upstream: `en75_bmt`, compatible econet,bmt, econet,bbt-table-size=250. | [V] layout; [I] pool size |
 
 ### Partition table (stock, BMT-logical offsets; vmlinux table at file offset 0x97b888)
@@ -90,6 +90,66 @@ table above. [I] Nothing on such a unit has confirmed them yet.
   `wifi-cal` (0x2960000) lie in this unit's slot A.
 - Not known for this unit: the NAND chip, the BMT/BBT reserve contents and
   table format, and the bootbase's slot-B address and fail logic.
+
+### The 14-partition layout (issue #67, install behind --allow-67)
+Reported on a G-2425G-A whose stock ran from slot B. Everything below comes
+from the reporter's read-only checks on the live stock system (RAM reads of
+the stock kernel, a read-only module calling the stock `spi_nand_read_page`,
+and the backed-up bootbase). [R] = reported, not seen on our units.
+
+| Item | Value | Status |
+|---|---|---|
+| `/proc/mtd` | `mtd0`-`mtd13` exactly as the 15-partition layout (same names and sizes, so the same offsets); no `mtd14 "data"`. Stock names the slots `image0`/`linux` while it runs from slot B | [R] |
+| NAND | Micron MT29F2G01ABAGD, ID `2c:24`, 256 MiB, 2 KiB pages, 128 KiB blocks (2048), OOB 64 in sysfs (128 in the driver's buffer) | [R] |
+| BMT reserve | 163 blocks from block 1885 (`0x0eba0000`), as `REQUIRED_GOOD_BLOCKS` computes for 2048 blocks | [R] |
+| Block 1885 | `RAWB`, checksum 1, version 1, 0 bad blocks; 500 zero bytes (250 entries, `econet,bbt-table-size = <250>`), then `0xff` | [R] |
+| Block 2047 | `BMT`, version 1, 0 mapped, checksum 1; 652 zero bytes (163 entries), then `0xff` | [R] |
+| Blocks 1886-2046 | page 0 all `0xff`; the driver's OOB buffer bytes `0x00`-`0x23` all `0xff` on every reserve block | [R] |
+| Bootbase | build `Sun Jun 28 19:52:01 CST 2020`, version 1.1. Reads 24 bytes from `0x6dc0000`, retries at `0x6e00000`; writes 24 bytes to both. Slot choice from commit, next_active and the fail count (switch on the 9th uncleared boot); does not read w2/w3 to choose, writes them as plain 0/1 at that threshold. RI `OperatorID` `9999` takes the slot-2 branch, as on our units | [R] disassembly |
+| Flag record | w0 commit, w1 next_active, w4 boot_fail_num, w5 active: plain 0/1 and a count (`1 1 . . 0 1` with stock in slot B). w2/w3 at `0x08`/`0x0c`: bytes `00 00 00 01` (`0x01000000` little-endian), kept through stock's own B → A → B switches. Bytes `0x18`-`0x7b` erased; flag and flagback identical | [R] |
+| extfs | all `0xff`; the WiFi EEPROMs are in the config UBI (`RT30xxEEPROM.bin`, `bin_ac`), which `/lib/g2425g/wifi-cal.sh` falls back to (read-only attach) | [R] |
+
+What the port does on it:
+- Installer: `--allow-67` (or `G2425G_ALLOW_67=1`) runs the normal install;
+  without it, read-only diagnostics. It writes only `mtd4 "image1"` (slot B,
+  `0x2280000`, by name and size through `slotwrite`) and the flag blocks
+  (`mtd10`/`mtd11`), and reads RI from `mtd12`. The UBI (`0x2980000`, slot B +
+  7 MiB) and `wifi-cal` (`0x2960000`, slot B + `0x6e0000`) are inside slot B.
+  Stock in slot B goes through `bootflag commit-slot0` and a restart into slot
+  A first, as on 15-partition units.
+- `bootflag`: reads `0x01000000` as "valid", writes w2/w3 back in the
+  encoding the record uses (a word it sets takes the other one's), never
+  writes a record that mixes 1 and `0x01000000`, and copies the whole 128 KiB
+  block, so bytes `0x18`-`0x7b` stay erased. `/lib/g2425g/bootflag.sh` and the
+  `g2425g.slot` rpcd object report the value as 1.
+- Image: the same image and device tree. Its `data` partition
+  (`0x6ec0000`-`0xdcc0000`) is `read-only`, and UBI auto-attach takes `ubi`
+  and never `data`; nothing in the image or the web UI opens `data`. So
+  OpenWrt never writes the range this unit's stock leaves unallocated.
+- `en75_bmt` on first probe (OpenWrt tree,
+  `target/linux/econet/files/drivers/mtd/nand/en75_bmt.c`): `r_scan_reserve()`
+  (lines 1001-1071) reads page 0 and 4 OOB bytes of each block from 2047 down
+  and stops at 163 good blocks (1061-1062), so the reserve starts at 1885.
+  Block 2047: OOB `ff ff`, not bad or mapped (`fdm_is_bad()` 831-840,
+  `fdm_is_mapped()` 842-847), not `RAWB`, and `try_parse_bmt()` (971-999)
+  accepts it: checksum 1 = version 1 + size 0 (`bmt_checksum()` 309-323) →
+  `BS_BMT`. Blocks 2046-1886: erased page and OOB → `BS_AVAILABLE`
+  (`block_is_erased()` 938-947). Block 1885: `try_parse_bbt()` (949-970)
+  accepts it: checksum 1 = version 1 + size 0 + 500 zero bytes
+  (`bbt_checksum()` 298-307) → `BS_BBT`. No block is `BS_NEED_ERASE`.
+  `w_init()` logs "BBT & BMT found" (1296-1302) and marks nothing dirty;
+  `pub_init()` (1363-1371) then calls `w_sync_tables()` (560-632), whose
+  `w_erase_pending()` (486-512) erases only `BS_NEED_ERASE` blocks and which
+  writes a table only when `bmt_dirty`/`bbt_dirty` is set. So the first probe
+  writes and erases nothing. Later: no `econet,enable-remap` in the device
+  tree, so `pub_remap_block()` returns before any write (1394-1400), and
+  `unmap_block` is reached only from debugfs (`mtk_bmt.c`
+  `mtk_bmt_debug_repair`/`mark_good`). [I: from the reported page 0 and the
+  stock driver's OOB buffer; OpenWrt's own OOB read of those bytes has not
+  run on this unit]
+- Not tested on such a unit: any write (flags or slot B), the first OpenWrt
+  boot, en75_bmt's probe there, and the bootbase's handling of the
+  `0x01000000` words after OpenWrt changes commit/next_active.
 
 The vmlinux table at 0x97b6c8 is an alternate layout used when booted from the other image slot (image0/linux order swapped). Offsets were verified against /proc/mtd in backups/mtd-2026-12-01/proc_mtd.txt.
 

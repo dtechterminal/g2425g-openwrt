@@ -36,13 +36,15 @@
  * Issue #67: some G-2425G-A units (14 flash partitions, no "data") have a
  * bootbase that reads and writes only the first 24 bytes (0x18-0x7b stay
  * erased) and hold w2/w3 as VALID_BE (0x01000000, bytes 00 00 00 01), which
- * this tool reads as "valid". show adds two "format:" lines for such a
- * record (only then: for every other record the output is unchanged).
- * Every write command still checks its preconditions and prints the record
- * it would write, keeping each validity word exactly as read (a word it has
- * to set takes the encoding the other one uses), but refuses to write it,
- * dry run included (exit 1): writing that format is not supported until it
- * has been tested on such a unit.
+ * this tool reads as "valid" (0 is "not valid" in both encodings). w0, w1,
+ * w4 and w5 are plain 0/1 and counts on those units too. show adds two
+ * "format:" lines for such a record (only then: for every other record the
+ * output is unchanged). The write commands work on it as on any record:
+ * each validity word is kept exactly as read, and a word a command has to
+ * set takes the encoding the other one uses, so the record never mixes the
+ * two. A record whose w2 and w3 are both set but in different encodings
+ * (1 and VALID_BE) is not written by any command (exit 1, after the
+ * preview): no known bootbase writes one.
  *
  * Issue #72: on the G-2425G-A flash layout with 41.5 MiB slots and no
  * image_oflt (procmtd_layout_415m(), common.h) the slot checks expect
@@ -97,6 +99,14 @@ static uint32_t vset_like(uint32_t other)
 static int rec_be(const uint8_t *r)
 {
 	return le32(r + 0x08) == VALID_BE || le32(r + 0x0c) == VALID_BE;
+}
+
+/* both validity words set, in different encodings (1 and VALID_BE) */
+static int rec_mixed(const uint8_t *r)
+{
+	uint32_t w2 = le32(r + 0x08), w3 = le32(r + 0x0c);
+
+	return vset(w2) && vset(w3) && w2 != w3;
 }
 
 /* w0..w3 range check of the write commands: w0/w1 0 or 1, w2/w3 vknown() */
@@ -486,7 +496,11 @@ int main(int argc, char **argv)
 		if (rec_be(bf) || rec_be(bb)) {
 			printf("format: w2/w3 hold 0x%08x (bytes 00 00 00 01), read as "
 			       "valid: the G-2425G-A flag format of issue #67. bootflag "
-			       "does not write it yet.\n", VALID_BE);
+			       "writes it back in the same encoding.\n", VALID_BE);
+			if (rec_mixed(bf) || rec_mixed(bb))
+				printf("format: w2 and w3 are set in different encodings "
+				       "(1 and 0x%08x); bootflag does not write such a "
+				       "record.\n", VALID_BE);
 			printf("format: bytes 0x%02x-0x%02x: flag %s, flagback %s\n",
 			       REC24, REC - 1,
 			       all_ff(bf + REC24, REC - REC24) ? "erased" : "in use",
@@ -768,12 +782,13 @@ int main(int argc, char **argv)
 		print_record("to restore", NULL, nf);
 	}
 
-	/* #67 format: preconditions checked and the new record printed above,
-	 * but nothing is saved or written (dry run included) */
-	if (rec_be(bf) || rec_be(bb) || rec_be(nf)) {
-		fprintf(stderr, "refuse: this flag record uses the 0x%08x validity "
-			"encoding of issue #67, which bootflag does not write yet. "
-			"Nothing changed.\n", VALID_BE);
+	/* #67 format: never write (or keep) a record whose validity words mix
+	 * the two encodings; preconditions checked and the new record printed
+	 * above, nothing saved or written (dry run included) */
+	if (rec_mixed(bf) || rec_mixed(bb) || rec_mixed(nf)) {
+		fprintf(stderr, "refuse: w2/w3 are set in different encodings (1 and "
+			"0x%08x, issue #67); bootflag writes only records that use "
+			"one. Nothing changed.\n", VALID_BE);
 		rc = EX_REFUSE;
 		goto out;
 	}

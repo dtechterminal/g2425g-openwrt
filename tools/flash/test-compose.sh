@@ -185,8 +185,10 @@ check "helper: mismatched copies -> records_match=0 (show)" "bfsh $C/bf-old | gr
 cp $C/mtd11.orig $C/dev/mtd11
 
 echo "=== bootflag: the 24-byte flag record of issue #67 (w2/w3 0x01000000)"
-# read and previewed, never written: every write command exits 1, flash and
-# save dir untouched
+# written like any record: w2/w3 keep their encoding, a word that has to be
+# set takes the other one's, bytes 0x18-0x7b stay erased, every other byte
+# of the block stays as it was; a record that mixes 1 and 0x01000000 is
+# never written
 cp "$C/dev/mtd2" "$C/dev/mtd4"	# slot B holds a complete image
 B6=$C/dev
 setrec() {	# setrec W0 W1 W2 W3 W4 W5 [flag|flagback]: 24-byte record
@@ -195,64 +197,107 @@ setrec() {	# setrec W0 W1 W2 W3 W4 W5 [flag|flagback]: 24-byte record
 		python3 -I -c "import struct,sys; b=bytearray(open(sys.argv[1],'rb').read()); b[0:24]=struct.pack('<6I',*[int(x,0) for x in sys.argv[2:8]]); b[0x18:0x7c]=b'\xff'*0x64; open(sys.argv[1],'wb').write(b)" "$B6/$m" "$@"
 	done
 	F10=$(sha $B6/mtd10) F11=$(sha $B6/mtd11)
+	head -c 131072 $B6/mtd10 > $C/before67.blk
 }
 flags_kept() { [ "$(sha $B6/mtd10)" = "$F10" ] && [ "$(sha $B6/mtd11)" = "$F11" ]; }
+# words W0..W5 now in flag; flagback identical; nothing but words 0-5
+# differs from the block before the command (so 0x18-0x7b stay erased)
+rec_is() {
+	python3 -I - "$B6/mtd10" "$B6/mtd11" "$C/before67.blk" "$@" <<'PY'
+import struct, sys
+f, fb, before = (open(p, "rb").read() for p in sys.argv[1:4])
+want = [int(x, 0) for x in sys.argv[4:10]]
+ok = (list(struct.unpack("<6I", f[:24])) == want and f == fb and
+      f[24:0x20000] == before[24:] and f[0x18:0x7c] == b"\xff" * 0x64)
+sys.exit(0 if ok else 1)
+PY
+}
 BE=0x01000000
 rm -rf $C/save67; mkdir -p $C/save67
 setrec 0 0 $BE $BE 0 0
 run "#67 show" 0 $BFC show $CP --dev-dir $B6
 check "  w-lines unchanged (raw values)" "grep -qx '  w2 image0_is_valid  = 16777216 (0x01000000)' $OUT && grep -qx '  w3 image1_is_valid  = 16777216 (0x01000000)' $OUT"
 check "  records MATCH" "grep -qx 'records (0x00-0x7b): MATCH; full block 0: MATCH' $OUT"
-check "  format lines" "grep -q '^format: w2/w3 hold 0x01000000' $OUT && grep -qx 'format: bytes 0x18-0x7b: flag erased, flagback erased' $OUT"
+check "  format lines" "grep -qx 'format: w2/w3 hold 0x01000000 (bytes 00 00 00 01), read as valid: the G-2425G-A flag format of issue #67. bootflag writes it back in the same encoding.' $OUT && grep -qx 'format: bytes 0x18-0x7b: flag erased, flagback erased' $OUT && [ \$(grep -c '^format:' $OUT) = 2 ]"
 run "#67 state" 0 $BFC state $CP --dev-dir $B6
 check "  exact kv output (raw values)" "[ \"\$(cat $OUT)\" = \"\$(printf 'commit=0\nnext_active=0\nimage0_is_valid=16777216\nimage1_is_valid=16777216\nboot_fail_num=0\nactive=0\nrecords_match=1')\" ]"
-run "#67 oneshot-slot1 dry run: previewed, refused" 1 $BFC oneshot-slot1 $CP --dev-dir $B6
-check "  preview keeps w3 as read" "grep -q 'w3 image1_is_valid 16777216->16777216' $OUT && grep -A4 '^new record:' $OUT | grep -qx '  w3 image1_is_valid  = 16777216 (0x01000000)'"
-check "  says not written" "grep -q 'which bootflag does not write yet. Nothing changed.' $OUT && ! grep -q 'DRY RUN' $OUT"
-run "#67 oneshot-slot1 --write refused" 1 $BFC oneshot-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
-check "  flags untouched, nothing saved" "flags_kept && [ -z \"\$(ls $C/save67)\" ]"
-run "#67 oneshot-slot1 dry run with --save-dir: nothing saved" 1 $BFC oneshot-slot1 --save-dir $C/save67 $CP --dev-dir $B6
-check "  nothing saved" "[ -z \"\$(ls $C/save67)\" ]"
-setrec 0 0 $BE 0 0 0
-run "#67 oneshot-slot1, w3 clear: set in w2's encoding" 1 $BFC oneshot-slot1 $CP --dev-dir $B6
-check "  w3 0->16777216" "grep -q 'w3 image1_is_valid 0->16777216' $OUT"
-setrec 0 0 0 $BE 0 0
-run "#67 mark-slot0-valid, w2 clear: set in w3's encoding" 1 $BFC mark-slot0-valid $CP --dev-dir $B6
-check "  w2 0->16777216, flags untouched" "grep -q 'w2 image0_is_valid 0->16777216' $OUT && flags_kept"
-setrec 0 0 $BE $BE 0 0
-run "#67 mark-slot0-valid, already valid: nothing to do" 0 $BFC mark-slot0-valid --write --save-dir $C/save67 $CP --dev-dir $B6
-check "  says already valid, flags untouched" "grep -q 'already valid (0x01000000)' $OUT && flags_kept && [ -z \"\$(ls $C/save67)\" ]"
-setrec 1 1 $BE $BE 0 1
-run "#67 commit-slot0 (stock in slot B) dry run: previewed, refused" 1 $BFC commit-slot0 $CP --dev-dir $B6
-check "  preview: commit/next 1->0, w2/w3 kept" "grep -q 'change: w0 commit 1->0, w1 next_active 1->0, w4 boot_fail_num 0->0;' $OUT && [ \$(grep -A5 '^new record:' $OUT | grep -c '= 16777216 (0x01000000)') = 2 ]"
-run "#67 commit-slot0 --write refused" 1 $BFC commit-slot0 --write --save-dir $C/save67 $CP --dev-dir $B6
-check "  flags untouched, nothing saved" "flags_kept && [ -z \"\$(ls $C/save67)\" ]"
-run "#67 trial-slot1 refused" 1 $BFC trial-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
-check "  preview w0 1->0, flags untouched" "grep -q 'change: w0 commit 1->0' $OUT && flags_kept"
-setrec 0 0 $BE 0 0 1
-run "#67 commit-slot1 refused" 1 $BFC commit-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
-check "  preview w3 ->16777216, flags untouched" "grep -q 'w3 image1_is_valid ->16777216' $OUT && flags_kept"
+run "#67 oneshot-slot1 dry run" 0 $BFC oneshot-slot1 $CP --dev-dir $B6
+check "  preview keeps w3 as read, DRY RUN, flags untouched" "grep -q 'w3 image1_is_valid 16777216->16777216' $OUT && grep -A4 '^new record:' $OUT | grep -qx '  w3 image1_is_valid  = 16777216 (0x01000000)' && grep -q '^DRY RUN' $OUT && flags_kept"
+run "#67 oneshot-slot1 dry run with --save-dir: blocks saved, flags untouched" 0 $BFC oneshot-slot1 --save-dir $C/save67 $CP --dev-dir $B6
+check "  saved == the block, flags untouched" "cmp -s $C/save67/flag.blk0.bin $C/before67.blk && flags_kept"
+rm -rf $C/save67; mkdir -p $C/save67
+# stock in slot A: the install's trial boot of slot B
+run "#67 oneshot-slot1 --write (stock in slot A)" 0 $BFC oneshot-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  record 0 1 BE BE 0 0, rest of the block unchanged" "rec_is 0 1 $BE $BE 0 0"
+check "  saved block == the block before" "cmp -s $C/save67/flag.blk0.bin $C/before67.blk && cmp -s $C/save67/flagback.blk0.bin $C/before67.blk"
+# the bootloader boots slot B (active 1, one boot counted): OpenWrt's Keep
+setrec 0 1 $BE $BE 1 1; rm -rf $C/save67; mkdir -p $C/save67
+run "#67 commit-slot1 --write (Keep OpenWrt)" 0 $BFC commit-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  record 1 1 BE BE 0 1" "rec_is 1 1 $BE $BE 0 1"
 setrec 1 1 $BE $BE 3 1
-run "#67 clear-fail-count --write refused" 1 $BFC clear-fail-count --write $CP --dev-dir $B6
-check "  flags untouched" flags_kept
+run "#67 clear-fail-count --write (boot marked healthy)" 0 $BFC clear-fail-count --write $CP --dev-dir $B6
+check "  record 1 1 BE BE 0 1" "rec_is 1 1 $BE $BE 0 1"
 setrec 1 1 $BE $BE 0 1
 run "#67 clear-fail-count, already 0: nothing to do" 0 $BFC clear-fail-count --write $CP --dev-dir $B6
 check "  flags untouched" flags_kept
+rm -rf $C/save67; mkdir -p $C/save67
+run "#67 trial-slot1 --write (sysupgrade)" 0 $BFC trial-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  record 0 1 BE BE 0 1" "rec_is 0 1 $BE $BE 0 1"
+# stock in slot B (the record as the unit of #67 has it): back to slot A
+setrec 1 1 $BE $BE 0 1; rm -rf $C/save67; mkdir -p $C/save67
+run "#67 commit-slot0 --write (stock in slot B, or Return to stock)" 0 $BFC commit-slot0 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  record 0 0 BE BE 0 1" "rec_is 0 0 $BE $BE 0 1"
+check "  preview line" "grep -q 'change: w0 commit 1->0, w1 next_active 1->0, w4 boot_fail_num 0->0;' $OUT"
+# a clear word is set in the other one's encoding
+setrec 0 0 $BE 0 0 0; rm -rf $C/save67; mkdir -p $C/save67
+run "#67 oneshot-slot1, w3 clear: set in w2's encoding" 0 $BFC oneshot-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  w3 0->16777216, record 0 1 BE BE 0 0" "grep -q 'w3 image1_is_valid 0->16777216' $OUT && rec_is 0 1 $BE $BE 0 0"
+setrec 0 0 0 $BE 0 0; rm -rf $C/save67; mkdir -p $C/save67
+run "#67 mark-slot0-valid, w2 clear: set in w3's encoding" 0 $BFC mark-slot0-valid --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  w2 0->16777216, record 0 0 BE BE 0 0" "grep -q 'w2 image0_is_valid 0->16777216' $OUT && rec_is 0 0 $BE $BE 0 0"
+setrec 0 1 $BE 0 0 1; rm -rf $C/save67; mkdir -p $C/save67
+run "#67 commit-slot1, w3 clear: set in w2's encoding" 0 $BFC commit-slot1 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  w3 ->16777216, record 1 1 BE BE 0 1" "grep -q 'w3 image1_is_valid ->16777216' $OUT && rec_is 1 1 $BE $BE 0 1"
+setrec 0 0 $BE $BE 0 0; rm -rf $C/save67; mkdir -p $C/save67
+run "#67 mark-slot0-valid, already valid: nothing to do" 0 $BFC mark-slot0-valid --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  says already valid, flags untouched" "grep -q 'already valid (0x01000000)' $OUT && flags_kept && [ -z \"\$(ls $C/save67)\" ]"
+# the two encodings mixed: shown, never written
+for mx in "1 $BE" "$BE 1"; do
+	setrec 1 1 $mx 3 1; rm -rf $C/save67; mkdir -p $C/save67
+	run "#67 mixed record ($mx): show says so" 0 $BFC show $CP --dev-dir $B6
+	check "  mixed format line" "grep -q '^format: w2 and w3 are set in different encodings' $OUT"
+	for c in commit-slot0 trial-slot1; do
+		run "#67 mixed record ($mx): $c --write refused" 1 $BFC $c --write --save-dir $C/save67 $CP --dev-dir $B6
+		check "  refusal, flags untouched, nothing saved" "grep -q 'set in different encodings' $OUT && flags_kept && [ -z \"\$(ls $C/save67)\" ]"
+	done
+	run "#67 mixed record ($mx): clear-fail-count --write refused" 1 $BFC clear-fail-count --write $CP --dev-dir $B6
+	check "  flags untouched" flags_kept
+done
+setrec 0 0 1 0 0 0
+run "#67 w2 1, w3 clear: oneshot sets w3 to 1 (not mixed)" 0 $BFC oneshot-slot1 $CP --dev-dir $B6
+check "  w3 0->1" "grep -q 'w3 image1_is_valid 0->1,' $OUT"
 setrec 0 0 0x02000000 $BE 0 0
 run "#67 an unknown w2 (0x02000000) is still refused" 1 $BFC commit-slot0 $CP --dev-dir $B6
 check "  expect 0/1" "grep -q 'w2 image0_is_valid = 33554432 (expect 0/1)' $OUT"
+# restore puts the saved block back whatever its encoding, never a mixed one
 setrec 0 0 $BE $BE 0 0; head -c 131072 $B6/mtd10 > $C/be.blk
 setrec 0 0 1 1 0 0
-run "#67 restore of a 0x01000000 block refused" 1 $BFC restore $C/be.blk --write $CP --dev-dir $B6
-check "  flags untouched" flags_kept
+run "#67 restore of a 0x01000000 block" 0 $BFC restore $C/be.blk --write $CP --dev-dir $B6
+check "  flag and flagback hold it" "cmp -s <(head -c 131072 $B6/mtd10) $C/be.blk && cmp -s <(head -c 131072 $B6/mtd11) $C/be.blk"
 setrec 0 0 1 1 0 0; head -c 131072 $B6/mtd10 > $C/plain.blk
 setrec 0 0 $BE $BE 0 0
-run "#67 restore over a 0x01000000 record refused" 1 $BFC restore $C/plain.blk --write $CP --dev-dir $B6
+run "#67 restore of a 0/1 block over a 0x01000000 record" 0 $BFC restore $C/plain.blk --write $CP --dev-dir $B6
+check "  flag holds it" "cmp -s <(head -c 131072 $B6/mtd10) $C/plain.blk"
+setrec 0 0 1 $BE 0 0; head -c 131072 $B6/mtd10 > $C/mixed.blk
+setrec 0 0 1 1 0 0
+run "#67 restore of a mixed block refused" 1 $BFC restore $C/mixed.blk --write $CP --dev-dir $B6
 check "  flags untouched" flags_kept
 setrec 0 0 1 1 0 0; setrec 0 0 $BE $BE 0 0 flagback
 run "#67 show: only flagback in the #67 format" 0 $BFC show $CP --dev-dir $B6
 check "  DIFFER and the format lines" "grep -q '^records (0x00-0x7b): DIFFER' $OUT && grep -qx 'format: bytes 0x18-0x7b: flag erased, flagback erased' $OUT"
-rm -rf $C/save67 $C/be.blk $C/plain.blk
+run "#67 records differ: write refused" 1 $BFC commit-slot0 --write --save-dir $C/save67 $CP --dev-dir $B6
+check "  flags untouched" flags_kept
+rm -rf $C/save67 $C/be.blk $C/plain.blk $C/mixed.blk $C/before67.blk
 
 echo "=== the flash layout of issue #72 (41.5 MiB slots, no image_oflt): read, never written"
 # mkfixture devset --layout 415m: flag/flagback are mtd9/mtd10 there

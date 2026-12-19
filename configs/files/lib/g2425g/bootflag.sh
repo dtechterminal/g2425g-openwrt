@@ -12,18 +12,25 @@
 # NAME: commit next_active image0_is_valid image1_is_valid boot_fail_num
 # active records_match. Values come from "g2425g-bootflag state" (the "flag"
 # copy, which the bootloader reads); records_match=0 means flagback differs.
+# image0_is_valid/image1_is_valid read 1 for either "valid" encoding: 1, or
+# G2425G_BF_VALID_BE (0x01000000) as G-2425G-A units of issue #67 store it
+# (tools/flash/bootflag.c VALID_BE; ci/ssot.d/release.sh checks the copy).
 # Callers decide what "unknown" means for them; keep each one failing safe:
 #   deadman    unknown -> armed (only commit=1 disarms it)
 #   bootcount  unknown -> never re-commits slot B
 #   voice      unknown -> boot not healthy, FXS stack not loaded
 G2425G_BF=${G2425G_BF:-/usr/sbin/g2425g-bootflag}
+G2425G_BF_VALID_BE=16777216
 
 g2425g_bf_load() {
 	local show
 
 	G2425G_BF_LOADED=1
-	G2425G_BF_STATE=$("$G2425G_BF" state 2>/dev/null) &&
-		[ -n "$G2425G_BF_STATE" ] && return 0
+	if G2425G_BF_STATE=$("$G2425G_BF" state 2>/dev/null) &&
+	   [ -n "$G2425G_BF_STATE" ]; then
+		g2425g_bf_valid01
+		return 0
+	fi
 	# a bootflag older than "state": the first (flag) record of "show"
 	G2425G_BF_STATE=
 	show=$("$G2425G_BF" show 2>/dev/null) || return 1
@@ -36,9 +43,18 @@ records_match=1"
 		G2425G_BF_STATE="$G2425G_BF_STATE
 records_match=0"
 	fi
-	[ "$(echo "$G2425G_BF_STATE" | wc -l)" -eq 7 ] && return 0
+	if [ "$(echo "$G2425G_BF_STATE" | wc -l)" -eq 7 ]; then
+		g2425g_bf_valid01
+		return 0
+	fi
 	G2425G_BF_STATE=
 	return 1
+}
+
+# the issue #67 "valid" encoding of w2/w3 reads as 1
+g2425g_bf_valid01() {
+	G2425G_BF_STATE=$(echo "$G2425G_BF_STATE" |
+		sed "s/^\(image[01]_is_valid\)=$G2425G_BF_VALID_BE\$/\1=1/")
 }
 
 g2425g_bf_get() {

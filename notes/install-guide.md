@@ -66,10 +66,10 @@ on. The tools refuse to run on any other layout.
 
    Some G-2425G-A units show 14 partitions in `/proc/mtd` (no `mtd14 "data"`)
    and keep a 24-byte boot-flag record whose "valid" words read `0x01000000`
-   (issue #67). They are not supported yet. On such a unit the installer
-   downloads only `bootflag`, prints `/proc/mtd`, `bootflag show` and the dry
-   run of the flag change it would make, and stops. Nothing is written, not
-   even the boot flags. Please post that output in issue #67.
+   (issue #67). The installer goes ahead on them only with `--allow-67`,
+   because that path has not been tested on such a unit yet. Without it, it
+   prints read-only diagnostics and stops. See
+   [G-2425G-A with 14 partitions](#g-2425g-a-with-14-partitions-issue-67).
 
    Some G-2425G-A units (hardware version 3TN00562DBAA) have no `image_oflt`
    partition and two 41.5 MiB firmware slots (`02980000` in `/proc/mtd`)
@@ -132,6 +132,64 @@ the command on the clipboard to paste into the stock shell instead.
 
 After **Keep OpenWrt**, the bootloader still falls back to stock by itself after 9
 failed boots in a row (see [Recovery](#recovery)).
+
+### G-2425G-A with 14 partitions (issue #67)
+
+Some G-2425G-A units differ from the others in two ways:
+
+- `/proc/mtd` has 14 entries. `mtd0` to `mtd13` are the same as on other units,
+  but `mtd14 "data"` is missing.
+- The boot-flag words `w2` and `w3` (`image0_is_valid`, `image1_is_valid`)
+  read `16777216 (0x01000000)` in `bootflag show`, and bytes `0x18`-`0x7b` of
+  the record are erased.
+
+The firmware and the install are the same as on other units. The installer
+writes the same partitions (slot B, `mtd4 "image1"` while stock runs from slot
+A, and the two flag blocks), and nothing past `mtd13`. `bootflag` writes `w2`
+and `w3` back the way the box stores them (`0x01000000` stays `0x01000000`) and
+leaves bytes `0x18`-`0x7b` erased. It refuses a record that mixes `1` and
+`0x01000000`.
+
+None of this has run on such a unit yet, so the installer needs an explicit
+`--allow-67` (or `G2425G_ALLOW_67=1` in the environment). If the trial boot
+fails anywhere, a power cycle brings back the stock firmware, as on any unit.
+
+**1. Dry runs first.** Nothing here writes to flash.
+
+- Run the normal install line without `--allow-67`. On this unit it downloads
+  only `slotcompose` and `bootflag` and prints `/proc/mtd`, `bootflag show`, the
+  check of the stock firmware in slot A, the dry run of the first flag change,
+  and what `--allow-67` would do. Then it stops with "installing on it is
+  untested". Check that:
+  - the `flash layout:` line says `14 partitions (no mtd14 "data")`;
+  - `bootflag show` ends in `records (0x00-0x7b): MATCH; full block 0: MATCH`
+    and the two `format:` lines;
+  - `slotcompose --check-stock` says `OK, bootram trailer OK` with exit code 0;
+  - the `bootflag` dry run ends in `DRY RUN: flash not modified` with exit code
+    0, and its `new record:` keeps `w2`/`w3` at `16777216 (0x01000000)`.
+- You can run the release's `bootflag` by hand too, always without `--write`:
+  `./bootflag show`, then `./bootflag commit-slot0` (stock in slot B) or
+  `./bootflag oneshot-slot1` (stock in slot A).
+
+Post that output in issue #67 before going on.
+
+**2. The install.** Add `--allow-67` to the end of the install line, for example
+`... && sh /tmp/i.sh --allow-67` or `sh install.sh --bundle DIR --allow-67`.
+With `install-from-pc.sh`, use `--no-ssh` and add ` --allow-67` to the line it
+prints before you paste it. On Windows, paste the line by hand with
+` --allow-67` added.
+
+- **Stock in slot B** (`mtd2 "image0"`, `mtd3 "linux"`): the installer checks slot
+  A, makes it the default (`bootflag commit-slot0`), prints the old flag block
+  and restarts. Copy that block somewhere safe. After the restart, log in to
+  the stock firmware in slot A and run the same line with `--allow-67` again.
+- **Stock in slot A**: the normal install. It writes slot B, arms one trial boot
+  (`bootflag oneshot-slot1`), prints the old flag block and restarts into
+  OpenWrt.
+
+Then confirm with **Keep OpenWrt** in the web UI as usual. Keep the fibre
+unplugged until OpenWrt runs. Please post the whole output in issue #67,
+including the first boot (`dmesg | grep -iE 'en75_bmt|nand'` on OpenWrt).
 
 ### Release defaults
 

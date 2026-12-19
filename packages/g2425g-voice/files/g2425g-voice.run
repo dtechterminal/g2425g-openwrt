@@ -28,7 +28,9 @@ DEV=${FXS_DEVICE}0
 # The record is read through /lib/g2425g/bootflag.sh (G-2425G base files).
 # An older image without that helper gets the old "bootflag show" check
 # (first, i.e. flag, record), so this package also works there. Either way,
-# a record that cannot be read counts as not healthy.
+# a record that cannot be read counts as not healthy. Only w0 and w4 are
+# read, both plain counts on every unit: the validity words w2/w3, which
+# G-2425G-A units of issue #67 hold as 0x01000000, play no part here.
 flag_committed_clean() {
 	local rec
 

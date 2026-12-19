@@ -10,7 +10,8 @@ matrix and every command (dry run, dry run with --save-dir, --write), both
 binaries run on a fresh copy of the record; exit code, stdout, stderr (the
 work directory replaced by a placeholder), both flag partitions afterwards
 and every saved block must be identical. Validity words are 0, 1 and 7 only:
-0x01000000 (issue #67) is the one value whose handling changed on purpose.
+0x01000000 (issue #67) is the one value whose handling changed on purpose
+(be67.py tests it).
 """
 import itertools, os, shutil, struct, subprocess, sys
 

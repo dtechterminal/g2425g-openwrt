@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# bootflag must behave exactly as it did before issue #67 on every flag
-# record that does not hold 0x01000000 in w2/w3 (all G-2425G units known
-# before #67). This builds tools/flash/bootflag from BASE (the commit before
-# the #67 change) and from the working tree, runs both over a matrix of
-# records and every command (dry run and --write) on fake partitions, and
-# compares exit code, stdout, stderr, both flag partitions and the saved
-# blocks byte for byte (compat.py).
+# bootflag must behave exactly as before on every flag record that does not
+# hold 0x01000000 in w2/w3 (all G-2425G units known before issue #67). This
+# builds tools/flash/bootflag from a base commit and from the working tree,
+# runs both over a matrix of records and every command (dry run and
+# --write) on fake partitions, and compares exit code, stdout, stderr, both
+# flag partitions and the saved blocks byte for byte (compat.py). It does
+# so against BASE (the commit before the #67 read-only change) and against
+# MAIN (the main branch before #67 writes were allowed).
 #
-# Then the same against BASE72 (the commit before the issue #72 change,
-# which only changed bootflag on the 41.5 MiB-slot layout), with
-# 0x01000000 in the matrix too: on the 15-partition layout every record
-# must behave exactly as before.
+# Records with 0x01000000 in w2/w3 changed on purpose (written since the
+# #67 install support): be67.py runs the working tree's bootflag over the
+# whole install life of such a unit, from stock in slot A and from stock in
+# slot B (the record posted in #67), on the 14-partition flash.
 #
-#   tools/test/bootflag-compat/test.sh [--full]   BASE defaults to f1948c1
-#   BOOTFLAG_BASE=<commit> BOOTFLAG_BASE72=<commit> tools/test/bootflag-compat/test.sh
+#   tools/test/bootflag-compat/test.sh [--full]   BASE f1948c1, MAIN 872eeda
+#   BOOTFLAG_BASE=<commit> BOOTFLAG_MAIN=<commit> tools/test/bootflag-compat/test.sh
 #
 # Each comparison is skipped when its base is not in the local clone (CI
-# checks out one commit).
+# checks out one commit); be67.py always runs.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$(cd "$HERE/../../.." && pwd)
 BASE=${BOOTFLAG_BASE:-f1948c1}
-BASE72=${BOOTFLAG_BASE72:-080f419}
+MAIN=${BOOTFLAG_MAIN:-872eeda}
 CC=${CC:-cc}
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/g2425g-bfcompat.XXXXXX")
@@ -50,6 +51,12 @@ compare() {	# compare BASE [compat.py options]
 }
 echo "=== bootflag $BASE vs working tree (records without 0x01000000)"
 compare "$BASE" "$@" || rc=1
-echo "=== bootflag $BASE72 vs working tree (with 0x01000000)"
-compare "$BASE72" --with-be "$@" || rc=1
+echo "=== bootflag $MAIN vs working tree (records without 0x01000000)"
+compare "$MAIN" "$@" || rc=1
+echo "=== bootflag (working tree) on the issue #67 record, both starting states"
+rm -rf "$T/dev"
+$CC -std=gnu11 -O2 -D_FILE_OFFSET_BITS=64 -o "$T/bootflag67" \
+	"$TOP/tools/flash/bootflag.c" "$TOP/tools/flash/common.c" || { echo "build failed"; exit 1; }
+python3 -I "$TOP/tools/flash/mkfixture.py" devset "$T/dev" || { echo "fixture failed"; exit 1; }
+TMPDIR=$T python3 -I "$HERE/be67.py" "$T/bootflag67" "$T/dev" || rc=1
 exit $rc

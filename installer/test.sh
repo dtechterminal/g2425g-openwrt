@@ -190,7 +190,7 @@ printf 'n\n' > $T/ans; IN=$T/ans box "image0_is_valid=0, answer no" 1 --
 untouched
 MASTER_FLAG=$MASTER_FLAG_SAVE
 fresh; setw $T/dev/mtd10 2 7; setw $T/dev/mtd11 2 7; MASTER_FLAG_SAVE=$MASTER_FLAG; MASTER_FLAG=$(sha $T/dev/mtd10)
-box "image0_is_valid=7 refused" 1 -- -y; untouched; says "expected 0 or 1"
+box "image0_is_valid=7 refused" 1 -- -y; untouched; says "expected 0 or 1, or 16777216"
 MASTER_FLAG=$MASTER_FLAG_SAVE
 
 echo "=== install.sh: questions"
@@ -323,11 +323,13 @@ fresh; slotb_stock; sed -i 's/^mtd3: 02200000 00020000 "linux"/mtd3: 02000000 00
 box "slot-B layout with a wrong size" 1 -- -y; says "not the stock G-2425G-A layout"
 check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
 
-echo "=== install.sh: 14 partitions and 24-byte flags (issue #67): diagnostics only"
+echo "=== install.sh: 14 partitions and 24-byte flags (issue #67): diagnostics without --allow-67"
 # /proc/mtd without mtd14 "data"; the flag record as such a unit has it:
 # w2/w3 0x01000000, bytes 0x18-0x7b erased
 nand14() {	# nand14 A|B W0 W1 W5
 	sed -i '/^mtd14: /d' $T/dev/proc_mtd
+	rm -f $T/dev/mtd14
+	cp $T/dev/proc_mtd $T/proc_mtd.a	# the same flash as stock in slot A names it
 	[ "$1" = B ] && slotb_stock
 	python3 -I - $T/dev/mtd10 $T/dev/mtd11 "$2" "$3" "$4" <<'PY'
 import struct, sys
@@ -339,18 +341,35 @@ for p in sys.argv[1:3]:
 PY
 	SLOTS=$(cat $T/dev/mtd2 $T/dev/mtd3 $T/dev/mtd4 | sha256sum | cut -d' ' -f1)
 	FLAGB=$(sha $T/dev/mtd10)
+	head -c 131072 $T/dev/mtd10 > $T/flag67.blk0
+}
+# rec67 W0..W5: the flag words, flagback == flag, and nothing past w5
+# changed since nand14 (so bytes 0x18-0x7b are still erased)
+rec67() {
+	python3 -I - $T/dev/mtd10 $T/dev/mtd11 $T/flag67.blk0 "$@" <<'PY'
+import struct, sys
+f, fb, before = (open(p, "rb").read() for p in sys.argv[1:4])
+want = [int(x, 0) for x in sys.argv[4:10]]
+sys.exit(0 if (list(struct.unpack("<6I", f[:24])) == want and f == fb and
+               f[24:0x20000] == before[24:] and f[0x18:0x7c] == b"\xff" * 0x64) else 1)
+PY
 }
 nand14_says() {
 	check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
 	check "  no flag blocks saved" "[ -z \"\$(ls -d $T/work/flag-save-* 2>/dev/null)\" ]"
-	check "  only bootflag downloaded" "[ \"\$(cat $T/curl.log)\" = 'curl $BASE/bootflag' ]"
+	check "  only slotcompose and bootflag downloaded" "[ \"\$(cat $T/curl.log)\" = \"\$(printf 'curl $BASE/slotcompose\ncurl $BASE/bootflag')\" ]"
 	says "Nothing was written to flash"
 	says "14 flash partitions"
-	says "is not supported yet (issue #67"
+	says "installing on it is untested (issue #67"
+	says "run the installer again with --allow-67"
 	says "^--- bootflag show"
 	says "^format: w2/w3 hold 0x01000000"
 	says "^format: bytes 0x18-0x7b: flag erased, flagback erased"
-	says "which bootflag does not write yet"
+	says "^--- slotcompose --check-stock"
+	says "^slot A: HDR2 version"
+	says "^With --allow-67 the installer would"
+	says "keep     the boot flags' 0x01000000 encoding"
+	check "  no question asked" "! grep -q '\\[y/n\\]' $OUT"
 }
 fresh; cp $T/dev/mtd2 $T/dev/mtd4; nand14 A 0 0 0	# slot B: the other stock image
 box "14 partitions, stock in slot A: diagnostics, refused" 1 -- -y
@@ -358,24 +377,98 @@ nand14_says
 says "running from slot A"
 says "^--- bootflag oneshot-slot1 (dry run)"
 says "w3 image1_is_valid 16777216->16777216"
+says "^DRY RUN: flash not modified"
+says "arm ONE trial boot of slot B (bootflag oneshot-slot1)"
 fresh; nand14 B 1 1 1
 box "14 partitions, stock in slot B: diagnostics, refused" 1 -- -y
 nand14_says
 says "running from slot B"
 says "^--- bootflag commit-slot0 (dry run)"
 says "change: w0 commit 1->0, w1 next_active 1->0"
+says "^DRY RUN: flash not modified"
+says "slot A becomes the default (bootflag commit-slot0)"
 fresh; nand14 A 0 0 0
 printf 'y\ny\n' > $T/ans; IN=$T/ans box "14 partitions: no question is asked, still refused" 1 --
 check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
 check "  no question asked" "! grep -q '\\[y/n\\]' $OUT"
+fresh; nand14 A 0 0 0
+box "14 partitions, G2425G_ALLOW_67=0: still refused" 1 G2425G_ALLOW_67=0 -- -y
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
 fresh; sed -i '/^mtd14: /d' $T/dev/proc_mtd
 box "14 partitions with ordinary 0/1 flags: still refused" 1 -- -y
-untouched; says "is not supported yet (issue #67"
+untouched; says "installing on it is untested (issue #67"
 fresh; sed -i -e '/^mtd14: /d' -e 's/^mtd13: 00040000/mtd13: 00080000/' $T/dev/proc_mtd
-box "14 partitions with a wrong size: unknown layout" 1 -- -y; untouched; says "not the stock G-2425G-A layout"
+box "14 partitions with a wrong size: unknown layout" 1 -- -y --allow-67; untouched; says "not the stock G-2425G-A layout"
 check "  nothing downloaded" "[ ! -e $T/curl.log ]"
 fresh; sed -i -e '/^mtd13: /d' $T/dev/proc_mtd
-box "14 partitions without riback: unknown layout" 1 -- -y; untouched; says "not the stock G-2425G-A layout"
+box "14 partitions without riback: unknown layout" 1 -- -y --allow-67; untouched; says "not the stock G-2425G-A layout"
+
+echo "=== install.sh: issue #67 with --allow-67: stock in slot B, then slot A"
+fresh; nand14 B 1 1 1
+box "--allow-67, stock in slot B: slot A becomes the default" 0 -- -y --allow-67
+says "--allow-67: installing on this G-2425G-A is untested (issue #67)"
+says "flag format: w2/w3 hold 0x01000000"
+says "runs from slot B"
+says "DONE: flag and flagback updated and verified"
+check "  flags 0 0 BE BE 0 1, bytes 0x18-0x7b still erased" "rec67 0 0 0x01000000 0x01000000 0 1"
+check "  slots untouched, rebooted" 'slots_same && [ "$(cat $T/reboot.log)" = reboot ]'
+check "  only the tools downloaded" "[ \$(wc -l < $T/curl.log) = 3 ] && ! grep -q $FACT $T/curl.log"
+SAVE=$(ls -d $T/work/flag-save-* 2>/dev/null | head -n 1)
+check "  saved flag block == the block before" "[ -n '$SAVE' ] && cmp -s $SAVE/flag.blk0.bin $T/flag67.blk0"
+# the restart: the bootloader boots slot A (active 0, one boot counted) and
+# stock names the slots as from slot A again
+cp $T/proc_mtd.a $T/dev/proc_mtd
+for m in mtd10 mtd11; do setw $T/dev/$m 4 1; setw $T/dev/$m 5 0; done
+rm -rf "$T/work" "$T/curl.log" "$T/reboot.log"
+box "--allow-67, stock in slot A (after the restart): install" 0 -- -y --allow-67
+check "  slot B == compose-slot.py output of the same inputs" "cmp -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+check "  flags 0 1 BE BE 0 0, bytes 0x18-0x7b still erased" "rec67 0 1 0x01000000 0x01000000 0 0"
+check "  slot A untouched" "cmp -s $T/dev/mtd2 $T/devmaster/mtd2"
+check "  rebooted once" '[ "$(cat $T/reboot.log)" = reboot ]'
+check "  RI read from mtd12" "grep -q 'model: Nokia G-2425G (RI)' $OUT"
+says "VERIFY OK"
+says "w3 image1_is_valid 16777216->16777216"
+says "Your original boot flag blocks"
+
+echo "=== install.sh: issue #67 with --allow-67: stock in slot A"
+fresh; nand14 A 0 0 0
+box "--allow-67, stock in slot A: install" 0 -- -y --allow-67
+check "  slot B == compose-slot.py output of the same inputs" "cmp -n $(stat -c %s $T/expected-slotb.bin) $T/dev/mtd4 $T/expected-slotb.bin"
+check "  flags 0 1 BE BE 0 0, bytes 0x18-0x7b still erased" "rec67 0 1 0x01000000 0x01000000 0 0"
+check "  slot A untouched, rebooted" "cmp -s $T/dev/mtd2 $T/devmaster/mtd2 && [ -e $T/reboot.log ]"
+check "  printed block == the original" "grep -q \"sha256 of flag.blk0.bin: \$(sha $T/flag67.blk0)\" $OUT"
+fresh; nand14 A 0 0 0
+box "G2425G_ALLOW_67=1 works like --allow-67" 0 G2425G_ALLOW_67=1 -- -y
+check "  flags 0 1 BE BE 0 0" "rec67 0 1 0x01000000 0x01000000 0 0"
+fresh; nand14 A 0 0 0
+printf 'n\n' > $T/ans; IN=$T/ans box "--allow-67, answer no to writing" 1 -- --allow-67
+check "  flags and slots untouched, no reboot" 'flags_same && slots_same && [ ! -e $T/reboot.log ]'
+says "stopped at your request"
+fresh; nand14 A 0 0 0
+for m in mtd10 mtd11; do setw $T/dev/$m 3 1; done; FLAGB=$(sha $T/dev/mtd10)
+box "--allow-67, w2 0x01000000 and w3 1 (mixed): bootflag refuses" 1 -- -y --allow-67
+check "  flags untouched, no reboot" 'flags_same && [ ! -e $T/reboot.log ]'
+says "set in different encodings"
+fresh; nand14 A 0 0 0
+for m in mtd10 mtd11; do setw $T/dev/$m 2 0; done; head -c 131072 $T/dev/mtd10 > $T/flag67.blk0
+box "--allow-67, w2 clear: marked valid in w3's encoding" 0 -- -y --allow-67
+says "Slot A is not marked valid"
+check "  flags 0 1 BE BE 0 0" "python3 -I -c \"import struct,sys; sys.exit(0 if struct.unpack('<6I', open('$T/dev/mtd10','rb').read(24)) == (0,1,0x01000000,0x01000000,0,0) else 1)\""
+
+echo "=== install.sh: 15 partitions with 0x01000000 flags (needs --allow-67)"
+setbe15() { for m in mtd10 mtd11; do setw $T/dev/$m 2 16777216; setw $T/dev/$m 3 16777216; done; }
+fresh; setbe15; MASTER_FLAG_SAVE=$MASTER_FLAG; MASTER_FLAG=$(sha $T/dev/mtd10)
+box "15 partitions, 0x01000000 flags, no --allow-67: refused" 1 -- -y; untouched
+says "0x01000000 encoding of issue #67"
+MASTER_FLAG=$MASTER_FLAG_SAVE
+fresh; setbe15
+box "15 partitions, 0x01000000 flags, --allow-67: install" 0 -- -y --allow-67
+check "  flag words 0 1 BE BE 0" '[ "$(word $T/dev/mtd10 0) $(word $T/dev/mtd10 1) $(word $T/dev/mtd10 2) $(word $T/dev/mtd10 3) $(word $T/dev/mtd10 4)" = "0 1 16777216 16777216 0" ]'
+check "  flagback == flag, rebooted" "cmp -s $T/dev/mtd10 $T/dev/mtd11 && [ -e $T/reboot.log ]"
+fresh
+box "15 partitions, 0/1 flags, --allow-67 changes nothing" 0 -- -y --allow-67
+check "  flag: commit=0 next_active=1 img0=1 img1=1 fail=0" '[ "$(word $T/dev/mtd10 0)$(word $T/dev/mtd10 1)$(word $T/dev/mtd10 2)$(word $T/dev/mtd10 3)$(word $T/dev/mtd10 4)" = 01110 ]'
+check "  no #67 lines" "! grep -q 'issue #67' $OUT"
 
 echo "=== install.sh: 41.5 MiB slots, no image_oflt (issue #72): diagnostics only"
 # mkfixture devset --layout 415m: 14 partitions, slots of 0x2980000,
