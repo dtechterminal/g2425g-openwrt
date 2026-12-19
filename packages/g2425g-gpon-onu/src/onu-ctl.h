@@ -204,6 +204,7 @@ struct onu_ctl {
 	s32 burst_excess, burst_excess_max;
 	u32 burst_excess_polls;	/* polls in a row over burst_slack */
 	u32 sent_off_polls;	/* polls in a row with upstream-sent status, laser off */
+	u32 rogue_idle_polls;	/* polls in a row with rogue status, laser on, no burst */
 
 	/* sticky stop */
 	bool halted;

@@ -866,6 +866,38 @@ static void t_rogue(void)
 	F.int_status |= ONU_INT_TX_LATE_START;
 	run(20, true, 1);
 	CHECK(C.halted && !F.laser);
+	CHECK(!strcmp(C.halt_reason, "MAC reported a late or mismatched upstream burst"));
+
+	/* issue #89: the bit with no burst sent since laser on */
+	setup("rogue: late burst status with no burst sent does not halt at once", true);
+	CHECK(arm() == 0);
+	rx_uo();
+	rx_ebl();
+	CHECK(F.laser && C.pp.state == ONU_O3);
+	F.int_status |= ONU_INT_TX_LATE_START;
+	run(20, true, 0);
+	CHECK(!C.halted && F.laser && C.rogue_idle_polls == 1);
+	run(20, true, 0);		/* the bit went away */
+	CHECK(!C.halted && C.rogue_idle_polls == 0);
+	F.int_status |= ONU_INT_BST_SGL_DIFF;
+	run(20, true, 0);
+	F.int_status |= ONU_INT_BST_SGL_DIFF;
+	run(20, true, 0);
+	CHECK(!C.halted && F.laser && C.rogue_idle_polls == 2);
+	F.int_status |= ONU_INT_BST_SGL_DIFF;
+	run(20, true, 0);		/* the third poll in a row */
+	CHECK(C.halted && !F.laser);
+	CHECK(!strcmp(C.halt_reason, "MAC reported a late or mismatched upstream burst with none sent"));
+
+	setup("rogue: idle late burst count restarts at laser on", true);
+	CHECK(arm() == 0);
+	rx_uo();
+	rx_ebl();
+	F.int_status |= ONU_INT_TX_LATE_START;
+	run(20, true, 0);
+	CHECK(C.rogue_idle_polls == 1);
+	onu_ctl_disarm(&C, "TO1 expired too often");
+	CHECK(!F.laser && C.rogue_idle_polls == 0);
 
 	setup("rogue: MAC activation state ahead of the controller", true);
 	F.act = ONU_O3;			/* nobody wrote O3 */

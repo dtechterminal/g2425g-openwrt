@@ -53,6 +53,7 @@ static void ctl_laser_off(struct onu_ctl *c, const char *why)
 	c->prev_valid = false;
 	c->on_base_valid = false;
 	c->sent_off_polls = 0;
+	c->rogue_idle_polls = 0;
 	if (ret && !c->halted)
 		ctl_halt(c, "laser-off readback failed (GPIO21 or optics)");
 }
@@ -255,6 +256,7 @@ static int cb_set_overhead(void *priv, const struct onu_burst_overhead *uo)
 	c->on_base_valid = true;
 	c->burst_excess = 0;
 	c->burst_excess_polls = 0;
+	c->rogue_idle_polls = 0;
 
 	c->hw->set_serial(c->hw_priv, c->sn);
 	c->hw->mpi_tx(c->hw_priv, true);
@@ -687,8 +689,31 @@ static void ctl_check_mac(struct onu_ctl *c, const struct onu_readings *r)
 
 	/* laser on */
 	if (r->int_status & ONU_INT_ROGUE) {
-		ctl_halt(c, "MAC reported a late or mismatched upstream burst");
-		return;
+		/*
+		 * A late or mismatched burst needs a burst. With both burst
+		 * counters still where they stood at laser on, nothing has
+		 * left the ONU, and the MAC raised the bit while idle: it
+		 * halted an ONU that had sent no burst at all (issue #89).
+		 * Halt at once when bursts have gone out; with none, only
+		 * when the bit stays up burst_polls polls in a row.
+		 */
+		bool idle = c->on_base_valid &&
+			    r->mac_tx_bursts == c->on_base_mac_bursts &&
+			    r->phy_tx_bursts == c->on_base_phy_bursts;
+
+		if (!idle) {
+			ctl_halt(c, "MAC reported a late or mismatched upstream burst");
+			return;
+		}
+		if (!c->rogue_idle_polls++)
+			ctl_eventf(c, false, "late or mismatched burst status 0x%x with no burst sent: watching",
+				   r->int_status & ONU_INT_ROGUE);
+		if (c->rogue_idle_polls >= c->p.burst_polls) {
+			ctl_halt(c, "MAC reported a late or mismatched upstream burst with none sent");
+			return;
+		}
+	} else {
+		c->rogue_idle_polls = 0;
 	}
 	if (!ctl_check_bursts(c, r))
 		return;
