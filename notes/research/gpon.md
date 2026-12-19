@@ -1188,3 +1188,57 @@ unit. None of these bytes identify a unit.
 r13 also makes bit 18 log-only, as stock does: it is counted (`grant_mismatches`) and logged once
 per laser-on. On #89 the bit-18 halt left the box needing a module reload after each attempt;
 now the ONU goes back to O2 and keeps trying. The burst counter checks stay the rogue guard.
+
+
+### 13.7 Deactivated after O5, EqD walking, and timing trials (2026-12-19, issue #89)
+
+On r13 the #89 unit (blank-ID optics, Tata-type OLT, delimiter 0xab6073, EBL 121/55) registers
+every time: ONU-ID, ranging, OMCI, two Alloc-IDs and GEM ports. Then the OLT sends
+Deactivate_ONU-ID 0.1-20 s after O5 (23 times in 8 minutes). The kernel log shows a pattern:
+
+- 15 of the 23 deactivations come 0.1-3.6 s after a Ranging_Time in O5. Of the other 8, 7 come
+  within 2.5 s of O5, before any Ranging_Time.
+- In O5 the OLT moves EqD by 6-17 bits every 3-6 s, mostly the same way, e.g. 289316, 289310,
+  289304, 289298, 289281, then Deactivate_ONU-ID.
+- The ranged EqD differs by about 20 bits between attempts (289279-289321), and once by
+  1665 bits. A working S0 unit on the same OLT type keeps the same EqD to the bit.
+- The MAC reports late burst starts in every state, O3 included (EqD 0 there), about 2% of
+  10 ms polls.
+
+A frequency error would move the bursts by thousands of bits per second. This is a slow walk
+with jumps, so the timing reference the ONU sends against moves on this unit. A wrong
+superframe or frame offset would be a constant that ranging takes out. The optics settings
+match a working B1 unit, except bank 3 0x8c (bosa p[50], per unit), and `rxinit-b1` equals
+the B1 device table.
+
+Two candidates, which can both be true:
+
+1. The receive-side alignment moves. Stock reads the PHY psync-to-SOF delay (PHY 0x2d4[15:0],
+   `phy_round_trip_delay_sof()`, get command 0x801e). It notes the value at the first O5
+   (`gpon_act_change_gpon_state()`, priv+416). At each later PHY-ready it sets the internal
+   delay fine tune (DBG_DLY[15:8]) to 28 + (now - first) / 2 when |now - first| < 16
+   (`gpon_detect_phy_ready()`). We never read it.
+2. Our O5 EqD writes do not land where the OLT expects, so each correction leaves the error
+   in place: the OLT asked for -6 three times in a row. The arithmetic is stock's
+   `ploam_eqd_adjustment()` (TX sync offset MAC 0x35c[1:0], byte delay G_EQD, bit delay PHY
+   0x110[21:19]). The working S0 unit never gets a Ranging_Time in O5, though, so this path has
+   not run on hardware before.
+
+Stock also has `eqdO4Offset` and `eqdO5Offset` debug knobs (priv+381/382, set only through its
+proc handler; nothing in the stock rootfs sets them).
+
+gpon-onu r15 adds opt-in trials. They only change timing; the defaults are unchanged:
+
+- `int_delay_adj` (-256..256): an offset added to the probed internal delay.
+- `fine_delay` (0..255, -1 = leave): a fixed fine tune.
+- `psync_track=1`: the stock fine tune, applied at each O3 entry.
+- `o5_eqd_mode=1`: writes an O5 EqD the way the O4 one is written.
+
+New read-only lines:
+
+- an `O5 timing:` log line at each O5 (psync-to-SOF, fine tune, internal delay);
+- psync and the TX sync offset in each `O5 EqD` line;
+- status: `fine_delay`, `psync_sof`, `psync_sof_first_o5`, `int_delay_probed`,
+  `o5_eqd_changes`.
+
+The arithmetic is in `onu-timing.h`, with host tests that include vectors from the router log.

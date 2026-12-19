@@ -44,6 +44,7 @@
 
 #include "xpon.h"
 #include "g2425g_onu.h"
+#include "onu-phy-extra.h"
 
 #include <linux/pinctrl/consumer.h>
 
@@ -551,6 +552,22 @@ int airoha_xpon_phy_set_gpon_bit_delay(struct phy *phy, u8 delay)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(airoha_xpon_phy_set_gpon_bit_delay);
+
+/* PHY 0x2d4 is on the stock allowlist above; stock phy.ko only reads it */
+#define EN7528_PHY_GPON_PSYNC_SOF	0x2d4
+
+int g2425g_onu_phy_get_gpon_psync_sof(struct phy *phy, u32 *val)
+{
+	struct airoha_xpon_phy *priv;
+	int ret;
+
+	ret = airoha_xpon_phy_get_active_gpon(phy, &priv);
+	if (ret)
+		return ret;
+	*val = airoha_xpon_phy_read(priv, EN7528_PHY_GPON_PSYNC_SOF) & 0xffff;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(g2425g_onu_phy_get_gpon_psync_sof);
 
 int airoha_xpon_phy_set_gpon_oper_state(struct phy *phy,
 					enum airoha_xpon_phy_gpon_oper_state state)

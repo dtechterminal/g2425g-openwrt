@@ -21,6 +21,7 @@
 
 #include "../src/onu-ctl.h"
 #include "../src/onu-identity.h"
+#include "../src/onu-timing.h"
 
 static int verbose;
 static int failures, checks;
@@ -1334,6 +1335,65 @@ static void t_o3_preamble(void)
 	setup_o3_preamble = ONU_O3_PRE_AUTO;
 }
 
+/* ------------------------------------------------------------------ */
+/* Upstream timing arithmetic (onu-timing.h, issue #89 trials)         */
+
+static void t_timing(void)
+{
+	u32 byte, bit, fine;
+
+	cur_test = "timing: O4 split";
+	onu_eqd_split(289311, &byte, &bit);
+	CHECK(byte == 289304 && bit == 7);
+
+	/* stock ploam_eqd_adjustment(); the first three are from a router log */
+	cur_test = "timing: stock O5 arithmetic";
+	byte = 289320; bit = 0;
+	onu_eqd_o5_stock(&byte, &bit, 2, -9);
+	CHECK(byte == 289336 && bit == 7);
+	byte = 289312; bit = 4;
+	onu_eqd_o5_stock(&byte, &bit, 1, -6);
+	CHECK(byte == 289320 && bit == 6);
+	byte = 289304; bit = 7;
+	onu_eqd_o5_stock(&byte, &bit, 3, 7);
+	CHECK(byte == 289360 && bit == 6);
+	/* the TX sync offset picks the word: same changes with offset 0 */
+	byte = 289320; bit = 0;
+	onu_eqd_o5_stock(&byte, &bit, 0, -9);
+	CHECK(byte == 289272 && bit == 7);
+	byte = 289304; bit = 7;
+	onu_eqd_o5_stock(&byte, &bit, 0, 7);
+	CHECK(byte == 289296 && bit == 6);
+	/* within the same byte: bit part only */
+	byte = 289304; bit = 2;
+	onu_eqd_o5_stock(&byte, &bit, 0, 3);
+	CHECK(byte == 289304 && bit == 5);
+	/* no change, no write */
+	byte = 289304; bit = 2;
+	onu_eqd_o5_stock(&byte, &bit, 3, 0);
+	CHECK(byte == 289304 && bit == 2);
+
+	cur_test = "timing: psync fine tune (stock gpon_detect_phy_ready)";
+	fine = 99;
+	CHECK(onu_psync_fine(20, 100, 100, &fine) && fine == 20);
+	CHECK(onu_psync_fine(20, 100, 106, &fine) && fine == 23);
+	CHECK(onu_psync_fine(20, 100, 95, &fine) && fine == 18);	/* -5/2 = -2 */
+	CHECK(onu_psync_fine(20, 100, 85, &fine) && fine == 13);
+	CHECK(onu_psync_fine(20, 100, 115, &fine) && fine == 27);
+	fine = 99;
+	CHECK(!onu_psync_fine(20, 100, 116, &fine) && fine == 99);
+	CHECK(!onu_psync_fine(20, 100, 84, &fine) && fine == 99);
+	CHECK(onu_psync_fine(3, 100, 85, &fine) && fine == 0);		/* clamped */
+	CHECK(onu_psync_fine(250, 100, 115, &fine) && fine == 255);
+
+	cur_test = "timing: internal delay trial offset";
+	CHECK(onu_int_delay_trial(144, 0) == 144);
+	CHECK(onu_int_delay_trial(144, -16) == 128);
+	CHECK(onu_int_delay_trial(144, 32) == 176);
+	CHECK(onu_int_delay_trial(10, -20) == 0);
+	CHECK(onu_int_delay_trial(4090, 10) == ONU_INT_DELAY_MAX);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -1351,6 +1411,7 @@ int main(int argc, char **argv)
 	t_dark_test();
 	t_identity();
 	t_o3_preamble();
+	t_timing();
 
 	printf("\n%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

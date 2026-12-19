@@ -12,7 +12,7 @@ OUT := $(or $(TMPDIR),/tmp)/g2425g-onu-test
 
 all: run
 
-$(OUT): $(SRC) ../src/onu-ploam.h ../src/onu-ctl.h ../src/onu-identity.h ../src/onu-compat.h
+$(OUT): $(SRC) ../src/onu-ploam.h ../src/onu-ctl.h ../src/onu-identity.h ../src/onu-compat.h ../src/onu-timing.h
 	$(CC) $(CFLAGS) -o $@ $(SRC)
 
 run: $(OUT)

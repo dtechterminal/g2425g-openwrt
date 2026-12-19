@@ -68,6 +68,8 @@
 #include "g2425g_onu.h"
 #include "onu-ctl.h"
 #include "onu-identity.h"
+#include "onu-phy-extra.h"
+#include "onu-timing.h"
 #include "ux3320-onu.h"
 
 /* GPON MAC registers, relative to 0x1fb64000 (airoha_xpon.h names) */
@@ -236,6 +238,27 @@ MODULE_PARM_DESC(stock_o5_cfg, "apply stock's O5 MAC config: 0x200 bit 26, 0x20c
 static uint guard_bits = 20;
 module_param(guard_bits, uint, 0444);
 MODULE_PARM_DESC(guard_bits, "upstream guard bits (default 20 as stock xpon.ko, which ignores the OLT value; 0 = use the OLT value)");
+
+/*
+ * Upstream timing trials (issue #89). Each one only changes when bursts go
+ * out (MAC internal delay, fine tune, how an O5 EqD change is written); none
+ * touches the laser path or a safety check. Defaults keep the stock values.
+ */
+static int int_delay_adj;
+module_param(int_delay_adj, int, 0444);
+MODULE_PARM_DESC(int_delay_adj, "trial: added to the probed MAC internal delay (DBG_DLY[27:16]) at every O3 entry, -256..256 (default 0)");
+
+static int fine_delay = -1;
+module_param(fine_delay, int, 0444);
+MODULE_PARM_DESC(fine_delay, "trial: MAC internal delay fine tune (DBG_DLY[15:8]) written at every O3 entry, 0..255; -1 = leave it (default)");
+
+static bool psync_track;
+module_param(psync_track, bool, 0444);
+MODULE_PARM_DESC(psync_track, "trial: as stock gpon_detect_phy_ready(), at every O3 entry after the first O5 set the fine tune to its first-O5 value + half the change of the PHY psync-to-SOF delay, when that moved by less than 16 (default 0; fine_delay wins)");
+
+static uint o5_eqd_mode;
+module_param(o5_eqd_mode, uint, 0444);
+MODULE_PARM_DESC(o5_eqd_mode, "trial: how a Ranging_Time in O5 is written: 0 = stock ploam_eqd_adjustment() arithmetic with the TX sync offset (default), 1 = like the O4 EqD (byte part to G_EQD, bit part to the PHY)");
 static uint laser_hw = 7;
 module_param(laser_hw, uint, 0444);
 MODULE_PARM_DESC(laser_hw, "laser-on steps actually done (test): bit0 GPIO16 supply, bit1 UX3320 soft TX enable, bit2 GPIO21 TX_DISABLE low; 0 = dry run, optics stay dark (default 7)");
@@ -336,6 +359,10 @@ struct gpon_onu {
 	struct gpio_desc *txdis;
 	struct gpio_desc *txpwr;
 	u32 int_delay;
+	u32 int_delay_probed;
+	u32 psync_first, fine_first;	/* at the first O5 since load */
+	bool psync_first_valid;
+	u32 o5_eqd_changes;
 	bool o3_preranged;	/* O3: PHY oper state 2 (O3/O4 preamble), else 3 */
 	struct delayed_work poll;
 	struct mutex lock;		/* everything below, and the controller */
@@ -652,20 +679,60 @@ static void hw_mpi_tx(void *hw, bool run)
  * probe select 0xF, rx_delay = PROBE_HIGH32[23:12], then DBG_DLY bit 31 and
  * [27:16] = rx_delay / 2 (+ 4 * (RSP - 1399) when RSP > 1399; RSP is 1399).
  */
+static int onu_psync(struct gpon_onu *o, u32 *val)
+{
+	return g2425g_onu_phy_get_gpon_psync_sof(o->phy, val);
+}
+
 static void onu_set_internal_delay(struct gpon_onu *o)
 {
-	u32 rx_delay, v;
+	u32 rx_delay, v, fine, psync;
 	int rsp = (mac_rd(o, GPON_RSP_TIME) & 0xffff) - 1399;
 
 	mac_wr(o, GPON_DBG_PROBE_CTRL, 0xf);
 	rx_delay = FIELD_GET(PROBE_RX_DELAY_MASK, mac_rd(o, GPON_DBG_PROBE_HIGH32)) >> 1;
 	if (rsp > 0)
 		rx_delay += 4 * rsp;
+	o->int_delay_probed = rx_delay;
+	rx_delay = onu_int_delay_trial(rx_delay, int_delay_adj);
 	v = mac_rd(o, GPON_DBG_DLY);
 	v &= ~DBG_DLY_INT_DELAY_MASK;
 	v |= DBG_DLY_INT_DELAY_EN | FIELD_PREP(DBG_DLY_INT_DELAY_MASK, rx_delay);
+	if (fine_delay >= 0) {
+		v &= ~DBG_DLY_FINE_INT_MASK;
+		v |= FIELD_PREP(DBG_DLY_FINE_INT_MASK, fine_delay);
+	} else if (psync_track && o->psync_first_valid && !onu_psync(o, &psync)) {
+		if (onu_psync_fine(o->fine_first, o->psync_first, psync, &fine)) {
+			v &= ~DBG_DLY_FINE_INT_MASK;
+			v |= FIELD_PREP(DBG_DLY_FINE_INT_MASK, fine);
+			dev_info(o->dev, "psync-to-SOF %u (first O5 %u): fine tune %u\n",
+				 psync, o->psync_first, fine);
+		} else {
+			dev_info(o->dev, "psync-to-SOF %u (first O5 %u): moved 16 or more, fine tune kept\n",
+				 psync, o->psync_first);
+		}
+	}
 	mac_wr(o, GPON_DBG_DLY, v);
 	o->int_delay = rx_delay;
+}
+
+/* O5 entry: note the timing state, once per activation (issue #89) */
+static void onu_note_o5_timing(struct gpon_onu *o)
+{
+	u32 psync = 0, fine = FIELD_GET(DBG_DLY_FINE_INT_MASK, mac_rd(o, GPON_DBG_DLY));
+	bool ok = !onu_psync(o, &psync);
+
+	if (ok && !o->psync_first_valid) {
+		o->psync_first = psync;
+		o->fine_first = fine;
+		o->psync_first_valid = true;
+	}
+	if (ok)
+		dev_info(o->dev, "O5 timing: psync-to-SOF %u, fine tune %u, internal delay %u (probed %u)\n",
+			 psync, fine, o->int_delay, o->int_delay_probed);
+	else
+		dev_info(o->dev, "O5 timing: fine tune %u, internal delay %u (probed %u)\n",
+			 fine, o->int_delay, o->int_delay_probed);
 }
 
 /* ------------------------------------------------------------------
@@ -1400,6 +1467,7 @@ static void hw_set_activation(void *hw, enum onu_state state)
 		break;
 	case ONU_O5:
 		airoha_xpon_phy_set_gpon_oper_state(o->phy, AIROHA_XPON_PHY_GPON_OPER_OPERATION);
+		onu_note_o5_timing(o);
 		break;
 	default:
 		airoha_xpon_phy_set_gpon_oper_state(o->phy, AIROHA_XPON_PHY_GPON_OPER_DISABLED);
@@ -1537,40 +1605,36 @@ static void hw_set_eqd(void *hw, u32 eqd)
 {
 	struct gpon_onu *o = hw;
 
-	o->byte_delay = eqd & ~7u;
-	o->bit_delay = eqd & 7u;
+	onu_eqd_split(eqd, &o->byte_delay, &o->bit_delay);
 	mac_wr(o, GPON_EQD, o->byte_delay);
 	hw_set_bit_delay(o, o->bit_delay);
 }
 
-/* gpon_cb_adjust_eqd_o5() of the reference, unchanged arithmetic */
+/*
+ * gpon_cb_adjust_eqd_o5() of the reference: stock ploam_eqd_adjustment()
+ * arithmetic (onu-timing.h). o5_eqd_mode=1 writes it as in O4 instead.
+ */
 static void hw_adjust_eqd(void *hw, u32 cur_eqd, u32 new_eqd)
 {
 	struct gpon_onu *o = hw;
 	int delta = (int)new_eqd - (int)cur_eqd;
-	int sync, K, A, B, a;
+	u32 sync, psync = 0;
+	bool ps;
 
 	if (!delta)
 		return;
 	sync = mac_rd(o, GPON_DBG_TX_SYNC_OFFSET) & DBG_TX_SYNC_OFFSET_MASK;
-	if (delta > 0) {
-		K = delta + (int)o->bit_delay;
-		A = K >> 3;
-		B = K & 7;
-		a = (((sync + (A & 3)) <= 3) ? 0 : 8) + (A - (A & 3)) - (A & 3);
-		o->byte_delay += (u32)(a << 3);
-	} else {
-		K = -delta - (int)o->bit_delay;
-		A = K > 0 ? (K >> 3) + ((K & 7) ? 1 : 0) : 0;
-		B = (A << 3) - K;
-		a = ((sync >= (A & 3)) ? 0 : 8) + (A - (A & 3)) - (A & 3);
-		o->byte_delay -= (u32)(a << 3);
-	}
-	o->bit_delay = (u32)B & 7;
+	if (o5_eqd_mode == 1)
+		onu_eqd_split(new_eqd, &o->byte_delay, &o->bit_delay);
+	else
+		onu_eqd_o5_stock(&o->byte_delay, &o->bit_delay, sync, delta);
 	mac_wr(o, GPON_EQD, o->byte_delay);
 	hw_set_bit_delay(o, o->bit_delay);
-	dev_info(o->dev, "O5 EqD %u -> %u: byte_delay=%u bit_delay=%u\n",
-		 cur_eqd, new_eqd, o->byte_delay, o->bit_delay);
+	o->o5_eqd_changes++;
+	ps = !onu_psync(o, &psync);
+	dev_info(o->dev, "O5 EqD %u -> %u: byte_delay=%u bit_delay=%u sync=%u%s psync=%d\n",
+		 cur_eqd, new_eqd, o->byte_delay, o->bit_delay, sync,
+		 o5_eqd_mode == 1 ? " (as O4)" : "", ps ? (int)psync : -1);
 }
 
 static void hw_us_fec(void *hw, bool on)
@@ -2315,6 +2379,20 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 			     "o3_preamble=%s\no3_preamble_switches=%u\nlate_starts=%u\ngrant_mismatches=%u\n",
 			     c->o3_preranged ? "preranged" : "ranged", c->o3_preamble_switches,
 			     c->late_starts, c->grant_mismatches);
+	if (o->mac_on) {
+		u32 psync;
+
+		len += sysfs_emit_at(buf, len, "fine_delay=%lu\n",
+				     FIELD_GET(DBG_DLY_FINE_INT_MASK, mac_rd(o, GPON_DBG_DLY)));
+		if (!onu_psync(o, &psync))
+			len += sysfs_emit_at(buf, len, "psync_sof=%u\n", psync);
+	}
+	if (o->psync_first_valid)
+		len += sysfs_emit_at(buf, len, "psync_sof_first_o5=%u\nfine_delay_first_o5=%u\n",
+				     o->psync_first, o->fine_first);
+	len += sysfs_emit_at(buf, len,
+			     "int_delay_probed=%u\nint_delay_adj=%d\no5_eqd_mode=%u\no5_eqd_changes=%u\n",
+			     o->int_delay_probed, int_delay_adj, o5_eqd_mode, o->o5_eqd_changes);
 	mutex_unlock(&o->lock);
 	return len;
 }
@@ -2647,7 +2725,9 @@ static int onu_probe(struct platform_device *pdev)
 	if ((tx_max_seconds && (tx_max_seconds < 10 || tx_max_seconds > 3600)) ||
 	    dark_live_ms < 1100 ||
 	    dark_test_ms < dark_live_ms || !max_to1 || tx_power_max_uw > 10000 ||
-	    (o3_phy_oper && o3_phy_oper != 2 && o3_phy_oper != 3))
+	    (o3_phy_oper && o3_phy_oper != 2 && o3_phy_oper != 3) ||
+	    int_delay_adj < -256 || int_delay_adj > 256 ||
+	    fine_delay < -1 || fine_delay > 255 || o5_eqd_mode > 1)
 		return dev_err_probe(dev, -EINVAL, "module parameter out of range\n");
 	p.tx_max_ms = tx_max_seconds * 1000;	/* 0: no laser time limit */
 	p.max_to1 = max_to1;
