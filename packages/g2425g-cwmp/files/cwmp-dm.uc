@@ -882,7 +882,9 @@ function apply_isp() {
 			else
 				uci.set(conf, sid, k, v);
 
-			push(undo, [ 'set', conf, sid, k, cur ]);
+			/* the value written too: the watch leaves a section the
+			 * owner changed afterwards alone */
+			push(undo, [ 'set', conf, sid, k, cur, v ]);
 			changed[conf] = true;
 			if (conf == 'network' && sid == 'wan') wan_changed = true;
 		}
@@ -1014,7 +1016,9 @@ function apply_services(rpc) {
 }
 
 /* --wan-watch: put the previous WAN settings back if the WAN does not
- * come up within 3 minutes of an ACS-made change */
+ * come up within 3 minutes of an ACS-made change. A section in which an
+ * option no longer holds what the ISP's change wrote was changed since
+ * (the owner in Settings > Internet, issue #75): it stays as it is. */
 function wan_watch() {
 	for (let i = 0; i < (ROOT != '' ? 1 : 36); i++) {
 		sleep(ROOT != '' ? 10 : 5000);
@@ -1029,11 +1033,19 @@ function wan_watch() {
 	try { undo = json(fs.readfile(UNDO_FILE) ?? 'null'); } catch (e) {}
 	if (type(undo) != 'array') return 1;
 
-	let confs = {};
+	let confs = {}, since = {};
+
+	for (let u in undo)
+		if (u[0] == 'set' && length(u) > 5) {
+			need(u[1]);
+			if (!same_val(uci.get(u[1], u[2], u[3]), u[5]))
+				since[`${u[1]}.${u[2]}`] = true;
+		}
 
 	for (let i = length(undo) - 1; i >= 0; i--) {
 		let u = undo[i];
 
+		if (since[`${u[1]}.${u[2]}`]) continue;
 		need(u[1]);
 		confs[u[1]] = true;
 		if (u[0] == 'delsec')
@@ -1048,6 +1060,8 @@ function wan_watch() {
 		uci.commit(c);
 
 	fs.unlink(UNDO_FILE);
+	if (length(since))
+		logmsg(`WAN watch: ${join(', ', sort(keys(since)))} changed since the ISP change: left as it is`);
 	record_pushed('WAN watch', [ { cat: 'wan', action: 'rolled back', note: 'the WAN did not come up within 3 minutes of the ISP change: previous WAN settings restored' } ]);
 	logmsg('WAN not up 3 minutes after the ACS change: previous WAN settings restored');
 	service('/etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/firewall reload >/dev/null 2>&1');

@@ -16,7 +16,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=g2425g-omci
 PKG_VERSION:=0.1
-PKG_RELEASE:=14
+PKG_RELEASE:=15
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -41,7 +41,7 @@ define Package/g2425g-omci
   SECTION:=net
   CATEGORY:=Network
   TITLE:=G-2425G OMCI daemon (ITU-T G.988 ONU side, off by default)
-  DEPENDS:=@TARGET_econet +kmod-g2425g-omci +g2425g-cwmp +ucode +ucode-mod-fs +ucode-mod-uci +jsonfilter
+  DEPENDS:=@TARGET_econet +kmod-g2425g-omci +g2425g-cwmp +g2425g-voice +ucode +ucode-mod-fs +ucode-mod-uci +jsonfilter
 endef
 
 define Package/g2425g-omci/description

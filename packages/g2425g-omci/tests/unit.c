@@ -875,11 +875,65 @@ static void test_veip_service(struct omci_ctx *ctx)
 	fclose(m);
 	dp_free(dp);
 	OK(strstr(json, "\"uni\":3585,\"bridge\":3585,") != NULL, "VEIP service bridge, not LAN 1's GEM-less bridge");
+	OK(strstr(json, "\"router_vid\":\"any\",\"double_tagged\":false,\"action\":\"drop\"") != NULL &&
+	   strstr(json, "\"action\":\"transparent\"") == NULL, "default rules the OLT set to drop stay drop");
 	OK(strstr(json, "{\"router_vid\":100,\"double_tagged\":false,\"action\":\"translate\",\"network_vid\":100,"
 		      "\"pcp\":\"copy\",\"gem_by_pcp\":[300,300,300,300,300,300,300,300]}") != NULL, "VLAN 100 via GEM 300");
 	OK(strstr(json, "{\"name\":\"internet\",\"vid\":100,\"device\":\"pon0.100\",\"proto\":\"pppoe\",\"omci\":true,")
 	   != NULL, "internet WAN on pon0.100, passed by the OLT");
 	free(json);
+
+	/*
+	 * Issue #75 (BSNL): a transparent service. The OLT names only
+	 * untagged frames and leaves the single-tagged default rule as the
+	 * ONU creates it (G.988: pass); the router tags its own VLAN (PPPoE
+	 * on 977), which the ANI side's VLAN filter lists. Frames tagged 977
+	 * must get the service GEM port; the second time the OLT writes the
+	 * default rule as "pass" itself.
+	 */
+	for (int pass_written = 0; pass_written < 2; pass_written++) {
+		setup(ctx, 1);
+		req(ctx, MT_SET, true, 262, 0x8001, (uint8_t[]){ 0x80, 0, 0x00, 0x9e }, 4);
+		req(ctx, MT_CREATE, true, 268, 0x009e, (uint8_t[]){ 0x00, 0x9e, 0x80, 0x01, 3, 0x80, 0x01 }, 7);
+		req(ctx, MT_CREATE, true, 45, 0x0e01, (uint8_t[]){ 0, 0, 0, 0x80, 0, 0x14, 0, 2, 0, 0x0f }, 10);
+		req(ctx, MT_CREATE, true, 47, 0x0e01, (uint8_t[]){ 0x0e, 0x01, 1, 11, 0x0e, 0x01, 0, 0, 0, 1 }, 10);
+		req(ctx, MT_CREATE, true, 171, 0x0e01, (uint8_t[]){ 10, 0x0e, 0x01 }, 3);
+		memset(c, 0xff, 18);
+		req(ctx, MT_CREATE, true, 130, 0x0001, c, 18);
+		req(ctx, MT_CREATE, true, 47, 0x0001, (uint8_t[]){ 0x0e, 0x01, 0x81, 3, 0, 1, 0, 0, 0, 1 }, 10);
+		memset(c, 0, sizeof(c));
+		put16(c, 977);
+		c[24] = 0x10;
+		c[25] = 1;
+		req(ctx, MT_CREATE, true, 84, 0x0001, c, 26);
+		req(ctx, MT_CREATE, true, 266, 0x009e, (uint8_t[]){ 0x00, 0x9e, 5, 0, 1, 0, 0, 0, 1 }, 9);
+		memset(c, 0, sizeof(c));
+		c[0] = 0x7f; c[1] = 0x80;
+		for (int i = 0; i < 8; i++)
+			put16(c + 2 + 2 * i, 0x009e);
+		req(ctx, MT_SET, true, 130, 0x0001, c, 18);
+		/* untagged: do not filter, do not tag */
+		ev_rule(rule, 15, 4096, 15, 4096, 0, 15, 0, 15, 0, 0);
+		set_rule_on(ctx, 0x0e01, rule);
+		if (pass_written) {
+			ev_rule(rule, 15, 4096, 14, 4096, 0, 15, 0, 15, 0, 0);
+			set_rule_on(ctx, 0x0e01, rule);
+		}
+		dp = dp_build(ctx);
+		json = NULL;
+		m = open_memstream(&json, &jlen);
+		dp_json(dp, m);
+		fclose(m);
+		dp_free(dp);
+		OK(strstr(json, "{\"router_vid\":\"any\",\"double_tagged\":false,\"action\":\"transparent\",\"network_vid\":4096,"
+			      "\"pcp\":\"copy\",\"gem_by_pcp\":[158,158,158,158,158,158,158,158]}") != NULL,
+		   "#75: tags the OLT names nowhere pass on GEM 158 (default rule %s)", pass_written ? "written as pass" : "left alone");
+		OK(strstr(json, "{\"router_vid\":\"untagged\",\"double_tagged\":false,\"action\":\"transparent\",\"network_vid\":null,"
+			      "\"pcp\":\"copy\",\"gem_by_pcp\":[158,158,158,158,158,158,158,158]}") != NULL, "#75: untagged passes on GEM 158");
+		OK(strstr(json, "{\"name\":\"internet\",\"vid\":null,\"device\":\"pon0\",\"proto\":\"pppoe\",\"omci\":true,") != NULL,
+		   "#75: no Internet VLAN learned (the router's own VLAN is kept)");
+		free(json);
+	}
 
 	/* no bridge has a GEM port yet: the configured router UNI, as before */
 	setup(ctx, 1);

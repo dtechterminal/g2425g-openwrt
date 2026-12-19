@@ -266,6 +266,21 @@ u = uci();
 ok(u.network.wan.proto == 'dhcp' && u.network.wan.device == 'eth0' && u.network.wan.username == null && u.network.isp_vlan_100 == null, `WAN watch rolled the WAN back (${sprintf('%J', u.network.wan)})`);
 ok(u.network.wan.custom_option == 'keep-me', 'WAN watch: unknown option kept');
 
+/* issue #75: the owner set the WAN by hand after the ISP's change: the
+ * watch leaves network.wan alone */
+reset(false);
+wan_up(true);
+dm([ ...MIXED, { command: 'apply', class: 'service' } ]);
+u = uci();
+ok(u.network.wan.device == 'eth0.100' && u.network.wan.g2425g_isp_device == 'eth0.100', 'network.wan: the ISP\'s VLAN recorded as its own');
+u.network.wan.device = 'eth0.977';
+fs.writefile(`${ROOT}/uci.json`, sprintf('%J', u));
+wan_up(false);
+dm([], '--wan-watch');
+u = uci();
+ok(u.network.wan.device == 'eth0.977' && u.network.wan.proto == 'pppoe', `WAN watch: a WAN changed by hand since is kept (${sprintf('%J', u.network.wan)})`);
+ok(u.network.iptv == null, 'WAN watch: the rest of the ISP change still rolled back');
+
 /* a vendor configuration file: only the wanted parameters */
 reset(false);
 system(`mkdir -p '${ROOT}/tmp/g2425g-cwmp-dl'`);

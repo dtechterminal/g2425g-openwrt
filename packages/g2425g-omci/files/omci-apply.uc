@@ -16,6 +16,11 @@
 //     provision/full mode with isp_conn sections): TR-069 wins;
 //   - the PPPoE user name and password are never touched (OMCI does not
 //     carry them); without one, plan_isp leaves network.wan as it is;
+//   - a WAN VLAN the owner set by hand is kept (cwmp.WAN_ISP_DEVICE);
+//   - the built-in second WAN (omcid's wan2_vlan default, Tata Play's
+//     voice VLAN) is set up only when the OLT's rules name its VLAN or the
+//     OLT pushed a known provider's pre-configuration file; one set in
+//     /etc/config/g2425g-omci always is;
 //   - only what differs is written; reloads only when something changed.
 // The notes are written to /var/run/g2425g-omci/apply.json.
 'use strict';
@@ -23,6 +28,7 @@
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import * as cwmp from 'g2425g.cwmp';
+import * as voice from 'g2425g.voice';
 
 /* omcid's state directory, the parent of the configuration images it
  * keeps (g2425g.cwmp OLT_IMAGE_DIR, omcid's OMCI_STATE_DIR); tests move it
@@ -196,6 +202,31 @@ if (inet) {
 }
 
 let w2 = wan.wan2;
+
+/* the second WAN as omcid's built-in default (no wan2_vlan in
+ * /etc/config/g2425g-omci) is Tata Play's voice VLAN: on another
+ * network (issue #75: BSNL) it only adds an interface nobody asked for.
+ * It is set up when the OLT's own rules name the VLAN, or when the OLT
+ * pushed the pre-configuration file of a provider voice.PROVIDERS knows
+ * (the versions of images 2..5, as omcid reports them and as remembered
+ * in /etc/config/g2425g-omci). */
+c.load('g2425g-omci');
+if (w2 && w2.vid && c.get('g2425g-omci', 'wan', 'wan2_vlan') == null) {
+	let named = length(filter(dp.vlans ?? [], (v) => v?.router_vid == w2.vid && !v.double_tagged && v.action != 'drop')) > 0;
+	let names = [];
+	let sw = json(fs.readfile(`${STATE}/software.json`) ?? 'null');
+
+	for (let im in (type(sw?.images) == 'array' ? sw.images : []))
+		if (type(im?.instance) == 'int' && im.instance >= 2 && im.valid) push(names, im.version);
+	c.foreach('g2425g-omci', 'image', (s) => {
+		if (+(s.instance ?? 0) >= 2 && (s.version ?? '') != '') push(names, s.version);
+	});
+
+	if (!named && voice.preconfig_provider(names) == null) {
+		note(`VLAN ${w2.vid}: the built-in second WAN, not set up (no OLT rule names it and no provider's pre-configuration came from the OLT)`);
+		w2 = null;
+	}
+}
 
 if (w2 && w2.vid) {
 	if (!w2.omci)

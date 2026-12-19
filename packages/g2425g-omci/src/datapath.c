@@ -278,7 +278,14 @@ static void build_vlans(struct omci_ctx *ctx, struct dp *dp, struct me *bp)
 			action = G2425G_VLAN_TRANSPARENT;
 			net = ri.cls == 0 ? 0xffff : uni_vid;
 		}
-		gem_by_pcp(ctx, dp->bridge, bp ? bp->id : 0, net == 0xffff ? -1 : net, g);
+		/* a rule for any VID (e.g. the single-tagged default rule
+		 * left as "pass", G.988 9.3.13) has no one network VID to
+		 * pick the GEM port by: the frame keeps its own VID. Matched
+		 * against the ANI side's VLAN filter as VID 4096, it got no
+		 * GEM port, and the driver dropped every frame the router
+		 * tagged itself (issue #75: BSNL, PPPoE on VLAN 977 through
+		 * a transparent service: no PADO). */
+		gem_by_pcp(ctx, dp->bridge, bp ? bp->id : 0, net == 0xffff || net > 4095 ? -1 : net, g);
 		add_vlan(dp, uni_vid, net, action, pcp_mode, pcp, ri.cls == 2, action == G2425G_VLAN_DROP ? NULL : g);
 	}
 }

@@ -519,6 +519,30 @@ for (let all in [ false, true ]) {
 
 	p = P({ conns: { igd_1_1_ppp_1: ppp } }, { port: 'pon0', wan: { proto: 'pppoe', device: 'pon0' } });
 	ok(p.network.wan?.device == 'pon0', 'plan: the PON port as WAN port');
+
+	/* issue #75: a WAN VLAN the owner set is kept (cwmp.WAN_ISP_DEVICE) */
+	let M = cwmp.WAN_ISP_DEVICE;
+	let cd = { igd_1_1: { vlan: '100', prio: '3' } };
+	let pw = (dev, mark) => ({ port: 'pon0', wan: { proto: 'pppoe', username: 'u', device: dev, [M]: mark } });
+
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: ppp } }, pw('pon0', null));
+	ok(p.network.wan?.device == 'pon0.100' && p.network.wan[M] == 'pon0.100' && p.network.isp_vlan_100,
+	   'plan: a VLAN filled in on a WAN without one, recorded as the ISP\'s');
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: { ...ppp, cdev: null } } }, pw('pon0.977', null));
+	ok(p.network.wan?.device == 'pon0.977' && !(M in p.network.wan) && length(filter(p.notes, (n) => index(n, 'VLAN 977, set by hand') >= 0)) == 1,
+	   'plan: no VLAN from the ISP does not undo the owner\'s VLAN');
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: ppp } }, pw('pon0.977', null));
+	ok(p.network.wan?.device == 'pon0.977' && !(M in p.network.wan) && p.network.isp_vlan_100 == null && p.network.isp_vlan_977 == null,
+	   'plan: another VLAN from the ISP does not replace the owner\'s');
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: ppp } }, pw('pon0.977', 'pon0.100'));
+	ok(p.network.wan?.device == 'pon0.977', 'plan: a VLAN changed by hand after the ISP set one is kept');
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: ppp } }, pw('pon0.200', 'pon0.200'));
+	ok(p.network.wan?.device == 'pon0.100' && p.network.wan[M] == 'pon0.100', 'plan: the ISP may change a VLAN it set itself');
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: ppp } }, pw('pon0.100', null));
+	ok(p.network.wan?.device == 'pon0.100' && !(M in p.network.wan), 'plan: the same VLAN: nothing to record');
+	p = P({ cdevs: cd, conns: { igd_1_1_ppp_1: ppp, igd_1_3_ip_1: { kind: 'ip', services: 'VOIP', vlan: '977' } } }, pw('pon0.977', null));
+	ok(p.network.voip == null && length(filter(p.notes, (n) => index(n, 'shares the WAN') >= 0)) == 1,
+	   'plan: the owner\'s VLAN counts as the Internet VLAN for the voice VLAN');
 }
 
 /* vendor configuration files */

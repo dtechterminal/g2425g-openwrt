@@ -1772,6 +1772,14 @@ export const LAN_BRIDGE = 'br-lan';
 export const OLT_IMAGE_DIR = '/var/run/g2425g-omci/config-images';
 export const OLT_IMAGE_RE = '^image[0-9]$';
 
+/* network.wan's own record of the device the ISP's settings (TR-069, the
+ * pre-configuration file, OMCI: plan_isp) last put there. A WAN VLAN that
+ * differs from it was chosen by the owner (Settings > Internet, the setup
+ * wizard) and is kept: the ISP's settings fill a VLAN in only while the
+ * WAN has none, or change one they set themselves (issue #75: a VLAN set
+ * by hand went back to none at every boot). netifd ignores the option. */
+export const WAN_ISP_DEVICE = 'g2425g_isp_device';
+
 /* the persistent pre-configuration files: the copy kept of the OLT's
  * (from-olt) and any the owner placed (root: a test sandbox, else '') */
 export function preconfig_dir(root) {
@@ -1807,7 +1815,8 @@ export function lan_bridge(dev) {
  *      fw_rules: { sid: {...} }, igmpproxy: { upstream } | null,
  *      snooping: '0'|'1'|null, wan: bool, notes: [ text ] }
  * Roles by ServiceList: the INTERNET connection (or the only unlabelled
- * one) becomes "wan" on the WAN port (VLAN-tagged when it has one), a
+ * one) becomes "wan" on the WAN port (VLAN-tagged when it has one; a
+ * VLAN the owner set on network.wan is kept, see WAN_ISP_DEVICE), a
  * routed IPTV connection or the multicast VLAN becomes "iptv" (with the
  * IGMP proxy and its firewall rules), a VOIP-only connection on its own
  * VLAN becomes "voip". TR069-only connections are left alone: the router
@@ -1925,7 +1934,20 @@ export function plan_isp(st, ctx) {
 	if (roles.internet) {
 		let c = conns[roles.internet];
 		let vid = vlan_of(c);
+		let cur = ctx?.wan?.device;
+		let hand = (wan_port(ctx?.wan) == port && cur != port && cur != dev(vid) && cur != ctx?.wan?.[WAN_ISP_DEVICE])
+			? match(cur, /\.([0-9]+)$/) : null;
+
+		/* the owner's VLAN (see WAN_ISP_DEVICE) stays */
+		if (hand) {
+			note(`${label(roles.internet)}: network.wan keeps VLAN ${hand[1]}, set by hand (the ISP's settings ${vid != '' ? `say VLAN ${vid}` : 'name no VLAN'})`);
+			vid = hand[1];
+		}
+
 		let w = { '.type': 'interface', device: dev(vid) };
+
+		if (!hand && dev(vid) != cur)
+			w[WAN_ISP_DEVICE] = dev(vid);
 		let ppp = (c.kind == 'ppp');
 		let was = ctx?.wan?.proto;
 		let ok = true;
@@ -1971,7 +1993,7 @@ export function plan_isp(st, ctx) {
 
 			let p = prio_of(c);
 
-			if (vid != '' && p != '' && +p > 0)
+			if (!hand && vid != '' && p != '' && +p > 0)
 				out.network[`isp_vlan_${vid}`] = { '.type': 'device', type: '8021q', ifname: port, vid, name: `${port}.${vid}`, egress_qos_mapping: [ `0:${p}` ] };
 		}
 	}
