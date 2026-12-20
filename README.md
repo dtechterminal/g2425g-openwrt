@@ -192,6 +192,11 @@ PPPoE. The setup wizard does it for you: in **Internet**, pick **Fibre (GPON)**,
 **Replacing a fibre box** and **It is a JioFiber box**, and enter the MAC address from the old
 Sercomm box's label (e.g. `JCOW414`). The router works out everything below from it.
 
+Optionally, the same step also takes the old box's serial number and its TR-069 password
+(on the old box in `/tmp/acs_passwd`). With them the router reports to Jio's TR-069 server
+(ACS) as the old box, so Jio can set up the phone line; it never applies the ACS's Internet
+settings or firmware. This part is untested (since v2026.12.49): please report how it goes.
+
 The same by hand, for a sticker MAC `AA:BB:CC:DD:EE:FF`:
 
 ```sh
