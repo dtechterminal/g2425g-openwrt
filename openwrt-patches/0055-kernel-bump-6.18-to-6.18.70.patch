@@ -1,0 +1,1546 @@
+From 3bf9864b29e241551bf299f4c6ac54c41cc68fc4 Mon Sep 17 00:00:00 2001
+From: g2425gwatch bot <ankurpandeyvns@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:12:14 +0000
+Subject: [PATCH] kernel: bump 6.18 to 6.18.70
+
+Linux 6.18.68 -> 6.18.70, the latest 6.18 long-term release.
+
+- 856-02 xhci: prevent endpoint recovery after roothub disconnect (7.3
+  backport): in 6.18.70 (xhci_port.connected), dropped.
+- 856-03 xhci: avoid xHC endpoint changes after disconnect or link
+  error (7.3 backport): in 6.18.70 (EP_DROP_PENDING, as BIT(9) with
+  later follow-ups), dropped.
+- hack 301-01 execmem __weak alloc/free: context only (upstream renamed
+  use_cache to use_rox_cache).
+- Every other patch refreshed (make target/linux/refresh), no fuzz.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../902-snand-mtk-bmt-support.patch           |   6 +-
+ ...nand-esmt-add-support-for-F50L1G41LC.patch |   2 +-
+ ...-support-for-HeYangTek-HYF1GQ4UDACAE.patch |   2 +-
+ ...erver-fix-signing-multi-iov-response.patch |   8 +-
+ ...table-restore-ieee80211-forward-path.patch |   2 +-
+ ...k-lynxi-pass-SGMIISYS-OF-node-to-PCS.patch |   4 +-
+ ...mplify-with-scoped-for-each-OF-child.patch |   4 +-
+ ...nt-recovery-after-roothub-disconnect.patch |  70 -----------
+ ...anges-after-disconnect-or-link-error.patch | 118 ------------------
+ ...lare-custom-execmem-alloc-free-funct.patch |   8 +-
+ ...ACY-block-partitions-populate-fwnode.patch |   2 +-
+ ..._eth_soc-add-hw-dump-for-forced-rese.patch |   4 +-
+ ...h_soc-fix-offload-with-incompatible-.patch |   4 +-
+ .../800-GPIO-add-named-gpio-exports.patch     |   2 +-
+ .../835-drm_hdmi_helpers_out_of_core.patch    |   2 +-
+ .../generic/hack-6.18/902-debloat_proc.patch  |   8 +-
+ .../hack-6.18/904-debloat_dma_buf.patch       |   2 +-
+ ...950-silence-unused-variable-warnings.patch |   2 +-
+ ...9-fix-mtk-yt922x-tx-checksum-offload.patch |   2 +-
+ target/linux/generic/kernel-6.18              |   4 +-
+ .../457-mmc-block-set-GENHD_FL_NVMEM.patch    |   2 +-
+ ...mtd-cfi_cmdset_0002-no-erase_suspend.patch |   2 +-
+ ...et_0002-add-buffer-write-cmd-timeout.patch |   2 +-
+ ...nd-Add-support-for-Etron-EM73D044VCx.patch |   2 +-
+ .../pending-6.18/630-packet_socket_type.patch |   8 +-
+ ...ng-with-source-address-failed-policy.patch |  20 +--
+ ...net-mtk_eth_soc-enable-threaded-NAPI.patch |   2 +-
+ ...ble-tear-down-direct-xmit-flows-when.patch |   2 +-
+ ..._eth_soc-optimize-dma-ring-address-i.patch |  48 +++----
+ ...ernet-mtk_eth_soc-use-napi_build_skb.patch |   4 +-
+ ...-mediatek-enlarge-DMA-reserve-buffer.patch |   2 +-
+ ...et-mtk_eth_soc-improve-probe-deferal.patch |   6 +-
+ ..._eth_soc-add-paths-and-SerDes-modes-.patch |  16 +--
+ ...th_soc-reduce-rx-ring-size-for-older.patch |  16 +--
+ ..._eth_soc-do-not-enable-page-pool-sta.patch |   4 +-
+ ..._eth_soc-per-SoC-QDMA-TX-queue-count.patch |  26 ++--
+ ..._eth_soc-add-per-conduit-DSA-user-po.patch |   6 +-
+ ..._eth_soc-use-DSA-queue-map-in-TX-pat.patch |   6 +-
+ ..._eth_soc-query-the-wireless-driver-f.patch |   2 +-
+ ...-support-mac-base-fixed-layout-cells.patch |   2 +-
+ ...e-generalize-mac-base-cells-handling.patch |   2 +-
+ .../811-pci_disable_usb_common_quirks.patch   |   2 +-
+ ...e-single-creation-of-sysfs-entry-for.patch |   2 +-
+ 43 files changed, 126 insertions(+), 314 deletions(-)
+ delete mode 100644 target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch
+ delete mode 100644 target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch
+
+diff --git a/target/linux/econet/patches-6.18/902-snand-mtk-bmt-support.patch b/target/linux/econet/patches-6.18/902-snand-mtk-bmt-support.patch
+index 0e22da4..7c05aa7 100644
+--- a/target/linux/econet/patches-6.18/902-snand-mtk-bmt-support.patch
++++ b/target/linux/econet/patches-6.18/902-snand-mtk-bmt-support.patch
+@@ -8,7 +8,7 @@
+  
+  int spinand_read_reg_op(struct spinand_device *spinand, u8 reg, u8 *val)
+  {
+-@@ -1743,6 +1744,7 @@ static int spinand_probe(struct spi_mem
++@@ -1745,6 +1746,7 @@ static int spinand_probe(struct spi_mem
+  	if (ret)
+  		return ret;
+  
+@@ -16,7 +16,7 @@
+  	ret = mtd_device_register(mtd, NULL, 0);
+  	if (ret)
+  		goto err_spinand_cleanup;
+-@@ -1750,6 +1752,7 @@ static int spinand_probe(struct spi_mem
++@@ -1752,6 +1754,7 @@ static int spinand_probe(struct spi_mem
+  	return 0;
+  
+  err_spinand_cleanup:
+@@ -24,7 +24,7 @@
+  	spinand_cleanup(spinand);
+  
+  	return ret;
+-@@ -1768,6 +1771,7 @@ static int spinand_remove(struct spi_mem
++@@ -1770,6 +1773,7 @@ static int spinand_remove(struct spi_mem
+  	if (ret)
+  		return ret;
+  
+diff --git a/target/linux/generic/backport-6.18/434-v6.19-mtd-spinand-esmt-add-support-for-F50L1G41LC.patch b/target/linux/generic/backport-6.18/434-v6.19-mtd-spinand-esmt-add-support-for-F50L1G41LC.patch
+index 040f7aa..437107a 100644
+--- a/target/linux/generic/backport-6.18/434-v6.19-mtd-spinand-esmt-add-support-for-F50L1G41LC.patch
++++ b/target/linux/generic/backport-6.18/434-v6.19-mtd-spinand-esmt-add-support-for-F50L1G41LC.patch
+@@ -19,7 +19,7 @@ Signed-off-by: Miquel Raynal <miquel.raynal@bootlin.com>
+ 
+ --- a/drivers/mtd/nand/spi/core.c
+ +++ b/drivers/mtd/nand/spi/core.c
+-@@ -1245,6 +1245,7 @@ static const struct nand_ops spinand_ops
++@@ -1247,6 +1247,7 @@ static const struct nand_ops spinand_ops
+  static const struct spinand_manufacturer *spinand_manufacturers[] = {
+  	&alliancememory_spinand_manufacturer,
+  	&ato_spinand_manufacturer,
+diff --git a/target/linux/generic/backport-6.18/436-v7.3-mtd-spinand-add-support-for-HeYangTek-HYF1GQ4UDACAE.patch b/target/linux/generic/backport-6.18/436-v7.3-mtd-spinand-add-support-for-HeYangTek-HYF1GQ4UDACAE.patch
+index 4ac730c..b206f23 100644
+--- a/target/linux/generic/backport-6.18/436-v7.3-mtd-spinand-add-support-for-HeYangTek-HYF1GQ4UDACAE.patch
++++ b/target/linux/generic/backport-6.18/436-v7.3-mtd-spinand-add-support-for-HeYangTek-HYF1GQ4UDACAE.patch
+@@ -36,7 +36,7 @@ Signed-off-by: Miquel Raynal <miquel.raynal@bootlin.com>
+  obj-$(CONFIG_MTD_SPI_NAND) += spinand.o
+ --- a/drivers/mtd/nand/spi/core.c
+ +++ b/drivers/mtd/nand/spi/core.c
+-@@ -1250,6 +1250,7 @@ static const struct spinand_manufacturer
++@@ -1252,6 +1252,7 @@ static const struct spinand_manufacturer
+  	&fmsh_spinand_manufacturer,
+  	&foresee_spinand_manufacturer,
+  	&gigadevice_spinand_manufacturer,
+diff --git a/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch b/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch
+index 28b2091..848363a 100644
+--- a/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch
++++ b/target/linux/generic/backport-6.18/502-v7.3-smb-server-fix-signing-multi-iov-response.patch
+@@ -25,7 +25,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+ 
+ --- a/fs/smb/server/smb2pdu.c
+ +++ b/fs/smb/server/smb2pdu.c
+-@@ -9445,6 +9445,39 @@ int smb2_check_sign_req(struct ksmbd_wor
++@@ -9443,6 +9443,39 @@ int smb2_check_sign_req(struct ksmbd_wor
+  }
+  
+  /**
+@@ -65,7 +65,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+   * smb2_set_sign_rsp() - handler for rsp packet sign processing
+   * @work:   smb work containing notify command buffer
+   *
+-@@ -9454,18 +9487,13 @@ void smb2_set_sign_rsp(struct ksmbd_work
++@@ -9452,18 +9485,13 @@ void smb2_set_sign_rsp(struct ksmbd_work
+  	struct smb2_hdr *hdr;
+  	char signature[SMB2_HMACSHA256_SIZE];
+  	struct kvec *iov;
+@@ -86,7 +86,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+  
+  	ksmbd_sign_smb2_pdu(work->conn, work->sess->sess_key, iov, n_vec,
+  			    signature);
+-@@ -9544,7 +9572,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
++@@ -9542,7 +9570,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
+  	struct channel *chann;
+  	char signature[SMB2_CMACAES_SIZE];
+  	struct kvec *iov;
+@@ -95,7 +95,7 @@ Signed-off-by: Steve French <stfrench@microsoft.com>
+  	char *signing_key;
+  
+  	hdr = ksmbd_resp_buf_curr(work);
+-@@ -9566,12 +9594,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
++@@ -9564,12 +9592,7 @@ void smb3_set_sign_rsp(struct ksmbd_work
+  	hdr->Flags |= SMB2_FLAGS_SIGNED;
+  	memset(hdr->Signature, 0, SMB2_SIGNATURE_SIZE);
+  
+diff --git a/target/linux/generic/backport-6.18/706-02-v7.3-netfilter-flowtable-restore-ieee80211-forward-path.patch b/target/linux/generic/backport-6.18/706-02-v7.3-netfilter-flowtable-restore-ieee80211-forward-path.patch
+index 4763a9c..d6f983a 100644
+--- a/target/linux/generic/backport-6.18/706-02-v7.3-netfilter-flowtable-restore-ieee80211-forward-path.patch
++++ b/target/linux/generic/backport-6.18/706-02-v7.3-netfilter-flowtable-restore-ieee80211-forward-path.patch
+@@ -53,7 +53,7 @@ Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+  enum tc_setup_type {
+ --- a/net/mac80211/iface.c
+ +++ b/net/mac80211/iface.c
+-@@ -985,6 +985,13 @@ static int ieee80211_netdev_fill_forward
++@@ -1019,6 +1019,13 @@ static int ieee80211_netdev_fill_forward
+  	struct sta_info *sta;
+  	int ret = -ENOENT;
+  
+diff --git a/target/linux/generic/backport-6.18/785-v7.0-09-net-pcs-pcs-mtk-lynxi-pass-SGMIISYS-OF-node-to-PCS.patch b/target/linux/generic/backport-6.18/785-v7.0-09-net-pcs-pcs-mtk-lynxi-pass-SGMIISYS-OF-node-to-PCS.patch
+index db9f49e..f86a46b 100644
+--- a/target/linux/generic/backport-6.18/785-v7.0-09-net-pcs-pcs-mtk-lynxi-pass-SGMIISYS-OF-node-to-PCS.patch
++++ b/target/linux/generic/backport-6.18/785-v7.0-09-net-pcs-pcs-mtk-lynxi-pass-SGMIISYS-OF-node-to-PCS.patch
+@@ -51,7 +51,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  			break;
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -5062,7 +5062,6 @@ static int mtk_sgmii_init(struct mtk_eth
++@@ -5068,7 +5068,6 @@ static int mtk_sgmii_init(struct mtk_eth
+  {
+  	struct device_node *np;
+  	struct regmap *regmap;
+@@ -59,7 +59,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+  	int i;
+  
+  	for (i = 0; i < MTK_MAX_DEVS; i++) {
+-@@ -5071,18 +5070,16 @@ static int mtk_sgmii_init(struct mtk_eth
++@@ -5077,18 +5076,16 @@ static int mtk_sgmii_init(struct mtk_eth
+  			break;
+  
+  		regmap = syscon_node_to_regmap(np);
+diff --git a/target/linux/generic/backport-6.18/830-v7.0-hwmon-emc2305-Simplify-with-scoped-for-each-OF-child.patch b/target/linux/generic/backport-6.18/830-v7.0-hwmon-emc2305-Simplify-with-scoped-for-each-OF-child.patch
+index 98084ec..827c559 100644
+--- a/target/linux/generic/backport-6.18/830-v7.0-hwmon-emc2305-Simplify-with-scoped-for-each-OF-child.patch
++++ b/target/linux/generic/backport-6.18/830-v7.0-hwmon-emc2305-Simplify-with-scoped-for-each-OF-child.patch
+@@ -15,7 +15,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+ 
+ --- a/drivers/hwmon/emc2305.c
+ +++ b/drivers/hwmon/emc2305.c
+-@@ -606,7 +606,6 @@ static int emc2305_probe(struct i2c_clie
++@@ -608,7 +608,6 @@ static int emc2305_probe(struct i2c_clie
+  {
+  	struct i2c_adapter *adapter = client->adapter;
+  	struct device *dev = &client->dev;
+@@ -23,7 +23,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+  	struct emc2305_data *data;
+  	struct emc2305_platform_data *pdata;
+  	int vendor;
+-@@ -682,12 +681,10 @@ static int emc2305_probe(struct i2c_clie
++@@ -684,12 +683,10 @@ static int emc2305_probe(struct i2c_clie
+  		/* Parse and check for the available PWM child nodes */
+  		if (pwm_childs > 0) {
+  			i = 0;
+diff --git a/target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch b/target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch
+deleted file mode 100644
+index 04d61f6..0000000
+--- a/target/linux/generic/backport-6.18/856-02-v7.3-xhci-prevent-endpoint-recovery-after-roothub-disconnect.patch
++++ /dev/null
+@@ -1,70 +0,0 @@
+-From 042aad8d0db6607ac9789fc43b6221909bd6a3bc Mon Sep 17 00:00:00 2001
+-From: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Date: Thu, 6 Aug 2026 17:21:00 +0300
+-Subject: [PATCH 2/3] xhci: prevent endpoint recovery after roothub disconnect
+-
+-Prevent transfer retry and endpoint recovery if the device or its parent
+-disconnected from the roothub. Just like link error case.
+-
+-There is a suspicion some xHC controllers may stop processing endpoint
+-related commands after the last USB device disconnects from the host.
+-
+-Disconnect often causes transaction errors, xhci driver tries to (soft)
+-reset and restart the endpoint to recover it.
+-Hub driver again will cancel all pending URBs once disconnect is detected,
+-stopping the endpoint right after (soft) reset restarted it.
+-xHC controller sometimes fail to complete the stop endpoint command,
+-leading to driver timing out, and tearing down xhci
+-
+-Prevent extra endpoint (soft) reset after xhci driver is aware of the
+-parent roothub port disconnect.
+-
+-Tested-by: Xu Rao <raoxu@uniontech.com>
+-Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Link: https://patch.msgid.link/20260806142113.2436238-5-mathias.nyman@linux.intel.com
+-Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+----
+---- a/drivers/usb/host/xhci.h
+-+++ b/drivers/usb/host/xhci.h
+-@@ -1462,6 +1462,7 @@ struct xhci_port {
+- 	struct xhci_hub		*rhub;
+- 	struct xhci_port_cap	*port_cap;
+- 	unsigned int		link_inactive:1;
+-+	unsigned int		connected:1;
+- 	unsigned int		lpm_incapable:1;
+- 	unsigned long		resume_timestamp;
+- 	bool			rexit_active;
+---- a/drivers/usb/host/xhci-ring.c
+-+++ b/drivers/usb/host/xhci-ring.c
+-@@ -1001,14 +1001,16 @@ static int xhci_handle_halted_endpoint(s
+- 				struct xhci_td *td,
+- 				enum xhci_ep_reset_type reset_type)
+- {
+-+	struct xhci_port *rhub_port = ep->vdev->rhub_port;
+- 	unsigned int slot_id = ep->vdev->slot_id;
+- 	int err;
+- 
+- 	/*
+--	 * Avoid resetting endpoint if link is inactive. Can cause host hang.
+--	 * Device will be reset soon to recover the link so don't do anything
+-+	 * Avoid resetting endpoint if link is inactive or device disonnected.
+-+	 * Can cause host hang.
+-+	 * Device will be reset to recover an inactive link, so don't do anything
+- 	 */
+--	if (ep->vdev->rhub_port->link_inactive)
+-+	if (rhub_port->link_inactive || !rhub_port->connected)
+- 		return -ENODEV;
+- 
+- 	/* add td to cancelled list and let reset ep handler take care of it */
+-@@ -2068,8 +2070,10 @@ static void handle_port_status(struct xh
+- 	 * Tag broken links to avoid retries while hub driver sorts it out.
+- 	 * Link status is not relible while port is in reset.
+- 	 */
+--	if (!(portsc & PORT_RESET))
+-+	if (!(portsc & PORT_RESET)) {
+- 		port->link_inactive = (pls == XDEV_INACTIVE);
+-+		port->connected = !!(portsc & PORT_CONNECT);
+-+	}
+- 
+- 	if ((portsc & PORT_PLC) && (portsc & PORT_PLS_MASK) == XDEV_RESUME) {
+- 		xhci_dbg(xhci, "port resume event for port %d\n", port_id);
+diff --git a/target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch b/target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch
+deleted file mode 100644
+index b5256b8..0000000
+--- a/target/linux/generic/backport-6.18/856-03-v7.3-xhci-avoid-xhc-endpoint-changes-after-disconnect-or-link-error.patch
++++ /dev/null
+@@ -1,118 +0,0 @@
+-From 7e0ef4332ed9b70309fa1f22ec26a8c3c63686ea Mon Sep 17 00:00:00 2001
+-From: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Date: Thu, 6 Aug 2026 17:21:01 +0300
+-Subject: [PATCH 3/3] xhci: avoid xHC endpoint changes after disconnect or link
+- error.
+-
+-Avoid all extra endpoint state changes after the roothub link
+-is lost due to disconnect or link error, and endpoint is known
+-to be in a non-running state.
+-
+-Rapid endpoint state changes involving endpoint reset, restart, and
+-stopping the endpoint have caused xHC failures to complete stop
+-endpoint command. xhci driver sees this as a fatal flaw and tears
+-down xhci.
+-
+-These endpoint state changes are normally part of recovery from
+-transaction errors or URB cancel.
+-In this case recovery is not needed.
+-
+-Add an endpoint state called EP_DROP_PENDING.
+-Set ep->ep_state |= EP_DROP_PENDING when an endpoint is found in a
+-halted or stopped non-running state, and the roothub link is
+-lost. Prevent endpoint from restarting.
+-
+-URB cancel doesn't need to stop the endpoint if EP_DROP_PENDONG is set.
+-URBs can be given back directly.
+-Endpoint is, and will remain stopped until it's dropped.
+-
+-Tested-by: Xu Rao <raoxu@uniontech.com>
+-Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+-Link: https://patch.msgid.link/20260806142113.2436238-6-mathias.nyman@linux.intel.com
+-Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+-
+-Backported to 6.18: context only. This tree predates the BIT()
+-conversion of the endpoint state flags. No functional change from
+-upstream.
+----
+---- a/drivers/usb/host/xhci.c
+-+++ b/drivers/usb/host/xhci.c
+-@@ -1862,7 +1862,7 @@ static int xhci_urb_dequeue(struct usb_h
+- 	}
+- 
+- 	/* In this case no commands are pending but the endpoint is stopped */
+--	if (ep->ep_state & EP_CLEARING_TT) {
+-+	if (ep->ep_state & (EP_CLEARING_TT | EP_DROP_PENDING)) {
+- 		/* and cancelled TDs can be given back right away */
+- 		xhci_dbg(xhci, "Invalidating TDs instantly on slot %d ep %d in state 0x%x\n",
+- 				urb->dev->slot_id, ep_index, ep->ep_state);
+-@@ -4092,6 +4092,9 @@ static int xhci_discover_or_reset_device
+- 	ret = 0;
+- 
+- command_cleanup:
+-+	for (i = 0; i < EP_CTX_PER_DEV; i++)
+-+		virt_dev->eps[i].ep_state &= ~EP_DROP_PENDING;
+-+
+- 	xhci_free_command(xhci, reset_device_cmd);
+- 	return ret;
+- }
+---- a/drivers/usb/host/xhci.h
+-+++ b/drivers/usb/host/xhci.h
+-@@ -665,6 +665,7 @@ struct xhci_virt_ep {
+- #define EP_SOFT_CLEAR_TOGGLE	(1 << 7)
+- /* usb_hub_clear_tt_buffer is in progress */
+- #define EP_CLEARING_TT		(1 << 8)
+-+#define EP_DROP_PENDING		(1 << 9) /* port disconnect or link error, don't restart */
+- 	/* ----  Related to URB cancellation ---- */
+- 	struct list_head	cancelled_td_list;
+- 	struct xhci_hcd		*xhci;
+---- a/drivers/usb/host/xhci-ring.c
+-+++ b/drivers/usb/host/xhci-ring.c
+-@@ -560,8 +560,8 @@ void xhci_ring_ep_doorbell(struct xhci_h
+- 	 * pointer command pending because the device can choose to start any
+- 	 * stream once the endpoint is on the HW schedule.
+- 	 */
+--	if ((ep_state & EP_STOP_CMD_PENDING) || (ep_state & SET_DEQ_PENDING) ||
+--	    (ep_state & EP_HALTED) || (ep_state & EP_CLEARING_TT))
+-+	if (ep_state & (EP_STOP_CMD_PENDING | SET_DEQ_PENDING | EP_HALTED |
+-+			EP_CLEARING_TT | EP_DROP_PENDING))
+- 		return;
+- 
+- 	trace_xhci_ring_ep_doorbell(slot_id, DB_VALUE(ep_index, stream_id));
+-@@ -1010,8 +1010,10 @@ static int xhci_handle_halted_endpoint(s
+- 	 * Can cause host hang.
+- 	 * Device will be reset to recover an inactive link, so don't do anything
+- 	 */
+--	if (rhub_port->link_inactive || !rhub_port->connected)
+-+	if (rhub_port->link_inactive || !rhub_port->connected) {
+-+		ep->ep_state |= EP_DROP_PENDING;
+- 		return -ENODEV;
+-+	}
+- 
+- 	/* add td to cancelled list and let reset ep handler take care of it */
+- 	if (reset_type == EP_HARD_RESET) {
+-@@ -1081,6 +1083,13 @@ static int xhci_invalidate_cancelled_tds
+- 				  td->urb, td->urb->stream_id);
+- 			continue;
+- 		}
+-+
+-+		/* device disconnected or link error, ep will be dropped */
+-+		if (ep->ep_state & EP_DROP_PENDING) {
+-+			td->cancel_status = TD_CLEARED;
+-+			continue;
+-+		}
+-+
+- 		/*
+- 		 * If a ring stopped on the TD we need to cancel then we have to
+- 		 * move the xHC endpoint ring dequeue pointer past this TD.
+-@@ -1311,6 +1320,10 @@ reset_done:
+- 		}
+- 	}
+- 
+-+	/* link is inactive or disconnected, ep is not running and shouldn't be restarted */
+-+	if (ep->vdev->rhub_port->link_inactive || !ep->vdev->rhub_port->connected)
+-+		ep->ep_state |= EP_DROP_PENDING;
+-+
+- 	/* will queue a set TR deq if stopped on a cancelled, uncleared TD */
+- 	xhci_invalidate_cancelled_tds(ep);
+- 	ep->ep_state &= ~EP_STOP_CMD_PENDING;
+diff --git a/target/linux/generic/hack-6.18/301-01-mm-permit-to-declare-custom-execmem-alloc-free-funct.patch b/target/linux/generic/hack-6.18/301-01-mm-permit-to-declare-custom-execmem-alloc-free-funct.patch
+index ae0d490..241a803 100644
+--- a/target/linux/generic/hack-6.18/301-01-mm-permit-to-declare-custom-execmem-alloc-free-funct.patch
++++ b/target/linux/generic/hack-6.18/301-01-mm-permit-to-declare-custom-execmem-alloc-free-funct.patch
+@@ -26,7 +26,7 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
+  #endif
+ --- a/mm/execmem.c
+ +++ b/mm/execmem.c
+-@@ -463,7 +463,7 @@ static bool execmem_cache_free(void *ptr
++@@ -489,7 +489,7 @@ static bool execmem_cache_free(void *ptr
+  }
+  #endif /* CONFIG_ARCH_HAS_EXECMEM_ROX */
+  
+@@ -34,8 +34,8 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
+ +void *__weak arch_execmem_alloc(enum execmem_type type, size_t size)
+  {
+  	struct execmem_range *range = &execmem_info->ranges[type];
+- 	bool use_cache = range->flags & EXECMEM_ROX_CACHE;
+-@@ -496,7 +496,12 @@ void *execmem_alloc_rw(enum execmem_type
++ 	bool use_rox_cache = range->flags & EXECMEM_ROX_CACHE;
++@@ -525,7 +525,12 @@ void *execmem_alloc_rw(enum execmem_type
+  	return no_free_ptr(p);
+  }
+  
+@@ -49,7 +49,7 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
+  {
+  	/*
+  	 * This memory may be RO, and freeing RO memory in an interrupt is not
+-@@ -513,6 +518,11 @@ bool execmem_is_rox(enum execmem_type ty
++@@ -542,6 +547,11 @@ bool execmem_is_rox(enum execmem_type ty
+  	return !!(execmem_info->ranges[type].flags & EXECMEM_ROX_CACHE);
+  }
+  
+diff --git a/target/linux/generic/hack-6.18/499-LEGACY-block-partitions-populate-fwnode.patch b/target/linux/generic/hack-6.18/499-LEGACY-block-partitions-populate-fwnode.patch
+index f573da5..309487f 100644
+--- a/target/linux/generic/hack-6.18/499-LEGACY-block-partitions-populate-fwnode.patch
++++ b/target/linux/generic/hack-6.18/499-LEGACY-block-partitions-populate-fwnode.patch
+@@ -117,7 +117,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+ --- a/drivers/mmc/core/block.c
+ +++ b/drivers/mmc/core/block.c
+-@@ -2650,6 +2650,10 @@ static struct mmc_blk_data *mmc_blk_allo
++@@ -2651,6 +2651,10 @@ static struct mmc_blk_data *mmc_blk_allo
+  	if (area_type == MMC_BLK_DATA_AREA_MAIN)
+  		dev_set_drvdata(&card->dev, md);
+  	disk_fwnode = mmc_blk_get_partitions_node(parent, subname);
+diff --git a/target/linux/generic/hack-6.18/730-net-ethernet-mtk_eth_soc-add-hw-dump-for-forced-rese.patch b/target/linux/generic/hack-6.18/730-net-ethernet-mtk_eth_soc-add-hw-dump-for-forced-rese.patch
+index 6fb10b9..f4ec2fc 100644
+--- a/target/linux/generic/hack-6.18/730-net-ethernet-mtk_eth_soc-add-hw-dump-for-forced-rese.patch
++++ b/target/linux/generic/hack-6.18/730-net-ethernet-mtk_eth_soc-add-hw-dump-for-forced-rese.patch
+@@ -37,7 +37,7 @@ Signed-off-by: Bo-Cun Chen <bc-bocun.chen@mediatek.com>
+  		.glo_cfg	= 0x4604,
+  		.rst_idx	= 0x4608,
+  		.delay_irq	= 0x460c,
+-@@ -4215,6 +4218,56 @@ static void mtk_set_mcr_max_rx(struct mt
++@@ -4221,6 +4224,56 @@ static void mtk_set_mcr_max_rx(struct mt
+  		mtk_w32(mac->hw, mcr_new, MTK_MAC_MCR(mac->id));
+  }
+  
+@@ -94,7 +94,7 @@ Signed-off-by: Bo-Cun Chen <bc-bocun.chen@mediatek.com>
+  static void mtk_hw_reset(struct mtk_eth *eth)
+  {
+  	u32 val;
+-@@ -4699,6 +4752,8 @@ static void mtk_pending_work(struct work
++@@ -4705,6 +4758,8 @@ static void mtk_pending_work(struct work
+  	rtnl_lock();
+  	set_bit(MTK_RESETTING, &eth->state);
+  
+diff --git a/target/linux/generic/hack-6.18/739-net-ethernet-mtk_eth_soc-fix-offload-with-incompatible-.patch b/target/linux/generic/hack-6.18/739-net-ethernet-mtk_eth_soc-fix-offload-with-incompatible-.patch
+index b242a81..ed6e61f 100644
+--- a/target/linux/generic/hack-6.18/739-net-ethernet-mtk_eth_soc-fix-offload-with-incompatible-.patch
++++ b/target/linux/generic/hack-6.18/739-net-ethernet-mtk_eth_soc-fix-offload-with-incompatible-.patch
+@@ -41,7 +41,7 @@ Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -5118,6 +5118,35 @@ static u16 mtk_select_queue(struct net_d
++@@ -5124,6 +5124,35 @@ static u16 mtk_select_queue(struct net_d
+  	return queue;
+  }
+  
+@@ -77,7 +77,7 @@ Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+  static const struct ethtool_ops mtk_ethtool_ops = {
+  	.get_link_ksettings	= mtk_get_link_ksettings,
+  	.set_link_ksettings	= mtk_set_link_ksettings,
+-@@ -5157,6 +5186,9 @@ static const struct net_device_ops mtk_n
++@@ -5163,6 +5192,9 @@ static const struct net_device_ops mtk_n
+  	.ndo_bpf		= mtk_xdp,
+  	.ndo_xdp_xmit		= mtk_xdp_xmit,
+  	.ndo_select_queue	= mtk_select_queue,
+diff --git a/target/linux/generic/hack-6.18/800-GPIO-add-named-gpio-exports.patch b/target/linux/generic/hack-6.18/800-GPIO-add-named-gpio-exports.patch
+index c6d72ce..ca6e322 100644
+--- a/target/linux/generic/hack-6.18/800-GPIO-add-named-gpio-exports.patch
++++ b/target/linux/generic/hack-6.18/800-GPIO-add-named-gpio-exports.patch
+@@ -15,7 +15,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
+  
+  #include "gpiolib.h"
+  #include "gpiolib-of.h"
+-@@ -1302,3 +1304,65 @@ bool of_gpiochip_instance_match(struct g
++@@ -1317,3 +1319,65 @@ bool of_gpiochip_instance_match(struct g
+  
+  	return false;
+  }
+diff --git a/target/linux/generic/hack-6.18/835-drm_hdmi_helpers_out_of_core.patch b/target/linux/generic/hack-6.18/835-drm_hdmi_helpers_out_of_core.patch
+index ef0eab5..50ff05a 100644
+--- a/target/linux/generic/hack-6.18/835-drm_hdmi_helpers_out_of_core.patch
++++ b/target/linux/generic/hack-6.18/835-drm_hdmi_helpers_out_of_core.patch
+@@ -517,7 +517,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  /* CTA-861-H YCbCr 4:2:0 Video Data Block (CTA Y420VDB) */
+  static void parse_cta_y420vdb(struct drm_connector *connector,
+  			      const struct cea_db *db)
+-@@ -7216,281 +7203,6 @@ int drm_add_modes_noedid(struct drm_conn
++@@ -7218,281 +7205,6 @@ int drm_add_modes_noedid(struct drm_conn
+  }
+  EXPORT_SYMBOL(drm_add_modes_noedid);
+  
+diff --git a/target/linux/generic/hack-6.18/902-debloat_proc.patch b/target/linux/generic/hack-6.18/902-debloat_proc.patch
+index d5c1f8f..3bf7eda 100644
+--- a/target/linux/generic/hack-6.18/902-debloat_proc.patch
++++ b/target/linux/generic/hack-6.18/902-debloat_proc.patch
+@@ -135,7 +135,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	do {								\
+ --- a/ipc/msg.c
+ +++ b/ipc/msg.c
+-@@ -1370,6 +1370,9 @@ void __init msg_init(void)
++@@ -1374,6 +1374,9 @@ void __init msg_init(void)
+  {
+  	msg_init_ns(&init_ipc_ns);
+  
+@@ -235,7 +235,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	if (!pe)
+ --- a/mm/vmalloc.c
+ +++ b/mm/vmalloc.c
+-@@ -5155,6 +5155,9 @@ static int vmalloc_info_show(struct seq_
++@@ -5176,6 +5176,9 @@ static int vmalloc_info_show(struct seq_
+  
+  static int __init proc_vmalloc_init(void)
+  {
+@@ -342,7 +342,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+ --- a/net/ipv4/fib_trie.c
+ +++ b/net/ipv4/fib_trie.c
+-@@ -3024,11 +3024,13 @@ static const struct seq_operations fib_r
++@@ -3023,11 +3023,13 @@ static const struct seq_operations fib_r
+  
+  int __net_init fib_proc_init(struct net *net)
+  {
+@@ -358,7 +358,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  			fib_triestat_seq_show, NULL))
+  		goto out2;
+  
+-@@ -3039,17 +3041,21 @@ int __net_init fib_proc_init(struct net
++@@ -3038,17 +3040,21 @@ int __net_init fib_proc_init(struct net
+  	return 0;
+  
+  out3:
+diff --git a/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch b/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch
+index 5d59eb2..0ba3d17 100644
+--- a/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch
++++ b/target/linux/generic/hack-6.18/904-debloat_dma_buf.patch
+@@ -67,7 +67,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ +MODULE_LICENSE("GPL");
+ --- a/kernel/sched/core.c
+ +++ b/kernel/sched/core.c
+-@@ -4432,6 +4432,7 @@ int wake_up_state(struct task_struct *p,
++@@ -4451,6 +4451,7 @@ int wake_up_state(struct task_struct *p,
+  {
+  	return try_to_wake_up(p, state, 0);
+  }
+diff --git a/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch b/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch
+index 38482c8..d37f7cf 100644
+--- a/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch
++++ b/target/linux/generic/hack-6.18/950-silence-unused-variable-warnings.patch
+@@ -32,7 +32,7 @@ Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+  	mod##SNMP_UPD_PO_STATS((net)->mib.statname##_statistics, field, _val);\
+ --- a/net/ipv4/tcp_input.c
+ +++ b/net/ipv4/tcp_input.c
+-@@ -4018,6 +4018,12 @@ static u32 tcp_newly_delivered(struct so
++@@ -4027,6 +4027,12 @@ static u32 tcp_newly_delivered(struct so
+  	struct tcp_sock *tp = tcp_sk(sk);
+  	u32 delivered;
+  
+diff --git a/target/linux/generic/hack-6.18/967-39-fix-mtk-yt922x-tx-checksum-offload.patch b/target/linux/generic/hack-6.18/967-39-fix-mtk-yt922x-tx-checksum-offload.patch
+index e568b9b..4527dad 100644
+--- a/target/linux/generic/hack-6.18/967-39-fix-mtk-yt922x-tx-checksum-offload.patch
++++ b/target/linux/generic/hack-6.18/967-39-fix-mtk-yt922x-tx-checksum-offload.patch
+@@ -14,7 +14,7 @@ Signed-off-by: Shi Jiayang <shi05275@163.com>
+ ---
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -5139,7 +5139,8 @@ static netdev_features_t mtk_features_ch
++@@ -5145,7 +5145,8 @@ static netdev_features_t mtk_features_ch
+  		 * software before appending the tag, so ip_summed is no longer
+  		 * CHECKSUM_PARTIAL by the time this driver sees it.
+  		 */
+diff --git a/target/linux/generic/kernel-6.18 b/target/linux/generic/kernel-6.18
+index 3d5f0e5..fc72140 100644
+--- a/target/linux/generic/kernel-6.18
++++ b/target/linux/generic/kernel-6.18
+@@ -1,2 +1,2 @@
+-LINUX_VERSION-6.18 = .68
+-LINUX_KERNEL_HASH-6.18.68 = 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
++LINUX_VERSION-6.18 = .70
++LINUX_KERNEL_HASH-6.18.70 = 92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c
+diff --git a/target/linux/generic/pending-6.18/457-mmc-block-set-GENHD_FL_NVMEM.patch b/target/linux/generic/pending-6.18/457-mmc-block-set-GENHD_FL_NVMEM.patch
+index 97106b1..6506234 100644
+--- a/target/linux/generic/pending-6.18/457-mmc-block-set-GENHD_FL_NVMEM.patch
++++ b/target/linux/generic/pending-6.18/457-mmc-block-set-GENHD_FL_NVMEM.patch
+@@ -12,7 +12,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ 
+ --- a/drivers/mmc/core/block.c
+ +++ b/drivers/mmc/core/block.c
+-@@ -2615,6 +2615,7 @@ static struct mmc_blk_data *mmc_blk_allo
++@@ -2616,6 +2616,7 @@ static struct mmc_blk_data *mmc_blk_allo
+  	md->disk->major	= MMC_BLOCK_MAJOR;
+  	md->disk->minors = perdev_minors;
+  	md->disk->first_minor = devidx * perdev_minors;
+diff --git a/target/linux/generic/pending-6.18/460-mtd-cfi_cmdset_0002-no-erase_suspend.patch b/target/linux/generic/pending-6.18/460-mtd-cfi_cmdset_0002-no-erase_suspend.patch
+index ea61fdf..4757d21 100644
+--- a/target/linux/generic/pending-6.18/460-mtd-cfi_cmdset_0002-no-erase_suspend.patch
++++ b/target/linux/generic/pending-6.18/460-mtd-cfi_cmdset_0002-no-erase_suspend.patch
+@@ -14,7 +14,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/drivers/mtd/chips/cfi_cmdset_0002.c
+ +++ b/drivers/mtd/chips/cfi_cmdset_0002.c
+-@@ -921,7 +921,7 @@ static int get_chip(struct map_info *map
++@@ -922,7 +922,7 @@ static int get_chip(struct map_info *map
+  		return 0;
+  
+  	case FL_ERASING:
+diff --git a/target/linux/generic/pending-6.18/461-mtd-cfi_cmdset_0002-add-buffer-write-cmd-timeout.patch b/target/linux/generic/pending-6.18/461-mtd-cfi_cmdset_0002-add-buffer-write-cmd-timeout.patch
+index 119e490..5e16698 100644
+--- a/target/linux/generic/pending-6.18/461-mtd-cfi_cmdset_0002-add-buffer-write-cmd-timeout.patch
++++ b/target/linux/generic/pending-6.18/461-mtd-cfi_cmdset_0002-add-buffer-write-cmd-timeout.patch
+@@ -7,7 +7,7 @@ Signed-off-by: George Kashperko <george@znau.edu.ua>
+  1 file changed, 1 insertion(+)
+ --- a/drivers/mtd/chips/cfi_cmdset_0002.c
+ +++ b/drivers/mtd/chips/cfi_cmdset_0002.c
+-@@ -2063,6 +2063,7 @@ static int __xipram do_write_buffer(stru
++@@ -2064,6 +2064,7 @@ static int __xipram do_write_buffer(stru
+  
+  	/* Write Buffer Load */
+  	map_write(map, CMD(0x25), cmd_adr);
+diff --git a/target/linux/generic/pending-6.18/487-mtd-spinand-Add-support-for-Etron-EM73D044VCx.patch b/target/linux/generic/pending-6.18/487-mtd-spinand-Add-support-for-Etron-EM73D044VCx.patch
+index 13f1027..7c3de6d 100644
+--- a/target/linux/generic/pending-6.18/487-mtd-spinand-Add-support-for-Etron-EM73D044VCx.patch
++++ b/target/linux/generic/pending-6.18/487-mtd-spinand-Add-support-for-Etron-EM73D044VCx.patch
+@@ -50,7 +50,7 @@ Submitted-by: Daniel Danzberger <daniel@dd-wrt.com>
+  obj-$(CONFIG_MTD_SPI_NAND) += spinand.o
+ --- a/drivers/mtd/nand/spi/core.c
+ +++ b/drivers/mtd/nand/spi/core.c
+-@@ -1247,6 +1247,7 @@ static const struct spinand_manufacturer
++@@ -1249,6 +1249,7 @@ static const struct spinand_manufacturer
+  	&ato_spinand_manufacturer,
+  	&esmt_8c_spinand_manufacturer,
+  	&esmt_c8_spinand_manufacturer,
+diff --git a/target/linux/generic/pending-6.18/630-packet_socket_type.patch b/target/linux/generic/pending-6.18/630-packet_socket_type.patch
+index 52b4d57..845bfc1 100644
+--- a/target/linux/generic/pending-6.18/630-packet_socket_type.patch
++++ b/target/linux/generic/pending-6.18/630-packet_socket_type.patch
+@@ -71,7 +71,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	if (!net_eq(dev_net(dev), sock_net(sk)))
+  		goto drop;
+  
+-@@ -2293,12 +2295,12 @@ static int tpacket_rcv(struct sk_buff *s
++@@ -2294,12 +2296,12 @@ static int tpacket_rcv(struct sk_buff *s
+  	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h2)) != 32);
+  	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h3)) != 48);
+  
+@@ -87,7 +87,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	if (!net_eq(dev_net(dev), sock_net(sk)))
+  		goto drop;
+  
+-@@ -3462,6 +3464,7 @@ static int packet_create(struct net *net
++@@ -3461,6 +3463,7 @@ static int packet_create(struct net *net
+  	mutex_init(&po->pg_vec_lock);
+  	po->rollover = NULL;
+  	po->prot_hook.func = packet_rcv;
+@@ -95,7 +95,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+  	if (sock->type == SOCK_PACKET)
+  		po->prot_hook.func = packet_rcv_spkt;
+-@@ -4130,6 +4133,16 @@ packet_setsockopt(struct socket *sock, i
++@@ -4129,6 +4132,16 @@ packet_setsockopt(struct socket *sock, i
+  		packet_sock_flag_set(po, PACKET_SOCK_QDISC_BYPASS, val);
+  		return 0;
+  	}
+@@ -112,7 +112,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	default:
+  		return -ENOPROTOOPT;
+  	}
+-@@ -4192,6 +4205,13 @@ static int packet_getsockopt(struct sock
++@@ -4191,6 +4204,13 @@ static int packet_getsockopt(struct sock
+  	case PACKET_COPY_THRESH:
+  		val = READ_ONCE(pkt_sk(sk)->copy_thresh);
+  		break;
+diff --git a/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch b/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch
+index 2704f7e..9962d11 100644
+--- a/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch
++++ b/target/linux/generic/pending-6.18/670-ipv6-allow-rejecting-with-source-address-failed-policy.patch
+@@ -66,7 +66,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  static void rt_fibinfo_free(struct rtable __rcu **rtp)
+ --- a/net/ipv4/fib_trie.c
+ +++ b/net/ipv4/fib_trie.c
+-@@ -2771,6 +2771,7 @@ static const char *const rtn_type_names[
++@@ -2770,6 +2770,7 @@ static const char *const rtn_type_names[
+  	[RTN_THROW] = "THROW",
+  	[RTN_NAT] = "NAT",
+  	[RTN_XRESOLVE] = "XRESOLVE",
+@@ -157,7 +157,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	case RTN_THROW:
+  	case RTN_UNREACHABLE:
+  	default:
+-@@ -4659,6 +4678,17 @@ static int ip6_pkt_prohibit_out(struct n
++@@ -4661,6 +4680,17 @@ static int ip6_pkt_prohibit_out(struct n
+  	return ip6_pkt_drop(skb, ICMPV6_ADM_PROHIBITED, IPSTATS_MIB_OUTNOROUTES);
+  }
+  
+@@ -175,7 +175,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  /*
+   *	Allocate a dst for local (unicast / anycast) address.
+   */
+-@@ -5217,7 +5247,8 @@ static int rtm_to_fib6_config(struct sk_
++@@ -5219,7 +5249,8 @@ static int rtm_to_fib6_config(struct sk_
+  	if (rtm->rtm_type == RTN_UNREACHABLE ||
+  	    rtm->rtm_type == RTN_BLACKHOLE ||
+  	    rtm->rtm_type == RTN_PROHIBIT ||
+@@ -185,7 +185,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  		cfg->fc_flags |= RTF_REJECT;
+  
+  	if (rtm->rtm_type == RTN_LOCAL)
+-@@ -6497,6 +6528,8 @@ static int ip6_route_dev_notify(struct n
++@@ -6499,6 +6530,8 @@ static int ip6_route_dev_notify(struct n
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  		net->ipv6.ip6_prohibit_entry->dst.dev = dev;
+  		net->ipv6.ip6_prohibit_entry->rt6i_idev = in6_dev_get(dev);
+@@ -194,7 +194,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  		net->ipv6.ip6_blk_hole_entry->dst.dev = dev;
+  		net->ipv6.ip6_blk_hole_entry->rt6i_idev = in6_dev_get(dev);
+  #endif
+-@@ -6508,6 +6541,7 @@ static int ip6_route_dev_notify(struct n
++@@ -6510,6 +6543,7 @@ static int ip6_route_dev_notify(struct n
+  		in6_dev_put_clear(&net->ipv6.ip6_null_entry->rt6i_idev);
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  		in6_dev_put_clear(&net->ipv6.ip6_prohibit_entry->rt6i_idev);
+@@ -202,7 +202,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  		in6_dev_put_clear(&net->ipv6.ip6_blk_hole_entry->rt6i_idev);
+  #endif
+  	}
+-@@ -6703,6 +6737,8 @@ static int __net_init ip6_route_net_init
++@@ -6705,6 +6739,8 @@ static int __net_init ip6_route_net_init
+  
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  	net->ipv6.fib6_has_custom_rules = false;
+@@ -211,7 +211,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	net->ipv6.ip6_prohibit_entry = kmemdup(&ip6_prohibit_entry_template,
+  					       sizeof(*net->ipv6.ip6_prohibit_entry),
+  					       GFP_KERNEL);
+-@@ -6713,11 +6749,21 @@ static int __net_init ip6_route_net_init
++@@ -6715,11 +6751,21 @@ static int __net_init ip6_route_net_init
+  			 ip6_template_metrics, true);
+  	INIT_LIST_HEAD(&net->ipv6.ip6_prohibit_entry->dst.rt_uncached);
+  
+@@ -234,7 +234,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	net->ipv6.ip6_blk_hole_entry->dst.ops = &net->ipv6.ip6_dst_ops;
+  	dst_init_metrics(&net->ipv6.ip6_blk_hole_entry->dst,
+  			 ip6_template_metrics, true);
+-@@ -6744,6 +6790,8 @@ out:
++@@ -6746,6 +6792,8 @@ out:
+  	return ret;
+  
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+@@ -243,7 +243,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  out_ip6_prohibit_entry:
+  	kfree(net->ipv6.ip6_prohibit_entry);
+  out_ip6_null_entry:
+-@@ -6763,6 +6811,7 @@ static void __net_exit ip6_route_net_exi
++@@ -6765,6 +6813,7 @@ static void __net_exit ip6_route_net_exi
+  	kfree(net->ipv6.ip6_null_entry);
+  #ifdef CONFIG_IPV6_MULTIPLE_TABLES
+  	kfree(net->ipv6.ip6_prohibit_entry);
+@@ -251,7 +251,7 @@ Signed-off-by: Jonas Gorski <jogo@openwrt.org>
+  	kfree(net->ipv6.ip6_blk_hole_entry);
+  #endif
+  	dst_entries_destroy(&net->ipv6.ip6_dst_ops);
+-@@ -6846,6 +6895,9 @@ void __init ip6_route_init_special_entri
++@@ -6848,6 +6897,9 @@ void __init ip6_route_init_special_entri
+  	init_net.ipv6.ip6_prohibit_entry->rt6i_idev = in6_dev_get(init_net.loopback_dev);
+  	init_net.ipv6.ip6_blk_hole_entry->dst.dev = init_net.loopback_dev;
+  	init_net.ipv6.ip6_blk_hole_entry->rt6i_idev = in6_dev_get(init_net.loopback_dev);
+diff --git a/target/linux/generic/pending-6.18/702-net-ethernet-mtk_eth_soc-enable-threaded-NAPI.patch b/target/linux/generic/pending-6.18/702-net-ethernet-mtk_eth_soc-enable-threaded-NAPI.patch
+index c07e376..7444f4f 100644
+--- a/target/linux/generic/pending-6.18/702-net-ethernet-mtk_eth_soc-enable-threaded-NAPI.patch
++++ b/target/linux/generic/pending-6.18/702-net-ethernet-mtk_eth_soc-enable-threaded-NAPI.patch
+@@ -10,7 +10,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -5347,6 +5347,8 @@ static int mtk_probe(struct platform_dev
++@@ -5353,6 +5353,8 @@ static int mtk_probe(struct platform_dev
+  		dev_err(eth->dev, "failed to allocated dummy device\n");
+  		goto err_unreg_netdev;
+  	}
+diff --git a/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch b/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch
+index 55c5c07..ca03966 100644
+--- a/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch
++++ b/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch
+@@ -158,7 +158,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ +}
+ --- a/net/bridge/br_private.h
+ +++ b/net/bridge/br_private.h
+-@@ -1998,6 +1998,19 @@ struct nf_br_ops {
++@@ -1999,6 +1999,19 @@ struct nf_br_ops {
+  };
+  extern const struct nf_br_ops __rcu *nf_br_ops;
+  
+diff --git a/target/linux/generic/pending-6.18/732-03-net-ethernet-mtk_eth_soc-optimize-dma-ring-address-i.patch b/target/linux/generic/pending-6.18/732-03-net-ethernet-mtk_eth_soc-optimize-dma-ring-address-i.patch
+index 3f732ef..a15ecfb 100644
+--- a/target/linux/generic/pending-6.18/732-03-net-ethernet-mtk_eth_soc-optimize-dma-ring-address-i.patch
++++ b/target/linux/generic/pending-6.18/732-03-net-ethernet-mtk_eth_soc-optimize-dma-ring-address-i.patch
+@@ -158,7 +158,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		mtk_tx_unmap(eth, tx_buf, NULL, false);
+  
+  		htxd->txd3 = TX_DMA_LS0 | TX_DMA_OWNER_CPU;
+-@@ -2258,7 +2263,7 @@ static int mtk_poll_rx(struct napi_struc
++@@ -2264,7 +2269,7 @@ static int mtk_poll_rx(struct napi_struc
+  			goto rx_done;
+  
+  		idx = NEXT_DESP_IDX(ring->calc_idx, ring->dma_size);
+@@ -167,7 +167,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		data = ring->data[idx];
+  
+  		if (!mtk_rx_get_desc(eth, &trxd, rxd))
+-@@ -2525,7 +2530,7 @@ static int mtk_poll_tx_qdma(struct mtk_e
++@@ -2531,7 +2536,7 @@ static int mtk_poll_tx_qdma(struct mtk_e
+  			break;
+  
+  		tx_buf = mtk_desc_to_tx_buf(ring, desc,
+@@ -176,7 +176,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		if (!tx_buf->data)
+  			break;
+  
+-@@ -2576,7 +2581,7 @@ static int mtk_poll_tx_pdma(struct mtk_e
++@@ -2582,7 +2587,7 @@ static int mtk_poll_tx_pdma(struct mtk_e
+  		}
+  		mtk_tx_unmap(eth, tx_buf, &bq, true);
+  
+@@ -185,7 +185,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		ring->last_free = desc;
+  		atomic_inc(&ring->free_count);
+  
+-@@ -2694,7 +2699,7 @@ static int mtk_tx_alloc(struct mtk_eth *
++@@ -2700,7 +2705,7 @@ static int mtk_tx_alloc(struct mtk_eth *
+  {
+  	const struct mtk_soc_data *soc = eth->soc;
+  	struct mtk_tx_ring *ring = &eth->tx_ring;
+@@ -194,7 +194,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	struct mtk_tx_dma_v2 *txd;
+  	int ring_size;
+  	u32 ofs, val;
+-@@ -2734,7 +2739,7 @@ static int mtk_tx_alloc(struct mtk_eth *
++@@ -2740,7 +2745,7 @@ static int mtk_tx_alloc(struct mtk_eth *
+  	 * descriptors in ring->dma_pdma.
+  	 */
+  	if (!MTK_HAS_CAPS(soc->caps, MTK_QDMA)) {
+@@ -203,7 +203,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  						    &ring->phys_pdma, GFP_KERNEL);
+  		if (!ring->dma_pdma)
+  			goto no_tx_mem;
+-@@ -2749,7 +2754,7 @@ static int mtk_tx_alloc(struct mtk_eth *
++@@ -2755,7 +2760,7 @@ static int mtk_tx_alloc(struct mtk_eth *
+  	atomic_set(&ring->free_count, ring_size - 2);
+  	ring->next_free = ring->dma;
+  	ring->last_free = (void *)txd;
+@@ -212,7 +212,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	ring->thresh = MAX_SKB_FRAGS;
+  
+  	/* make sure that all changes to the dma ring are flushed before we
+-@@ -2761,7 +2766,7 @@ static int mtk_tx_alloc(struct mtk_eth *
++@@ -2767,7 +2772,7 @@ static int mtk_tx_alloc(struct mtk_eth *
+  		mtk_w32(eth, ring->phys, soc->reg_map->qdma.ctx_ptr);
+  		mtk_w32(eth, ring->phys, soc->reg_map->qdma.dtx_ptr);
+  		mtk_w32(eth,
+@@ -221,7 +221,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  			soc->reg_map->qdma.crx_ptr);
+  		mtk_w32(eth, ring->last_free_ptr, soc->reg_map->qdma.drx_ptr);
+  
+-@@ -2798,7 +2803,6 @@ no_tx_mem:
++@@ -2804,7 +2809,6 @@ no_tx_mem:
+  
+  static void mtk_tx_clean(struct mtk_eth *eth)
+  {
+@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	struct mtk_tx_ring *ring = &eth->tx_ring;
+  	int i;
+  
+-@@ -2810,14 +2814,14 @@ static void mtk_tx_clean(struct mtk_eth
++@@ -2816,14 +2820,14 @@ static void mtk_tx_clean(struct mtk_eth
+  	}
+  
+  	if (ring->dma) {
+@@ -246,7 +246,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  				  ring->dma_pdma, ring->phys_pdma);
+  		ring->dma_pdma = NULL;
+  	}
+-@@ -2866,7 +2870,7 @@ static int mtk_rx_alloc(struct mtk_eth *
++@@ -2872,7 +2876,7 @@ static int mtk_rx_alloc(struct mtk_eth *
+  	}
+  
+  	ring->dma = mtk_dma_ring_alloc(eth,
+@@ -255,7 +255,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  				       &ring->phys,
+  				       rx_flag == MTK_RX_FLAGS_NORMAL);
+  	if (!ring->dma)
+-@@ -2877,7 +2881,7 @@ static int mtk_rx_alloc(struct mtk_eth *
++@@ -2883,7 +2887,7 @@ static int mtk_rx_alloc(struct mtk_eth *
+  		dma_addr_t dma_addr;
+  		void *data;
+  
+@@ -264,7 +264,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		if (ring->page_pool) {
+  			data = mtk_page_pool_get_buff(ring->page_pool,
+  						      &dma_addr, GFP_KERNEL);
+-@@ -2968,7 +2972,7 @@ static void mtk_rx_clean(struct mtk_eth
++@@ -2974,7 +2978,7 @@ static void mtk_rx_clean(struct mtk_eth
+  			if (!ring->data[i])
+  				continue;
+  
+@@ -273,7 +273,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  			if (!rxd->rxd1)
+  				continue;
+  
+-@@ -2984,7 +2988,7 @@ static void mtk_rx_clean(struct mtk_eth
++@@ -2990,7 +2994,7 @@ static void mtk_rx_clean(struct mtk_eth
+  	}
+  
+  	if (ring->dma) {
+@@ -282,7 +282,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  				  ring->dma, ring->phys, in_sram);
+  		ring->dma = NULL;
+  	}
+-@@ -3354,7 +3358,7 @@ static void mtk_dma_free(struct mtk_eth
++@@ -3360,7 +3364,7 @@ static void mtk_dma_free(struct mtk_eth
+  	}
+  
+  	if (eth->scratch_ring) {
+@@ -291,7 +291,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  				  eth->scratch_ring, eth->phy_scratch_ring,
+  				  true);
+  		eth->scratch_ring = NULL;
+-@@ -5459,6 +5463,9 @@ static void mtk_remove(struct platform_d
++@@ -5465,6 +5469,9 @@ static void mtk_remove(struct platform_d
+  	mtk_mdio_cleanup(eth);
+  }
+  
+@@ -301,7 +301,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  static const struct mtk_soc_data mt2701_data = {
+  	.reg_map = &mtk_reg_map,
+  	.caps = MT7623_CAPS | MTK_HWLRO,
+-@@ -5467,14 +5474,14 @@ static const struct mtk_soc_data mt2701_
++@@ -5473,14 +5480,14 @@ static const struct mtk_soc_data mt2701_
+  	.required_pctl = true,
+  	.version = 1,
+  	.tx = {
+@@ -318,7 +318,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+  		.dma_size = MTK_DMA_SIZE(2K),
+-@@ -5495,14 +5502,14 @@ static const struct mtk_soc_data mt7621_
++@@ -5501,14 +5508,14 @@ static const struct mtk_soc_data mt7621_
+  	.hash_offset = 2,
+  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+  	.tx = {
+@@ -335,7 +335,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+  		.dma_size = MTK_DMA_SIZE(2K),
+-@@ -5525,14 +5532,14 @@ static const struct mtk_soc_data mt7622_
++@@ -5531,14 +5538,14 @@ static const struct mtk_soc_data mt7622_
+  	.has_accounting = true,
+  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+  	.tx = {
+@@ -352,7 +352,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+  		.dma_size = MTK_DMA_SIZE(2K),
+-@@ -5554,14 +5561,14 @@ static const struct mtk_soc_data mt7623_
++@@ -5560,14 +5567,14 @@ static const struct mtk_soc_data mt7623_
+  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+  	.disable_pll_modes = true,
+  	.tx = {
+@@ -369,7 +369,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+  		.dma_size = MTK_DMA_SIZE(2K),
+-@@ -5580,14 +5587,14 @@ static const struct mtk_soc_data mt7629_
++@@ -5586,14 +5593,14 @@ static const struct mtk_soc_data mt7629_
+  	.has_accounting = true,
+  	.version = 1,
+  	.tx = {
+@@ -386,7 +386,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+  		.dma_size = MTK_DMA_SIZE(2K),
+-@@ -5610,14 +5617,14 @@ static const struct mtk_soc_data mt7981_
++@@ -5616,14 +5623,14 @@ static const struct mtk_soc_data mt7981_
+  	.has_accounting = true,
+  	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
+  	.tx = {
+@@ -403,7 +403,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID_V2,
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+-@@ -5640,14 +5647,14 @@ static const struct mtk_soc_data mt7986_
++@@ -5646,14 +5653,14 @@ static const struct mtk_soc_data mt7986_
+  	.has_accounting = true,
+  	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
+  	.tx = {
+@@ -420,7 +420,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID_V2,
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+-@@ -5670,14 +5677,14 @@ static const struct mtk_soc_data mt7988_
++@@ -5676,14 +5683,14 @@ static const struct mtk_soc_data mt7988_
+  	.has_accounting = true,
+  	.foe_entry_size = MTK_FOE_ENTRY_V3_SIZE,
+  	.tx = {
+@@ -437,7 +437,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.irq_done_mask = MTK_RX_DONE_INT_V2,
+  		.dma_l4_valid = RX_DMA_L4_VALID_V2,
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN_V2,
+-@@ -5694,13 +5701,13 @@ static const struct mtk_soc_data rt5350_
++@@ -5700,13 +5707,13 @@ static const struct mtk_soc_data rt5350_
+  	.required_pctl = false,
+  	.version = 1,
+  	.tx = {
+diff --git a/target/linux/generic/pending-6.18/733-01-net-ethernet-mtk_eth_soc-use-napi_build_skb.patch b/target/linux/generic/pending-6.18/733-01-net-ethernet-mtk_eth_soc-use-napi_build_skb.patch
+index 3905f3d..15facbe 100644
+--- a/target/linux/generic/pending-6.18/733-01-net-ethernet-mtk_eth_soc-use-napi_build_skb.patch
++++ b/target/linux/generic/pending-6.18/733-01-net-ethernet-mtk_eth_soc-use-napi_build_skb.patch
+@@ -10,7 +10,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -2479,7 +2479,7 @@ static int mtk_poll_rx(struct napi_struc
++@@ -2485,7 +2485,7 @@ static int mtk_poll_rx(struct napi_struc
+  			if (ret != XDP_PASS)
+  				goto skip_rx;
+  
+@@ -19,7 +19,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  			if (unlikely(!skb)) {
+  				page_pool_put_full_page(ring->page_pool,
+  							page, true);
+-@@ -2520,7 +2520,7 @@ static int mtk_poll_rx(struct napi_struc
++@@ -2526,7 +2526,7 @@ static int mtk_poll_rx(struct napi_struc
+  			dma_unmap_single(eth->dma_dev, ((u64)trxd.rxd1 | addr64),
+  					 ring->buf_size, DMA_FROM_DEVICE);
+  
+diff --git a/target/linux/generic/pending-6.18/734-net-ethernet-mediatek-enlarge-DMA-reserve-buffer.patch b/target/linux/generic/pending-6.18/734-net-ethernet-mediatek-enlarge-DMA-reserve-buffer.patch
+index f1e3840..6410d32 100644
+--- a/target/linux/generic/pending-6.18/734-net-ethernet-mediatek-enlarge-DMA-reserve-buffer.patch
++++ b/target/linux/generic/pending-6.18/734-net-ethernet-mediatek-enlarge-DMA-reserve-buffer.patch
+@@ -25,7 +25,7 @@ Signed-off-by: Chad Monroe <chad@monroe.io>
+  /* QDMA Flow Control Register */
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -3679,12 +3679,14 @@ static int mtk_start_dma(struct mtk_eth
++@@ -3685,12 +3685,14 @@ static int mtk_start_dma(struct mtk_eth
+  		       MTK_TX_BT_32DWORDS | MTK_NDP_CO_PRO |
+  		       MTK_RX_2B_OFFSET | MTK_TX_WB_DDONE;
+  
+diff --git a/target/linux/generic/pending-6.18/737-09-net-ethernet-mtk_eth_soc-improve-probe-deferal.patch b/target/linux/generic/pending-6.18/737-09-net-ethernet-mtk_eth_soc-improve-probe-deferal.patch
+index d056af5..bf5bb64 100644
+--- a/target/linux/generic/pending-6.18/737-09-net-ethernet-mtk_eth_soc-improve-probe-deferal.patch
++++ b/target/linux/generic/pending-6.18/737-09-net-ethernet-mtk_eth_soc-improve-probe-deferal.patch
+@@ -18,7 +18,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -5052,17 +5052,6 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5058,17 +5058,6 @@ static int mtk_add_mac(struct mtk_eth *e
+  	mac->hw = eth;
+  	mac->of_node = np;
+  
+@@ -36,7 +36,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	memset(mac->hwlro_ip, 0, sizeof(mac->hwlro_ip));
+  	mac->hwlro_ip_cnt = 0;
+  
+-@@ -5218,6 +5207,26 @@ free_netdev:
++@@ -5224,6 +5213,26 @@ free_netdev:
+  	return err;
+  }
+  
+@@ -63,7 +63,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  void mtk_eth_set_dma_device(struct mtk_eth *eth, struct device *dma_dev)
+  {
+  	struct net_device *dev, *tmp;
+-@@ -5477,6 +5486,28 @@ static int mtk_probe(struct platform_dev
++@@ -5483,6 +5492,28 @@ static int mtk_probe(struct platform_dev
+  		}
+  	}
+  
+diff --git a/target/linux/generic/pending-6.18/737-10-net-ethernet-mtk_eth_soc-add-paths-and-SerDes-modes-.patch b/target/linux/generic/pending-6.18/737-10-net-ethernet-mtk_eth_soc-add-paths-and-SerDes-modes-.patch
+index 4dc8f95..d2efc48 100644
+--- a/target/linux/generic/pending-6.18/737-10-net-ethernet-mtk_eth_soc-add-paths-and-SerDes-modes-.patch
++++ b/target/linux/generic/pending-6.18/737-10-net-ethernet-mtk_eth_soc-add-paths-and-SerDes-modes-.patch
+@@ -275,7 +275,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.mac_config = mtk_mac_config,
+  	.mac_finish = mtk_mac_finish,
+  	.mac_link_down = mtk_mac_link_down,
+-@@ -5011,6 +5044,31 @@ static const struct net_device_ops mtk_n
++@@ -5017,6 +5050,31 @@ static const struct net_device_ops mtk_n
+  	.ndo_select_queue	= mtk_select_queue,
+  };
+  
+@@ -307,7 +307,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  static int mtk_add_mac(struct mtk_eth *eth, struct device_node *np)
+  {
+  	const struct phylink_mac_ops *mac_ops = &mtk_phylink_ops;
+-@@ -5018,7 +5076,7 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5024,7 +5082,7 @@ static int mtk_add_mac(struct mtk_eth *e
+  	phy_interface_t phy_mode;
+  	struct phylink *phylink;
+  	struct mtk_mac *mac;
+@@ -316,7 +316,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	int txqs = 1;
+  	u32 val;
+  
+-@@ -5089,6 +5147,8 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5095,6 +5153,8 @@ static int mtk_add_mac(struct mtk_eth *e
+  	/* LPI above 1 Gbps is not supported */
+  	mac->phylink_config.lpi_capabilities = MAC_100FD | MAC_1000FD;
+  	mac->phylink_config.lpi_timer_default = 1000;
+@@ -325,7 +325,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	/* MT7623 gmac0 is now missing its speed-specific PLL configuration
+  	 * in its .mac_config method (since state->speed is not valid there.
+-@@ -5119,13 +5179,52 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5125,13 +5185,52 @@ static int mtk_add_mac(struct mtk_eth *e
+  
+  	if (MTK_HAS_CAPS(mac->hw->soc->caps, MTK_SGMII)) {
+  		__set_bit(PHY_INTERFACE_MODE_SGMII,
+@@ -381,7 +381,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	if (mtk_is_netsys_v3_or_greater(mac->hw) &&
+  	    MTK_HAS_CAPS(mac->hw->soc->caps, MTK_ESW) &&
+  	    id == MTK_GMAC1_ID) {
+-@@ -5135,6 +5234,14 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5141,6 +5240,14 @@ static int mtk_add_mac(struct mtk_eth *e
+  		phy_interface_zero(mac->phylink_config.supported_interfaces);
+  		__set_bit(PHY_INTERFACE_MODE_INTERNAL,
+  			  mac->phylink_config.supported_interfaces);
+@@ -396,7 +396,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	}
+  
+  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628))
+-@@ -5145,6 +5252,23 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5151,6 +5258,23 @@ static int mtk_add_mac(struct mtk_eth *e
+  		__set_bit(PHY_INTERFACE_MODE_INTERNAL,
+  			  mac->phylink_config.supported_interfaces);
+  
+@@ -420,7 +420,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	/* LPI wake-up timing is only verified on MTK_GMAC_EEE SoCs */
+  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_GMAC_EEE)) {
+  		phy_interface_copy(mac->phylink_config.lpi_interfaces,
+-@@ -5167,23 +5291,6 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5173,23 +5297,6 @@ static int mtk_add_mac(struct mtk_eth *e
+  
+  	mac->phylink = phylink;
+  
+@@ -444,7 +444,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628))
+  		eth->netdev[id]->max_mtu = MTK_MAX_RX_LENGTH - MTK_RX_ETH_HLEN;
+  	else
+-@@ -5377,7 +5484,8 @@ static int mtk_probe(struct platform_dev
++@@ -5383,7 +5490,8 @@ static int mtk_probe(struct platform_dev
+  			regmap_write(cci, 0, 3);
+  	}
+  
+diff --git a/target/linux/generic/pending-6.18/738-01-net-ethernet-mtk_eth_soc-reduce-rx-ring-size-for-older.patch b/target/linux/generic/pending-6.18/738-01-net-ethernet-mtk_eth_soc-reduce-rx-ring-size-for-older.patch
+index 3ca5ce7..633d8cb 100644
+--- a/target/linux/generic/pending-6.18/738-01-net-ethernet-mtk_eth_soc-reduce-rx-ring-size-for-older.patch
++++ b/target/linux/generic/pending-6.18/738-01-net-ethernet-mtk_eth_soc-reduce-rx-ring-size-for-older.patch
+@@ -30,7 +30,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -5773,7 +5773,7 @@ static const struct mtk_soc_data mt2701_
++@@ -5779,7 +5779,7 @@ static const struct mtk_soc_data mt2701_
+  		DESC_SIZE(struct mtk_rx_dma),
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+@@ -39,7 +39,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+  	},
+-@@ -5801,7 +5801,7 @@ static const struct mtk_soc_data mt7621_
++@@ -5807,7 +5807,7 @@ static const struct mtk_soc_data mt7621_
+  		DESC_SIZE(struct mtk_rx_dma),
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+@@ -48,7 +48,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+  	},
+-@@ -5831,7 +5831,7 @@ static const struct mtk_soc_data mt7622_
++@@ -5837,7 +5837,7 @@ static const struct mtk_soc_data mt7622_
+  		DESC_SIZE(struct mtk_rx_dma),
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+  	},
+-@@ -5860,7 +5860,7 @@ static const struct mtk_soc_data mt7623_
++@@ -5866,7 +5866,7 @@ static const struct mtk_soc_data mt7623_
+  		DESC_SIZE(struct mtk_rx_dma),
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+@@ -66,7 +66,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+  	},
+-@@ -5886,7 +5886,7 @@ static const struct mtk_soc_data mt7629_
++@@ -5892,7 +5892,7 @@ static const struct mtk_soc_data mt7629_
+  		DESC_SIZE(struct mtk_rx_dma),
+  		.irq_done_mask = MTK_RX_DONE_INT,
+  		.dma_l4_valid = RX_DMA_L4_VALID,
+@@ -75,7 +75,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+  	},
+-@@ -5918,7 +5918,7 @@ static const struct mtk_soc_data mt7981_
++@@ -5924,7 +5924,7 @@ static const struct mtk_soc_data mt7981_
+  		.dma_l4_valid = RX_DMA_L4_VALID_V2,
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+@@ -84,7 +84,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	},
+  };
+  
+-@@ -5948,7 +5948,7 @@ static const struct mtk_soc_data mt7986_
++@@ -5954,7 +5954,7 @@ static const struct mtk_soc_data mt7986_
+  		.dma_l4_valid = RX_DMA_L4_VALID_V2,
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+@@ -93,7 +93,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	},
+  };
+  
+-@@ -6001,7 +6001,7 @@ static const struct mtk_soc_data rt5350_
++@@ -6007,7 +6007,7 @@ static const struct mtk_soc_data rt5350_
+  		.dma_l4_valid = RX_DMA_L4_VALID_PDMA,
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+  		.dma_len_offset = 16,
+diff --git a/target/linux/generic/pending-6.18/738-02-net-ethernet-mtk_eth_soc-do-not-enable-page-pool-sta.patch b/target/linux/generic/pending-6.18/738-02-net-ethernet-mtk_eth_soc-do-not-enable-page-pool-sta.patch
+index e1788b0..7adbc9e 100644
+--- a/target/linux/generic/pending-6.18/738-02-net-ethernet-mtk_eth_soc-do-not-enable-page-pool-sta.patch
++++ b/target/linux/generic/pending-6.18/738-02-net-ethernet-mtk_eth_soc-do-not-enable-page-pool-sta.patch
+@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	help
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -4856,6 +4856,7 @@ static int mtk_get_sset_count(struct net
++@@ -4862,6 +4862,7 @@ static int mtk_get_sset_count(struct net
+  
+  static void mtk_ethtool_pp_stats(struct mtk_eth *eth, u64 *data)
+  {
+@@ -33,7 +33,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  	struct page_pool_stats stats = {};
+  	int i;
+  
+-@@ -4868,6 +4869,7 @@ static void mtk_ethtool_pp_stats(struct
++@@ -4874,6 +4875,7 @@ static void mtk_ethtool_pp_stats(struct
+  		page_pool_get_stats(ring->page_pool, &stats);
+  	}
+  	page_pool_ethtool_stats_get(data, &stats);
+diff --git a/target/linux/generic/pending-6.18/795-04-net-ethernet-mtk_eth_soc-per-SoC-QDMA-TX-queue-count.patch b/target/linux/generic/pending-6.18/795-04-net-ethernet-mtk_eth_soc-per-SoC-QDMA-TX-queue-count.patch
+index 5d58871..9c2f7b0 100644
+--- a/target/linux/generic/pending-6.18/795-04-net-ethernet-mtk_eth_soc-per-SoC-QDMA-TX-queue-count.patch
++++ b/target/linux/generic/pending-6.18/795-04-net-ethernet-mtk_eth_soc-per-SoC-QDMA-TX-queue-count.patch
+@@ -59,7 +59,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
+  }
+  
+-@@ -2951,7 +2952,11 @@ static int mtk_tx_alloc(struct mtk_eth *
++@@ -2957,7 +2958,11 @@ static int mtk_tx_alloc(struct mtk_eth *
+  			soc->reg_map->qdma.crx_ptr);
+  		mtk_w32(eth, ring->last_free_ptr, soc->reg_map->qdma.drx_ptr);
+  
+@@ -72,7 +72,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  			val = (QDMA_RES_THRES << 8) | QDMA_RES_THRES;
+  			mtk_w32(eth, val, soc->reg_map->qdma.qtx_cfg + ofs);
+  
+-@@ -2963,7 +2968,6 @@ static int mtk_tx_alloc(struct mtk_eth *
++@@ -2969,7 +2974,6 @@ static int mtk_tx_alloc(struct mtk_eth *
+  			if (mtk_is_netsys_v1(eth))
+  				val |= MTK_QTX_SCH_LEAKY_BUCKET_EN;
+  			mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
+@@ -80,7 +80,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  		}
+  		val = MTK_QDMA_TX_SCH_MAX_WFQ | (MTK_QDMA_TX_SCH_MAX_WFQ << 16);
+  		mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate);
+-@@ -3528,7 +3532,7 @@ static void mtk_dma_free(struct mtk_eth
++@@ -3534,7 +3538,7 @@ static void mtk_dma_free(struct mtk_eth
+  	int i, j, txqs = 1;
+  
+  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+@@ -89,7 +89,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	for (i = 0; i < MTK_MAX_DEVS; i++) {
+  		if (!eth->netdev[i])
+-@@ -3800,7 +3804,7 @@ found:
++@@ -3806,7 +3810,7 @@ found:
+  		return NOTIFY_DONE;
+  
+  	dp = dsa_port_from_netdev(dev);
+@@ -98,7 +98,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  		return NOTIFY_DONE;
+  
+  	if (mac->speed > 0 && mac->speed <= s.base.speed)
+-@@ -5099,7 +5103,7 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5105,7 +5109,7 @@ static int mtk_add_mac(struct mtk_eth *e
+  	}
+  
+  	if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+@@ -107,7 +107,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	eth->netdev[id] = alloc_etherdev_mqs(sizeof(*mac), txqs, 1);
+  	if (!eth->netdev[id]) {
+-@@ -5764,6 +5768,7 @@ static const struct mtk_soc_data mt2701_
++@@ -5770,6 +5774,7 @@ static const struct mtk_soc_data mt2701_
+  	.required_clks = MT7623_CLKS_BITMAP,
+  	.required_pctl = true,
+  	.version = 1,
+@@ -115,7 +115,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.tx = {
+  		DESC_SIZE(struct mtk_tx_dma),
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+-@@ -5791,6 +5796,7 @@ static const struct mtk_soc_data mt7621_
++@@ -5797,6 +5802,7 @@ static const struct mtk_soc_data mt7621_
+  	.offload_version = 1,
+  	.ppe_num = 1,
+  	.hash_offset = 2,
+@@ -123,7 +123,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+  	.tx = {
+  		DESC_SIZE(struct mtk_tx_dma),
+-@@ -5821,6 +5827,7 @@ static const struct mtk_soc_data mt7622_
++@@ -5827,6 +5833,7 @@ static const struct mtk_soc_data mt7622_
+  	.ppe_num = 1,
+  	.hash_offset = 2,
+  	.has_accounting = true,
+@@ -131,7 +131,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+  	.tx = {
+  		DESC_SIZE(struct mtk_tx_dma),
+-@@ -5849,6 +5856,7 @@ static const struct mtk_soc_data mt7623_
++@@ -5855,6 +5862,7 @@ static const struct mtk_soc_data mt7623_
+  	.offload_version = 1,
+  	.ppe_num = 1,
+  	.hash_offset = 2,
+@@ -139,7 +139,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.foe_entry_size = MTK_FOE_ENTRY_V1_SIZE,
+  	.disable_pll_modes = true,
+  	.tx = {
+-@@ -5877,6 +5885,7 @@ static const struct mtk_soc_data mt7629_
++@@ -5883,6 +5891,7 @@ static const struct mtk_soc_data mt7629_
+  	.required_pctl = false,
+  	.has_accounting = true,
+  	.version = 1,
+@@ -147,7 +147,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.tx = {
+  		DESC_SIZE(struct mtk_tx_dma),
+  		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+-@@ -5906,6 +5915,7 @@ static const struct mtk_soc_data mt7981_
++@@ -5912,6 +5921,7 @@ static const struct mtk_soc_data mt7981_
+  	.ppe_num = 2,
+  	.hash_offset = 4,
+  	.has_accounting = true,
+@@ -155,7 +155,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
+  	.tx = {
+  		DESC_SIZE(struct mtk_tx_dma_v2),
+-@@ -5936,6 +5946,7 @@ static const struct mtk_soc_data mt7986_
++@@ -5942,6 +5952,7 @@ static const struct mtk_soc_data mt7986_
+  	.ppe_num = 2,
+  	.hash_offset = 4,
+  	.has_accounting = true,
+@@ -163,7 +163,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	.foe_entry_size = MTK_FOE_ENTRY_V2_SIZE,
+  	.tx = {
+  		DESC_SIZE(struct mtk_tx_dma_v2),
+-@@ -5966,6 +5977,7 @@ static const struct mtk_soc_data mt7988_
++@@ -5972,6 +5983,7 @@ static const struct mtk_soc_data mt7988_
+  	.ppe_num = 3,
+  	.hash_offset = 4,
+  	.has_accounting = true,
+diff --git a/target/linux/generic/pending-6.18/795-05-net-ethernet-mtk_eth_soc-add-per-conduit-DSA-user-po.patch b/target/linux/generic/pending-6.18/795-05-net-ethernet-mtk_eth_soc-add-per-conduit-DSA-user-po.patch
+index e67032f..18a567e 100644
+--- a/target/linux/generic/pending-6.18/795-05-net-ethernet-mtk_eth_soc-add-per-conduit-DSA-user-po.patch
++++ b/target/linux/generic/pending-6.18/795-05-net-ethernet-mtk_eth_soc-add-per-conduit-DSA-user-po.patch
+@@ -56,7 +56,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -3773,6 +3773,48 @@ static bool mtk_uses_dsa(struct net_devi
++@@ -3779,6 +3779,48 @@ static bool mtk_uses_dsa(struct net_devi
+  #endif
+  }
+  
+@@ -105,7 +105,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  static int mtk_device_event(struct notifier_block *n, unsigned long event, void *ptr)
+  {
+  	struct mtk_mac *mac = container_of(n, struct mtk_mac, device_notifier);
+-@@ -3797,6 +3839,8 @@ found:
++@@ -3803,6 +3845,8 @@ found:
+  	if (!dsa_user_dev_check(dev))
+  		return NOTIFY_DONE;
+  
+@@ -114,7 +114,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	if (__ethtool_get_link_ksettings(dev, &s))
+  		return NOTIFY_DONE;
+  
+-@@ -5116,6 +5160,16 @@ static int mtk_add_mac(struct mtk_eth *e
++@@ -5122,6 +5166,16 @@ static int mtk_add_mac(struct mtk_eth *e
+  	mac->hw = eth;
+  	mac->of_node = np;
+  
+diff --git a/target/linux/generic/pending-6.18/795-06-net-ethernet-mtk_eth_soc-use-DSA-queue-map-in-TX-pat.patch b/target/linux/generic/pending-6.18/795-06-net-ethernet-mtk_eth_soc-use-DSA-queue-map-in-TX-pat.patch
+index 13eaa7e..79e0732 100644
+--- a/target/linux/generic/pending-6.18/795-06-net-ethernet-mtk_eth_soc-use-DSA-queue-map-in-TX-pat.patch
++++ b/target/linux/generic/pending-6.18/795-06-net-ethernet-mtk_eth_soc-use-DSA-queue-map-in-TX-pat.patch
+@@ -34,7 +34,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ 
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -3824,6 +3824,7 @@ static int mtk_device_event(struct notif
++@@ -3830,6 +3830,7 @@ static int mtk_device_event(struct notif
+  	struct net_device *ldev;
+  	struct list_head *iter;
+  	struct dsa_port *dp;
+@@ -42,7 +42,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	if (event != NETDEV_CHANGE)
+  		return NOTIFY_DONE;
+-@@ -3848,13 +3849,17 @@ found:
++@@ -3854,13 +3855,17 @@ found:
+  		return NOTIFY_DONE;
+  
+  	dp = dsa_port_from_netdev(dev);
+@@ -62,7 +62,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	return NOTIFY_DONE;
+  }
+-@@ -5040,12 +5045,17 @@ static u16 mtk_select_queue(struct net_d
++@@ -5046,12 +5051,17 @@ static u16 mtk_select_queue(struct net_d
+  			    struct net_device *sb_dev)
+  {
+  	struct mtk_mac *mac = netdev_priv(dev);
+diff --git a/target/linux/generic/pending-6.18/797-01-net-ethernet-mtk_eth_soc-query-the-wireless-driver-f.patch b/target/linux/generic/pending-6.18/797-01-net-ethernet-mtk_eth_soc-query-the-wireless-driver-f.patch
+index 55776fa..e05a311 100644
+--- a/target/linux/generic/pending-6.18/797-01-net-ethernet-mtk_eth_soc-query-the-wireless-driver-f.patch
++++ b/target/linux/generic/pending-6.18/797-01-net-ethernet-mtk_eth_soc-query-the-wireless-driver-f.patch
+@@ -814,7 +814,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  #endif
+ --- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+ +++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+-@@ -2603,7 +2603,7 @@ static int mtk_poll_rx(struct napi_struc
++@@ -2609,7 +2609,7 @@ static int mtk_poll_rx(struct napi_struc
+  		}
+  
+  		if (reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+diff --git a/target/linux/generic/pending-6.18/804-nvmem-core-support-mac-base-fixed-layout-cells.patch b/target/linux/generic/pending-6.18/804-nvmem-core-support-mac-base-fixed-layout-cells.patch
+index 3b62a8f..9368464 100644
+--- a/target/linux/generic/pending-6.18/804-nvmem-core-support-mac-base-fixed-layout-cells.patch
++++ b/target/linux/generic/pending-6.18/804-nvmem-core-support-mac-base-fixed-layout-cells.patch
+@@ -96,7 +96,7 @@ string.
+  int nvmem_add_cells_from_dt(struct nvmem_device *nvmem, struct device_node *np)
+  {
+  	struct device *dev = &nvmem->dev;
+-@@ -827,6 +886,25 @@ int nvmem_add_cells_from_dt(struct nvmem
++@@ -829,6 +888,25 @@ int nvmem_add_cells_from_dt(struct nvmem
+  		if (nvmem->fixup_dt_cell_info)
+  			nvmem->fixup_dt_cell_info(nvmem, &info);
+  
+diff --git a/target/linux/generic/pending-6.18/809-01-nvmem-core-generalize-mac-base-cells-handling.patch b/target/linux/generic/pending-6.18/809-01-nvmem-core-generalize-mac-base-cells-handling.patch
+index 9552611..ad4dd2c 100644
+--- a/target/linux/generic/pending-6.18/809-01-nvmem-core-generalize-mac-base-cells-handling.patch
++++ b/target/linux/generic/pending-6.18/809-01-nvmem-core-generalize-mac-base-cells-handling.patch
+@@ -101,7 +101,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+  int nvmem_add_cells_from_dt(struct nvmem_device *nvmem, struct device_node *np)
+  {
+  	struct device *dev = &nvmem->dev;
+-@@ -886,24 +827,8 @@ int nvmem_add_cells_from_dt(struct nvmem
++@@ -888,24 +829,8 @@ int nvmem_add_cells_from_dt(struct nvmem
+  		if (nvmem->fixup_dt_cell_info)
+  			nvmem->fixup_dt_cell_info(nvmem, &info);
+  
+diff --git a/target/linux/generic/pending-6.18/811-pci_disable_usb_common_quirks.patch b/target/linux/generic/pending-6.18/811-pci_disable_usb_common_quirks.patch
+index 12c4b12..7ace7b8 100644
+--- a/target/linux/generic/pending-6.18/811-pci_disable_usb_common_quirks.patch
++++ b/target/linux/generic/pending-6.18/811-pci_disable_usb_common_quirks.patch
+@@ -37,7 +37,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+  
+  #define pio_enabled(dev) io_type_enabled(dev, PCI_COMMAND_IO)
+  
+-@@ -1308,3 +1314,4 @@ static void quirk_usb_early_handoff(stru
++@@ -1324,3 +1330,4 @@ static void quirk_usb_early_handoff(stru
+  }
+  DECLARE_PCI_FIXUP_CLASS_FINAL(PCI_ANY_ID, PCI_ANY_ID,
+  			PCI_CLASS_SERIAL_USB, 8, quirk_usb_early_handoff);
+diff --git a/target/linux/generic/pending-6.18/812-PCI-sysfs-enforce-single-creation-of-sysfs-entry-for.patch b/target/linux/generic/pending-6.18/812-PCI-sysfs-enforce-single-creation-of-sysfs-entry-for.patch
+index 5d7d43c..0f3bbe7 100644
+--- a/target/linux/generic/pending-6.18/812-PCI-sysfs-enforce-single-creation-of-sysfs-entry-for.patch
++++ b/target/linux/generic/pending-6.18/812-PCI-sysfs-enforce-single-creation-of-sysfs-entry-for.patch
+@@ -132,7 +132,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+  
+ --- a/include/linux/pci.h
+ +++ b/include/linux/pci.h
+-@@ -502,6 +502,7 @@ struct pci_dev {
++@@ -504,6 +504,7 @@ struct pci_dev {
+  	unsigned int	non_mappable_bars:1;	/* BARs can't be mapped to user-space  */
+  	pci_dev_flags_t dev_flags;
+  	atomic_t	enable_cnt;	/* pci_enable_device has been called */
+-- 
+2.47.3
+
