@@ -121,10 +121,10 @@ You need a root shell on the stock firmware, but no UART
    Unplug the fibre first, so the provider can't push its firmware back into slot B.
 
 <!-- one-liner:begin (ci/build.sh readme) -->
-Release **v2026.12.49**. On the stock firmware's root shell, with internet:
+Release **v2026.12.50**. On the stock firmware's root shell, with internet:
 
 ```
-cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.49/install.sh && echo "ee6ca3425c406e73706d099a8c7cb65808993c51825f3bb9e6abb85a890d505f  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
+cd /tmp && curl -kfsSLo i.sh https://github.com/dtechterminal/g2425g-openwrt/releases/download/v2026.12.50/install.sh && echo "582522087e90dc0cc37dd8676e52e8728ed01758dd41a25135237464481badaa  i.sh" > i.sum && sha256sum -c i.sum && sh i.sh
 ```
 
 Without internet on the stock firmware, on a Linux or macOS PC on the box's LAN:
