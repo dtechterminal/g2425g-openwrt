@@ -86,26 +86,30 @@ asterisk_running() {
 	[ -S "$ASTERISK_CTL" ] && pidof asterisk >/dev/null 2>&1
 }
 
+# the background half of unload_fxs_later (a function, so the job is a
+# simple command and its 1000>&- parses in any POSIX sh, not just ash)
+fxs_unload_wait() {
+	i=0
+	while pidof asterisk >/dev/null 2>&1 && [ $i -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if pidof asterisk >/dev/null 2>&1; then
+		logger -t g2425g-voice "Asterisk still running: FXS stack left loaded"
+	elif [ "$(uci -q get g2425g-voice.main.enabled)" != 1 ]; then
+		rm -f "$STATE_DIR/fxs-loaded"
+		/etc/init.d/g2425g-fxs unload >/dev/null 2>&1
+		logger -t g2425g-voice "FXS stack unloaded"
+	fi
+}
+
 # Unload the FXS stack we loaded, once Asterisk has let go of the line.
 # Only when the service is disabled: a restart or reload keeps the stack
 # (unloading it under a running Asterisk that has the line open crashes
 # the kernel). Never unloads while any Asterisk runs.
 unload_fxs_later() {
 	[ -e "$STATE_DIR/fxs-loaded" ] || return 0
-	(
-		i=0
-		while pidof asterisk >/dev/null 2>&1 && [ $i -lt 30 ]; do
-			sleep 1
-			i=$((i + 1))
-		done
-		if pidof asterisk >/dev/null 2>&1; then
-			logger -t g2425g-voice "Asterisk still running: FXS stack left loaded"
-		elif [ "$(uci -q get g2425g-voice.main.enabled)" != 1 ]; then
-			rm -f "$STATE_DIR/fxs-loaded"
-			/etc/init.d/g2425g-fxs unload >/dev/null 2>&1
-			logger -t g2425g-voice "FXS stack unloaded"
-		fi
-	) >/dev/null 2>&1 1000>&- &
+	fxs_unload_wait >/dev/null 2>&1 1000>&- &
 }
 
 # g2425g-voice owns the line and the SIP port (main.sip_port). The stock
