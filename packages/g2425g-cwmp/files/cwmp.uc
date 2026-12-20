@@ -1239,12 +1239,16 @@ function writable(desc, sys) {
 	return (desc.soft && sys.voice_only_mgmt) ? true : false;
 }
 
-/* GetParameterValues: [ [name, value, type] ] or fault */
-export function get_values(m, path) {
+/* GetParameterValues: [ [name, value, type] ] or fault. o.unknown_empty
+ * (provision mode, main.unknown_empty: a preset's ACS, set_acs_preset):
+ * a name under the root we do not model reads as an empty string and an
+ * unknown object as empty, as the box the router stands in for answers */
+export function get_values(m, path, o) {
 	let out = [];
+	let lenient = !!o?.unknown_empty && substr(path, 0, length(m.root)) == m.root;
 
 	if (path == '' || substr(path, -1) == '.') {
-		if (path != '' && !m.objects[path]) return { fault: '9005' };
+		if (path != '' && !m.objects[path]) return lenient ? { values: [] } : { fault: '9005' };
 
 		for (let n in sort(keys(m.params)))
 			if (path == '' || substr(n, 0, length(path)) == path)
@@ -1254,6 +1258,8 @@ export function get_values(m, path) {
 	}
 
 	let d = m.params[path];
+
+	if (!d && lenient) return { values: [ [ path, '', T_STR ] ] };
 
 	return d ? { values: [ [ path, d.get(), d.type ] ] } : { fault: '9005' };
 }
@@ -1442,6 +1448,7 @@ export function accounts_touched(m, names, sys) {
  *          connection-request credentials -- the ISP cannot re-credential
  *          or redirect it (accept but don't apply).
  * and Wi-Fi, the web UI and user passwords, firewall, LAN...
+ * main.keep_wan=1 (a provider preset) records the WAN parameters instead.
  * main.apply_all=1 also applies the other parameters that map onto OpenWrt
  * (ManagementServer, ProvisioningCode, Wi-Fi, NTP); the rest stays recorded
  * even then.
@@ -1678,6 +1685,10 @@ export function provision_set(m, name, value, sys) {
 
 	if (!(cat in WANTED) && !sys.apply_all && !provision_mgmt(name))
 		return { ...r, action: 'recorded' };
+	/* main.keep_wan (a preset's ACS: the WAN was set up for this router,
+	 * the ACS's WAN is the replaced box's): recorded, never applied */
+	if (cat == 'wan' && sys.keep_wan)
+		return { ...r, action: 'recorded', reason: 'the WAN is kept as set on this router' };
 
 	if (cat in [ 'wan', 'iptv' ]) {
 		let p = isp_parse(name);

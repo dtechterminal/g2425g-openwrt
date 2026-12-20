@@ -91,7 +91,7 @@ render() {
 	mkdir -p "$STATE"
 	if [ "$RUN" = 1 ]; then
 		printf '{"mode":"voice-only","run":true,"reason":null,"port":%s,"wan_rule":"tcp dport %s accept","lan_rule":"tcp dport %s drop"%s,"interface":"wan"}\n' \
-			"$PORT" "$PORT" "$PORT" "${ACS_HOST:+,\"acs_host\":\"$ACS_HOST\"}"
+			"$PORT" "$PORT" "$PORT" "${ACS_HOST:+,\"acs_host\":\"$ACS_HOST\"}${ACS_ADDR:+,\"acs_address\":\"$ACS_ADDR\"}"
 	else
 		echo '{"mode":"off","run":false,"reason":"mode off","port":null,"wan_rule":null,"lan_rule":null}'
 	fi
@@ -159,6 +159,9 @@ RUN=0 reload
 ok '[ ! -e "$ACS_HOSTS" ]' "mode off removes the entry"
 RUN=1 ACS_HOST= ANSWER="198.51.100.10" start
 ok '[ ! -e "$ACS_HOSTS" ]' "an ACS address (no host name): no entry"
+stop
+RUN=1 ACS_HOST=acs.isp.example.invalid ACS_ADDR=203.0.113.7 ANSWER="198.51.100.10" start
+ok '[ "$(cat "$ACS_HOSTS")" = "203.0.113.7 acs.isp.example.invalid" ]' "acs.address: the fixed address, no lookup ($(cat "$ACS_HOSTS" 2>&1))"
 stop
 ok '[ "$(hups)" = 0 ]' "dnsmasq never sent SIGHUP ($(hups))"
 

@@ -85,9 +85,12 @@ ok(url == 'https://ue.wln.ccs.jio.com/?rjil_token=<urn:uuid:T>&serialNumber=FAKE
 	'&rcs_profile=joyn_blackbird&sim_mode=2&vers=0&token=&sub_version=0', `ccs_url matches the proxy query (${url})`);
 ok(ims.ccs_url({}, 't', 's', '') == null, 'ccs_url: no provisioning block => null');
 ok(JIO?.sip_invite?.user_agent == 'JCOW414/JUICEJFV-1.3.31', 'profile: UA');
-ok(match(JIO?.provisioning?.acs_address ?? '', /^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$/) != null &&
-	ims.valid_ipv4(split(JIO.provisioning.acs_address, ':')[0]), 'profile: ACS address is ipv4:port');
-ok(JIO?.provisioning?.acs_host == 'acs.oss.jio.com' && JIO?.provisioning?.acs_path == '/ftacs-digest/ACS', 'profile: ACS host/path');
+ok(ims.valid_ipv4(voice.JIO_ACS.address) && type(voice.JIO_ACS.port) == 'int', 'voice.JIO_ACS: ipv4 address and a port');
+ok(voice.jio_acs_url() == 'https://acs.oss.jio.com:8443/ftacs-digest/ACS', `voice.jio_acs_url (${voice.jio_acs_url()})`);
+ok(JIO?.provisioning?.acs_host == null && JIO?.provisioning?.acs_address == null && JIO?.provisioning?.acs_path == null,
+	'profile: no copy of the ACS host, address or path (voice.JIO_ACS owns them)');
+ok(JIO?.device?.model == voice.JIO_ONT.model_name && JIO?.device?.sw_ver == voice.JIO_ONT.software_version,
+	'profile: device model and software version match voice.JIO_ONT');
 ok(JIO?.provisioning?.datamodel_number_node == 'Device.X_RJIL_FixedVoice.FLN', 'profile: FLN node');
 ok(JIO?.home_domain == 'ue.wln.ims.jio.com', 'profile: home domain');
 

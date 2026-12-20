@@ -441,6 +441,10 @@ function status() {
 		out.cwmp.identity_default = voice.CWMP_IDENTITY_DEFAULT;
 		out.cwmp.push_window_h = voice.CWMP_PUSH_WINDOW_H;
 		out.cwmp.provision_wait = voice.CWMP_WAIT_INTERVAL;
+		/* set_acs_preset: the presets and the one in use */
+		out.cwmp.presets = keys(voice.CWMP_PRESETS);
+		out.cwmp.preset = m.preset ?? null;
+		out.cwmp.serial_re = voice.CWMP_SERIAL_RE;
 
 		/* one-shot provisioning of a fresh router (cwmp.preconfig_plan):
 		 * the ISP's pre-configuration set up the fibre WAN with its
@@ -666,6 +670,28 @@ function set_acs(req) {
 
 	if (!length(calls))
 		return err('nothing to change');
+
+	return run_calls(req, [ ...calls, ...commit_calls(req, CCONF) ]);
+}
+
+/* a provider's TR-069 preset (voice.cwmp_preset()): the ACS with this
+ * router standing in for the box it replaces; staged like set_acs */
+function set_acs_preset(req) {
+	let c = cursor();
+	let a = req.args ?? {};
+
+	if (!c.load(CCONF))
+		return err('package g2425g-cwmp is not installed');
+
+	let p = voice.cwmp_preset(a.preset, { serial: to_str(a.serial), password: to_str(a.password), interface: a.interface != null ? to_str(a.interface) : null });
+
+	if (!p)
+		return err('invalid preset', { preset: `must be ${voice.one_of(keys(voice.CWMP_PRESETS))}`, serial: 'letters, digits, . _ or -', password: 'printable ASCII, up to 256 characters' });
+
+	let calls = [];
+
+	for (let sid, stype in { main: 'cwmp', acs: 'acs', identity: 'identity' })
+		push(calls, ...section_calls(CCONF, sid, stype, c.get(CCONF, sid) != null, p[sid]));
 
 	return run_calls(req, [ ...calls, ...commit_calls(req, CCONF) ]);
 }
@@ -1067,6 +1093,11 @@ const methods = {
 			commit: false
 		},
 		call: set_acs
+	},
+
+	set_acs_preset: {
+		args: { preset: 'jio', serial: 'serial', password: 'password', interface: 'wan', commit: false },
+		call: set_acs_preset
 	},
 
 	set_account: {

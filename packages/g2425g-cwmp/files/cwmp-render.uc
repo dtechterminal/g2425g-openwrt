@@ -162,6 +162,12 @@ if (g('acs', 'resolve_via_wan', '1') != '0' && acs_host != null && length(acs_ho
     match(acs_host, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/) &&
     !match(acs_host, /^[0-9.]+$/))
 	summary.acs_host = lc(acs_host);
+/* acs.address: the ACS host's fixed IPv4 address (a preset's ACS that is
+ * not in DNS, voice.JIO_ACS), used instead of looking the name up */
+let acs_addr = g('acs', 'address', '');
+
+if (summary.acs_host && acs_addr != '' && voice.cidr4_ok(acs_addr) && index(acs_addr, '/') < 0)
+	summary.acs_address = acs_addr;
 summary.interface = iface;
 summary.wan_rule = `${wan_src != '' ? `ip saddr ${wan_src} ` : ''}tcp dport ${port} counter accept comment "!g2425g-cwmp: TR-069 connection request"`;
 summary.lan_rule = (lan_src != '' ? `ip saddr ${lan_src} tcp dport ${port} counter accept comment "!g2425g-cwmp: TR-069 connection request (test source)"\n` : '') +

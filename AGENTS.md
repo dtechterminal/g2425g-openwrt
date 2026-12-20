@@ -18,7 +18,7 @@ there. Do not type it out a second time.
 | Kind of fact | Its one home | How other code reaches it |
 |---|---|---|
 | Voice: codecs, providers, regions, SIP/RTP/web phone ports and rules, expiry, call log, line and FXS names, Asterisk paths | `packages/g2425g-voice/files/voice.uc` (module `g2425g.voice`) | ucode: `import * as voice from 'g2425g.voice'`. Shell: `voice-paths.sh` (installed as `/usr/share/g2425g-voice/paths.sh`), which `ci/ssot.d/voice.sh` checks against `voice.uc`. Web UI: `cortex.voice status` (`catalog`, `cwmp`) |
-| TR-069: modes, inform interval bounds and default, connection-request port, ACS URL rule, identity sources, state paths | `voice.uc` (`CWMP_*`, `cwmp_paths()`) | `cwmp.uc`, `cwmp-dm.uc`, `cwmp-render.uc` and the init import or source them. The web UI gets them in `cortex.voice status` |
+| TR-069: modes, inform interval bounds and default, connection-request port, ACS URL rule, identity sources, state paths, provider presets (the JioFiber ACS and the box it replaces) | `voice.uc` (`CWMP_*`, `cwmp_paths()`, `JIO_ACS`, `JIO_ONT`, `cwmp_preset()`) | `cwmp.uc`, `cwmp-dm.uc`, `cwmp-render.uc` and the init import or source them. The web UI gets them in `cortex.voice status` |
 | Voice VLAN routing table | `g2425g-cwmp` `cwmp.uc` `voip_table()` | omci uci-defaults call it with `ucode -e` |
 | IMS: profiles, hand-off file, contexts, Jio hosts and ASNs | `voice.uc` (`PROVIDERS`, `IMS_*`) and `g2425g-ims/files/ims-profiles.json` | `g2425g-ims` imports `g2425g.voice` |
 | Fibre: netdev `pon0`, driver and sysfs paths, kernel modules, dBm conversion | `packages/g2425g-gpon/files/gpon.sh` and `cortex.gpon` status | scripts source `gpon.sh`. The UI reads `cortex.gpon status` (e.g. `tx_power_dbm`) |

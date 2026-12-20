@@ -135,9 +135,12 @@ $(printf '%s\n' "$lines" | sed -n "s/..*/& ${ACS_ETC_HOSTS_TAG}/p")"
 }
 
 acs_dns() {
-	local host="$1" iface="$2" d a addrs="" new
+	local host="$1" iface="$2" fixed="$3" d a addrs="" new
 
-	if [ -n "$host" ]; then
+	# acs.address: the host's fixed address, no lookup
+	if [ -n "$host" ] && [ -n "$fixed" ]; then
+		addrs="$fixed"
+	elif [ -n "$host" ]; then
 		for d in $(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@["dns-server"][*]'); do
 			addrs="$(nslookup "$host" "$d" 2>/dev/null | sed -n '/^Name:/,$p' | awk '/^Address/ { print $2 }' |
 				grep -E '^[0-9A-Fa-f.:]+$' | sort -u)"
@@ -159,7 +162,8 @@ acs_dns() {
 		mkdir -p "${ACS_HOSTS%/*}"
 		[ -f "$ACS_HOSTS" ] && [ "$(cat "$ACS_HOSTS")" = "$new" ] || {
 			printf '%s\n' "$new" > "$ACS_HOSTS.tmp" && mv "$ACS_HOSTS.tmp" "$ACS_HOSTS"
-			log "ACS host name resolved through the $iface DNS servers"
+			if [ -n "$fixed" ]; then log "ACS host name set to its fixed address (acs.address)"
+			else log "ACS host name resolved through the $iface DNS servers"; fi
 		}
 		acs_etc_hosts "$new"
 	fi
@@ -209,7 +213,8 @@ start_service() {
 	fw_put "$FW_LAN" "$lan" && changed=1
 	[ "$changed" = 1 ] && { fw_reload; log "firewall rule for the connection-request port installed"; }
 	fw_status "$port"
-	acs_dns "$(echo "$out" | jsonfilter -e '@.acs_host')" "$(echo "$out" | jsonfilter -e '@.interface')"
+	acs_dns "$(echo "$out" | jsonfilter -e '@.acs_host')" "$(echo "$out" | jsonfilter -e '@.interface')" \
+		"$(echo "$out" | jsonfilter -e '@.acs_address')"
 
 	[ -f "$STATE/booted" ] || { boot_arg=--boot; touch "$STATE/booted"; }
 

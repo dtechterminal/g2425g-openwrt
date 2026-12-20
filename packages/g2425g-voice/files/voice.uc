@@ -127,6 +127,18 @@ export const PROVIDERS = {
 		user: regexp(TATAPLAY_USER_RE) }
 };
 
+/* JioFiber's TR-069 ACS (HTTP Digest: the replaced box's serial and its
+ * own TR-069 password; the Device. data model) and the box the router
+ * stands in for there, a Sercomm JCOW414. Reached at a fixed address, as
+ * the owner's jiofiber-sip-proxy does. cwmp_preset('jio') and g2425g-ims's
+ * provisioner use them. */
+export const JIO_ACS = { host: 'acs.oss.jio.com', address: '49.40.134.113', port: 8443, path: '/ftacs-digest/ACS' };
+export const JIO_ONT = { manufacturer: 'Sercomm', oui: '001D68', product_class: 'JCOW414', model_name: 'JCOW414', software_version: 'R2.57' };
+
+export function jio_acs_url() {
+	return `https://${JIO_ACS.host}:${JIO_ACS.port}${JIO_ACS.path}`;
+}
+
 /* an account's SIP user as the phone number it stands for ("+91-" and the
  * 10 digits), for a provider whose user is not the number itself; null
  * otherwise (the user is shown as it is) */
@@ -460,6 +472,39 @@ export function cwmp_field_ok(name, v, allow_empty) {
 	let f = CWMP_FIELD_CHECK[name];
 
 	return f ? f(v) : false;
+}
+
+/* a replaced box's serial as an ACS user name and identity serial */
+export const CWMP_SERIAL_RE = '^[A-Za-z0-9._-]{1,64}$';
+
+/* TR-069 presets: a provider's ACS with this router standing in for the
+ * box it replaces. Keys: the preset ids (status cwmp.presets). */
+export const CWMP_PRESETS = { jio: { provider: 'jio' } };
+
+/*
+ * The g2425g-cwmp sections preset id writes, by section: { main, acs,
+ * identity }, or null for an unknown preset or a bad argument. a: {
+ * serial (the old box's), password (its TR-069 password), interface (the
+ * WAN; default CWMP_DEFAULTS.interface) }. Provision mode: the ACS may
+ * set the phone line, never the WAN (keep_wan: set up by the wizard) nor
+ * flash firmware; the names only the Sercomm box has (Device.X_RJIL_...)
+ * read as empty until set.
+ */
+export function cwmp_preset(id, a) {
+	if (!(id in CWMP_PRESETS) || type(a) != 'object') return null;
+	if (type(a.serial) != 'string' || !match(a.serial, regexp(CWMP_SERIAL_RE))) return null;
+	if (!cwmp_field_ok('acs_password', a.password, false)) return null;
+
+	let iface = a.interface ?? CWMP_DEFAULTS.interface;
+
+	if (type(iface) != 'string' || !match(iface, /^[A-Za-z0-9_]{1,15}$/)) return null;
+
+	return {
+		main: { mode: 'provision', datamodel: 'device', interface: iface, unknown_empty: '1', keep_wan: '1', preset: id },
+		acs: { discovery: 'manual', url: jio_acs_url(), address: JIO_ACS.address, username: a.serial, password: a.password,
+			periodic_enable: '1', verify_tls: '1' },
+		identity: { source: 'manual', ...JIO_ONT, serial_number: a.serial }
+	};
 }
 
 /* connreq.lan_source / wan_source: an IPv4 address or CIDR, or '' (no

@@ -8,7 +8,7 @@
 //   1. CCS: HTTPS GET https://ue.wln.ccs.jio.com/ with the HGWVoice query set,
 //      sourced from an IPv6 in the line's /64 -> rotating SIP profile XML
 //      (Public_User_Identity, realm, registrar, proxy, SIP password).
-//   2. ACS: HTTPS SOAP POST https://acs.oss.jio.com:8443/ftacs-digest/ACS with
+//   2. ACS: HTTPS SOAP POST to Jio's ACS (g2425g-voice jio_acs_url()) with
 //      HTTP Digest (username = device serial, password = TR-069 password) ->
 //      Device.X_RJIL_FixedVoice.FLN (the MSISDN) when it is not already known.
 //   3. P-CSCF: resolve the home domain ue.wln.ims.jio.com by NAPTR->SRV->AAAA
@@ -18,9 +18,10 @@
 //      reload it only when they changed (compared against last_env.sha256,
 //      which survives a service stop; see ims.voice_reload_needed).
 //
-// Every Jio constant above (hosts, ACS address/path, UA, CCS query set, device
-// model) comes from ims-profiles.json, the single owner; nothing is hard-coded
-// here. A missing or malformed profile file is an error, never a silent default.
+// Every Jio constant above (hosts, UA, CCS query set, device model) comes from
+// ims-profiles.json; the ACS host, address, port and path are g2425g-voice's
+// JIO_ACS (shared with the TR-069 client's JioFiber preset). Nothing is
+// hard-coded here. A missing or malformed profile file is an error, never a silent default.
 // Which P-CSCF names are Jio's is g2425g-voice's JIO_HOST_RE (ims.naptr_target,
 // ims.srv_target); the run directory's files are ims.RUN.
 //
@@ -47,6 +48,7 @@
 import { cursor } from 'uci';
 import * as fs from 'fs';
 import * as ims from 'cortex.ims';
+import * as voice from 'g2425g.voice';
 
 const RUN = ims.RUN;
 const IDENTITY = '/usr/libexec/g2425g-ims/identity';
@@ -108,9 +110,9 @@ function ccs_fetch(jio, id, src6, msisdn) {
 // ACS SOAP GetParameterValues for the MSISDN node, Digest auth. Returns FLN.
 function acs_fln(jio, id, src4) {
 	let prov = jio.provisioning;
-	let addr = match(prov.acs_address ?? '', /^([0-9.]+):([0-9]+)$/);
+	let acs = voice.JIO_ACS;	// host, fixed address, port, path
 	let node = prov.datamodel_number_node;
-	if (!addr || !prov.acs_host || !prov.acs_path || !node) return null;
+	if (!node) return null;
 	let env =
 		'<?xml version="1.0"?>' +
 		'<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" ' +
@@ -121,12 +123,12 @@ function acs_fln(jio, id, src4) {
 	// curl handles the 401 Digest challenge/response itself (digest).
 	let body = curl('acs', {
 		interface: src4 || null,
-		resolve: `${prov.acs_host}:${addr[2]}:${addr[1]}`,
+		resolve: `${acs.host}:${acs.port}:${acs.address}`,
 		digest: true,
 		user: `${id.DEVICE_SERIAL}:${id.TR069_PASSWORD}`,
 		header: [ `Content-Type: ${prov.content_type}`, `SOAPAction: ${prov.soapaction}` ],
 		data: env,
-		url: `https://${prov.acs_host}:${addr[2]}${prov.acs_path}`,
+		url: voice.jio_acs_url(),
 	});
 	let leaf = replace(node, /^.*\./, '');
 	let m = match(body, regexp(`${leaf}</Name>[^<]*<Value[^>]*>([^<]+)<`));

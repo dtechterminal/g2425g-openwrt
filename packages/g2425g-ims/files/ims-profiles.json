@@ -61,9 +61,6 @@
           "token": "",
           "sub_version": "0"
         },
-        "acs_host": "acs.oss.jio.com",
-        "acs_address": "49.40.134.113:8443",
-        "acs_path": "/ftacs-digest/ACS",
         "acs_scheme": "https-ipv4-SOAP-POST",
         "acs_auth": "digest",
         "digest_username": "device-serial",

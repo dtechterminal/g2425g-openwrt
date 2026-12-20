@@ -132,5 +132,27 @@ global.UCI['g2425g-cwmp'] = {
 	ok(cw?.acs?.verify_tls === false && cw?.acs?.periodic_enable === true && cw?.acs?.host == 'acs.example.net', 'status.cwmp.acs');
 }
 
+/* set_acs_preset: the JioFiber preset, staged through rpcd's uci calls */
+{
+	const cw = methods.status.call({ args: {} }).cwmp;
+
+	ok(join(',', cw?.presets ?? []) == 'jio' && cw?.preset == null && type(cw?.serial_re) == 'string', `status.cwmp presets (${sprintf('%J', cw?.presets)})`);
+
+	let calls = [], reply = null;
+	global.UBUS_DEFER = (o, m, a, cb) => { push(calls, [ o, m, a ]); return cb(0); };
+
+	let bad = methods.set_acs_preset.call({ args: { preset: 'jio', serial: 'a b', password: 'x' }, reply: (r) => (reply = r) });
+
+	ok(bad?.ok === false && bad?.error == 'invalid preset' && !length(calls), 'set_acs_preset: a bad serial is refused, nothing staged');
+	methods.set_acs_preset.call({ args: { preset: 'jio', serial: 'TEST0001', password: 'pw-example', commit: true }, reply: (r) => (reply = r) });
+	let set = {};
+
+	for (let c in calls)
+		if (c[1] == 'set') set[c[2].section] = c[2].values;
+	ok(reply?.ok === true && set.main?.mode == 'provision' && set.main?.unknown_empty == '1' && set.main?.preset == 'jio' &&
+		set.acs?.username == 'TEST0001' && set.acs?.address != null && set.identity?.source == 'manual' && set.identity?.serial_number == 'TEST0001' &&
+		calls[length(calls) - 1]?.[1] == 'commit', `set_acs_preset: main, acs and identity staged, then committed (${length(calls)} calls)`);
+}
+
 print(`g2425g-voice status: ${passed} passed, ${failed} failed\n`);
 exit(failed ? 1 : 0);

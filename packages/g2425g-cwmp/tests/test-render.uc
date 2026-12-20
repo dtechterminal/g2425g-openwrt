@@ -81,6 +81,16 @@ ok(r[0]?.run == true && r[0]?.acs_host == null, 'an IPv6 literal: no host name t
 r = render({ 'acs.url': 'http://user@acs.example.net:8443/acs', 'acs.resolve_via_wan': null });
 ok(r[0]?.acs_host == 'acs.example.net', `host name after a login and before a port (${r[0]?.acs_host})`);
 
+/* acs.address: a fixed IPv4 address for the host name, else none */
+r = render({ 'acs.address': '203.0.113.7' });
+ok(r[0]?.acs_host == 'acs.example.net' && r[0]?.acs_address == '203.0.113.7', `acs.address taken (${sprintf('%J', r[0])})`);
+for (let a in [ '203.0.113.0/24', 'x', '2001:db8::1' ]) {
+	r = render({ 'acs.address': a });
+	ok(r[0]?.run == true && r[0]?.acs_address == null, `acs.address '${a}' ignored`);
+}
+r = render({ 'acs.url': 'http://[2001:db8::1]:7547/acs', 'acs.address': '203.0.113.7' });
+ok(r[0]?.acs_address == null, 'acs.address: no host name, no address');
+
 /* the client's settings: defaults for unset, on unless '0' */
 r = render({ 'main.interface': '', 'acs.periodic_enable': '0', 'acs.verify_tls': '0', 'acs.periodic_interval': 'x' });
 ok(r[0]?.interface == 'wan' && r[1]?.acs?.periodic_enable == '0' && r[1]?.acs?.ssl_verify == 'disabled' && r[1]?.acs?.periodic_interval == '3600',

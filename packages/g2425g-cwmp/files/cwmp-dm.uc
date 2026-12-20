@@ -387,7 +387,7 @@ function deviceinfo() {
 		d.product_class = pick(id.product_class, 'G-2425G');
 		d.model_name = pick(id.model_name, 'G-2425G');
 		d.serial_number = pick(id.serial_number, lan_mac());
-		d.hardware_version = 'G-2425G';
+		d.hardware_version = pick(id.hardware_version, 'G-2425G');
 		d.software_version = pick(id.software_version, d.software_version);
 	}
 
@@ -482,6 +482,9 @@ function context() {
 		allow_config_transfer: m.allow_config_transfer == '1',
 		voice_only_mgmt: m.voice_only_mgmt == '1',
 		apply_all: m.apply_all == '1',
+		keep_wan: m.keep_wan == '1',
+		/* a preset's ACS (set_acs_preset): unknown names read as empty */
+		unknown_empty: cwmp.mode_of(m.mode) == 'provision' && m.unknown_empty == '1',
 		capture_firmware: m.capture_firmware == '1',
 		capture_dir: (m.capture_dir ?? '') != '' ? m.capture_dir : CAPTURE_DIR
 	};
@@ -626,7 +629,7 @@ let sys = {
 	store, deviceinfo, uptime, acs_url, cr_url, registration, asterisk_running: voice.asterisk_running, optical, wan: wan_info,
 	diag_requested: {},
 	mode: ctx.mode, datamodel: ctx.datamodel, voice_only_mgmt: ctx.voice_only_mgmt,
-	apply_all: ctx.apply_all,
+	apply_all: ctx.apply_all, keep_wan: ctx.keep_wan,
 	shadow: () => shadow_load().values
 };
 
@@ -1265,7 +1268,7 @@ function handle(cmd) {
 		m = M();
 
 		if (cls == 'value' || cls == null) {
-			let r = cwmp.get_values(m, cmd.parameter ?? '');
+			let r = cwmp.get_values(m, cmd.parameter ?? '', { unknown_empty: ctx.unknown_empty });
 
 			if (r.fault) out({ parameter: cmd.parameter, fault_code: r.fault });
 			else for (let v in r.values) out({ parameter: v[0], value: v[1], type: v[2] });

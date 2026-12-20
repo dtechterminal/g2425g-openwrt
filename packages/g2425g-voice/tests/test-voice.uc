@@ -709,6 +709,21 @@ ok(length(voice.call_list(voice.parse_call_log(''))) == 0 && length(voice.parse_
 	ok(voice.cwmp_field_ok('acs_username', 'a b', true) && !voice.cwmp_field_ok('acs_username', 'a\x01', true) &&
 		voice.cwmp_field_ok('cr_username', '', true) && !voice.cwmp_field_ok('cr_username', '', false) && !voice.cwmp_field_ok('cr_username', 'a b', false) &&
 		voice.cwmp_field_ok('provisioning_code', 'A.1,b_c-d', false) && !voice.cwmp_field_ok('provisioning_code', 'a b', false), 'cwmp_field_ok');
+	{
+		let p = voice.cwmp_preset('jio', { serial: 'RTKG0000TEST', password: 'pw-example' });
+
+		ok(p?.main?.mode == 'provision' && p.main.datamodel == 'device' && p.main.interface == 'wan' && p.main.unknown_empty == '1' && p.main.keep_wan == '1' && p.main.preset == 'jio' &&
+			p.acs.url == voice.jio_acs_url() && p.acs.address == voice.JIO_ACS.address && p.acs.username == 'RTKG0000TEST' && p.acs.password == 'pw-example' &&
+			p.acs.discovery == 'manual' && p.acs.verify_tls == '1' &&
+			p.identity.source == 'manual' && p.identity.oui == voice.JIO_ONT.oui && p.identity.product_class == voice.JIO_ONT.product_class &&
+			p.identity.serial_number == 'RTKG0000TEST', `cwmp_preset jio (${sprintf('%J', p?.main)})`);
+		ok(voice.cwmp_preset('jio', { serial: 'S1', password: 'x', interface: 'wan_jio' })?.main?.interface == 'wan_jio', 'cwmp_preset: interface');
+		ok(voice.cwmp_preset('nope', { serial: 'S1', password: 'x' }) == null && voice.cwmp_preset('jio', { serial: 'a b', password: 'x' }) == null &&
+			voice.cwmp_preset('jio', { serial: 'S1', password: '' }) == null && voice.cwmp_preset('jio', { serial: '', password: 'x' }) == null &&
+			voice.cwmp_preset('jio', { serial: 'S1', password: 'x', interface: 'wan;x' }) == null && voice.cwmp_preset('jio', null) == null,
+			'cwmp_preset: a bad preset, serial, password or interface is refused');
+		ok('jio' in voice.CWMP_PRESETS && voice.cwmp_mode('provision') == 'provision', 'cwmp presets: jio');
+	}
 	ok(voice.cidr4_ok('') && voice.cidr4_ok('192.0.2.0/24') && voice.cidr4_ok('192.0.2.1') && !voice.cidr4_ok('x'), 'cidr4_ok');
 	let cs = voice.cwmp_settings({ datamodel: 'bogus' }, { discovery: 'dhcp', verify_tls: '0' });
 

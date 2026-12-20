@@ -455,6 +455,31 @@ for (let all in [ false, true ]) {
 		ok(r.action in [ 'applied', 'recorded', 'ignored', 'kept', 'invalid' ], `${tag}: ${k} has a verdict`);
 }
 
+/* keep_wan (a preset's ACS): the WAN is recorded, voice still taken */
+{
+	let st = mkpstore(INIT);
+	let sys = { ...mksys(st, 'igd', 'provision'), keep_wan: true, shadow: () => ({}) };
+	let w = cwmp.provision_set(cwmp.model(sys), MIX[1][0], MIX[1][1], sys);
+	let v = cwmp.provision_set(cwmp.model(sys), MIX[0][0], MIX[0][1], sys);
+
+	ok(w.cat == 'wan' && w.action == 'recorded' && st.db.isp.igd_1_1_ppp_1?.username == null, `keep_wan: WAN recorded, not applied (${w.action})`);
+	ok(v.action == 'applied', 'keep_wan: voice still applied');
+	ok(cwmp.provision_set(cwmp.model({ ...sys, apply_all: true }), MIX[2][0], MIX[2][1], { ...sys, apply_all: true }).action == 'recorded', 'keep_wan wins over apply_all');
+}
+
+/* unknown_empty (a preset's ACS): unknown names under the root read as empty */
+{
+	let m = cwmp.model(mksys(mkpstore(INIT), 'device', 'provision'));
+	let o = { unknown_empty: true };
+	let g = cwmp.get_values(m, `${DEV}X_RJIL_FixedVoice.FLN`, o);
+
+	ok(g.values?.[0]?.[0] == `${DEV}X_RJIL_FixedVoice.FLN` && g.values?.[0]?.[1] == '' && g.values?.[0]?.[2] == 'xsd:string', `unknown leaf reads as '' (${sprintf('%J', g)})`);
+	ok(length(cwmp.get_values(m, `${DEV}X_RJIL_FixedVoice.`, o).values ?? [ 1 ]) == 0, 'unknown object reads as empty');
+	ok(cwmp.get_values(m, `${DEV}X_RJIL_FixedVoice.FLN`).fault == '9005', 'without unknown_empty: fault 9005');
+	ok(cwmp.get_values(m, `${IGD}X.Y`, o).fault == '9005', 'unknown_empty: a name outside the root still faults');
+	ok(cwmp.get_values(m, `${DEV}DeviceInfo.Manufacturer`, o).values?.[0]?.[1] != '', 'unknown_empty: known names keep their value');
+}
+
 /* shadow values read back, a recorded instance number */
 {
 	let sys = { ...mksys(mkpstore(INIT), 'igd', 'provision'), apply_all: false, shadow: () => ({ [`${IGD}LANDevice.1.WLANConfiguration.1.SSID`]: 'ISP-Net' }) };
