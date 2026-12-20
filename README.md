@@ -79,6 +79,18 @@ Details: [the community port](notes/research/community-port.md), [upstream OpenW
 
 Demo data. [How these are made](https://github.com/dtechterminal/luci-cortex/blob/main/tools/ui/screenshots.py).
 
+## Hardware
+
+| | |
+|---|---|
+| SoC | EcoNet EN7528, MIPS 1004Kc, 2 cores / 4 threads, about 900 MHz |
+| RAM | 256 MiB DDR3 |
+| Flash | 256 MiB SPI NAND, two firmware slots |
+| Ports | 4× Gigabit LAN, GPON fibre, 1 phone port (FXS), 1 USB |
+| WiFi | 2.4 GHz MediaTek MT7603E (802.11n), 5 GHz MediaTek MT7663 (802.11ac, up to 80 MHz) |
+
+More in [notes/research/board-hardware.md](notes/research/board-hardware.md).
+
 ## What works
 
 | | |
