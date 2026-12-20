@@ -22,6 +22,7 @@
 #include "../src/onu-ctl.h"
 #include "../src/onu-identity.h"
 #include "../src/onu-timing.h"
+#include "../src/onu-vlan.h"
 
 static int verbose;
 static int failures, checks;
@@ -1394,6 +1395,45 @@ static void t_timing(void)
 	CHECK(onu_int_delay_trial(4090, 10) == ONU_INT_DELAY_MAX);
 }
 
+/* Extended VLAN rule choice: the rule set an Airtel OLT sent (#77), in its
+ * order. VLAN 100 <-> 2958 (Internet) and 660 <-> 1005 come after the
+ * transparent "any VID" rules; exact VIDs must still win both ways. */
+static void t_vlan(void)
+{
+	const struct g2425g_omci_vlan vl[] = {
+		{ .uni_vid = G2425G_VID_UNTAGGED, .net_vid = 0xffff, .action = G2425G_VLAN_TRANSPARENT },
+		{ .uni_vid = G2425G_VID_ANY, .net_vid = G2425G_VID_ANY, .action = G2425G_VLAN_TRANSPARENT },
+		{ .uni_vid = G2425G_VID_ANY, .net_vid = G2425G_VID_ANY, .action = G2425G_VLAN_TRANSPARENT,
+		  .double_tagged = 1 },
+		{ .uni_vid = 100, .net_vid = 2958, .action = G2425G_VLAN_TRANSLATE },
+		{ .uni_vid = 660, .net_vid = 1005, .action = G2425G_VLAN_TRANSLATE },
+	};
+	const struct g2425g_omci_vlan drop_first[] = {
+		{ .uni_vid = 100, .net_vid = 2958, .action = G2425G_VLAN_DROP },
+		{ .uni_vid = 101, .net_vid = 2958, .action = G2425G_VLAN_TRANSLATE },
+		{ .uni_vid = 7, .net_vid = 0xffff, .action = G2425G_VLAN_TRANSLATE },
+	};
+	const unsigned int n = ARRAY_SIZE(vl);
+
+	cur_test = "vlan: downstream exact VID beats a transparent any";
+	CHECK(onu_vlan_ds(vl, n, true, 2958) == &vl[3]);
+	CHECK(onu_vlan_ds(vl, n, true, 1005) == &vl[4]);
+	cur_test = "vlan: downstream other VIDs pass transparently";
+	CHECK(onu_vlan_ds(vl, n, true, 42) == &vl[1]);
+	CHECK(onu_vlan_ds(vl, n, false, 0) == &vl[0]);
+	cur_test = "vlan: upstream exact VID beats any";
+	CHECK(onu_vlan_us(vl, n, true, 100) == &vl[3]);
+	CHECK(onu_vlan_us(vl, n, true, 660) == &vl[4]);
+	CHECK(onu_vlan_us(vl, n, true, 42) == &vl[1]);
+	CHECK(onu_vlan_us(vl, n, false, 0) == &vl[0]);
+	cur_test = "vlan: no rule";
+	CHECK(onu_vlan_ds(vl + 3, 2, true, 42) == NULL);
+	CHECK(onu_vlan_us(vl + 3, 2, false, 0) == NULL);
+	cur_test = "vlan: drop rules are skipped downstream; untagged translate";
+	CHECK(onu_vlan_ds(drop_first, 3, true, 2958) == &drop_first[1]);
+	CHECK(onu_vlan_ds(drop_first, 3, false, 0) == &drop_first[2]);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -1412,6 +1452,7 @@ int main(int argc, char **argv)
 	t_identity();
 	t_o3_preamble();
 	t_timing();
+	t_vlan();
 
 	printf("\n%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

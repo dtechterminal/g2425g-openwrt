@@ -70,6 +70,7 @@
 #include "onu-identity.h"
 #include "onu-phy-extra.h"
 #include "onu-timing.h"
+#include "onu-vlan.h"
 #include "ux3320-onu.h"
 
 /* GPON MAC registers, relative to 0x1fb64000 (airoha_xpon.h names) */
@@ -780,50 +781,14 @@ static const struct g2425g_omci_gem *dp_gem(const struct onu_dp_tbl *t, u16 port
 	return NULL;
 }
 
-/* upstream rule for a router-side frame: exact VID, else "any" */
 static const struct g2425g_omci_vlan *dp_vlan_us(const struct onu_dp_tbl *t, bool tagged, u16 vid)
 {
-	const struct g2425g_omci_vlan *any = NULL;
-	unsigned int i;
-
-	for (i = 0; i < t->nvl; i++) {
-		const struct g2425g_omci_vlan *v = &t->vl[i];
-
-		if (v->double_tagged)
-			continue;
-		if (!tagged) {
-			if (v->uni_vid == G2425G_VID_UNTAGGED)
-				return v;
-			continue;
-		}
-		if (v->uni_vid == vid)
-			return v;
-		if (v->uni_vid == G2425G_VID_ANY && !any)
-			any = v;
-	}
-	return any;
+	return onu_vlan_us(t->vl, t->nvl, tagged, vid);
 }
 
-/* downstream: the rule whose network side matches the received frame */
 static const struct g2425g_omci_vlan *dp_vlan_ds(const struct onu_dp_tbl *t, bool tagged, u16 vid)
 {
-	unsigned int i;
-
-	for (i = 0; i < t->nvl; i++) {
-		const struct g2425g_omci_vlan *v = &t->vl[i];
-
-		if (v->double_tagged || v->action == G2425G_VLAN_DROP)
-			continue;
-		if (v->action == G2425G_VLAN_TRANSPARENT) {
-			if (tagged ? v->uni_vid == vid || v->uni_vid == G2425G_VID_ANY
-				   : v->uni_vid == G2425G_VID_UNTAGGED)
-				return v;
-			continue;
-		}
-		if (tagged ? v->net_vid == vid : v->net_vid == 0xffff)
-			return v;
-	}
-	return NULL;
+	return onu_vlan_ds(t->vl, t->nvl, tagged, vid);
 }
 
 static bool onu_vlan_parse(struct sk_buff *skb, u16 *tci)
