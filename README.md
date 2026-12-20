@@ -188,7 +188,11 @@ drops.
 #### JioFiber (IPoE on VLAN 1015)
 
 JioFiber authenticates by the stock ONT's GPON serial, WAN MAC, and DHCPv4 options rather than
-PPPoE. To replace a Sercomm ONT (e.g. `JCOW414`, sticker MAC `AA:BB:CC:DD:EE:FF`):
+PPPoE. The setup wizard does it for you: in **Internet**, pick **Fibre (GPON)**, turn on
+**Replacing a fibre box** and **It is a JioFiber box**, and enter the MAC address from the old
+Sercomm box's label (e.g. `JCOW414`). The router works out everything below from it.
+
+The same by hand, for a sticker MAC `AA:BB:CC:DD:EE:FF`:
 
 ```sh
 # 1. Clone GPON identity (SCOM + last 8 hex digits of sticker MAC, OUI = first 6)
