@@ -165,6 +165,11 @@ ucode notes:
   `configs/feeds.conf` in its own pull request.
 - `main` is protected on both repos: every change goes through a pull
   request whose `test` check passes, merged by rebase. No force pushes.
+- Releases are daily (owner's decision, 2026-12-21): fixes merge during the
+  day and go out together in one release at 14:00 IST, when `main` has
+  more than notes and README since the last tag. A fix is not released on
+  its own; an urgent one (a regression that breaks routers) is the owner's
+  call.
 - Releases (tags) are made by the owner, or by the scheduled repo monitor
   (below). After a CI release the workflow opens a pull request (branch
   `readme/<tag>`) with the README one-liner; merge it after checking the
@@ -185,8 +190,9 @@ the owner-only and router-test rules above for its own work:
 - merge **its own** pull requests by rebase once the `test` check passes,
   even for boot, flash, ONU identity, PPE or base changes it could not test
   on a router (it says so in the pull request);
-- push a `v*` tag, with `notes/releases/<tag>.md`, when fixes have landed
-  on `main` since the last tag;
+- push the daily `v*` tag, with `notes/releases/<tag>.md`, when fixes have
+  landed on `main` since the last tag (its tools allow one tag a day,
+  between 14:00 and 18:00 IST, unless the owner grants another);
 - ship its own release (owner's decision, 2026-12-21): install the
   published pre-release on the owner's router with sysupgrade (settings
   kept, after a backup), check it comes back on that release with the fibre
