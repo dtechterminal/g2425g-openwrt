@@ -1,7 +1,7 @@
-From a3f855be200e669a175272cc3082335c469b59b8 Mon Sep 17 00:00:00 2001
+From faaa4bbefd3e48c366a387efc759d0d8ae792a33 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 06:35:13 +0530
-Subject: [PATCH 06/32] econet: nokia g-2425g: make flag/flagback writable
+Subject: [PATCH 06/55] econet: nokia g-2425g: make flag/flagback writable
 
 The boot-slot record must be writable from OpenWrt so a running slot B
 can commit itself and clear boot_fail_num after a healthy boot.
@@ -12,7 +12,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index 4390609712..ad9cfcca51 100644
+index 43906097..ad9cfcca 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -465,16 +465,16 @@
@@ -35,5 +35,5 @@ index 4390609712..ad9cfcca51 100644
  
  		partition@6e40000 {
 -- 
-2.56.1
+2.47.3
 

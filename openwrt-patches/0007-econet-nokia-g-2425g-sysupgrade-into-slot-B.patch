@@ -1,7 +1,7 @@
-From 024348e4b8c365c82b19e0aa0aeda96db1b0a67b Mon Sep 17 00:00:00 2001
+From f00056eb42455016b289d0e34d19e6575d93f181 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 06:44:25 +0530
-Subject: [PATCH 07/32] econet: nokia g-2425g: sysupgrade into slot B
+Subject: [PATCH 07/55] econet: nokia g-2425g: sysupgrade into slot B
 
 OpenWrt runs from slot B (image1): HDR2 kernel + stock bootram trailer in
 the first 7 MiB, UBI behind it. sysupgrade validates the new kernel and
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 71 insertions(+), 3 deletions(-)
 
 diff --git a/target/linux/econet/base-files/lib/upgrade/platform.sh b/target/linux/econet/base-files/lib/upgrade/platform.sh
-index 19c0072e63..bbe5cf3513 100644
+index 19c0072e..bbe5cf35 100644
 --- a/target/linux/econet/base-files/lib/upgrade/platform.sh
 +++ b/target/linux/econet/base-files/lib/upgrade/platform.sh
 @@ -1,3 +1,56 @@
@@ -112,7 +112,7 @@ index 19c0072e63..bbe5cf3513 100644
  	esac
  }
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index ad9cfcca51..0740770794 100644
+index ad9cfcca..07407707 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -399,11 +399,11 @@
@@ -130,7 +130,7 @@ index ad9cfcca51..0740770794 100644
  
  		/*
 diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
-index acc2b7e393..dd11bcdb67 100644
+index acc2b7e3..dd11bcdb 100644
 --- a/target/linux/econet/image/en7528.mk
 +++ b/target/linux/econet/image/en7528.mk
 @@ -69,7 +69,6 @@ define Device/nokia_g-2425g
@@ -142,5 +142,5 @@ index acc2b7e393..dd11bcdb67 100644
    # (len = (kernel_len + 0x10118) & ~0xffff) before decoding, which
    # overruns the bootram itself at 0x81f00000 unless kernel_len <
 -- 
-2.56.1
+2.47.3
 

@@ -1,7 +1,7 @@
-From 356aca72643450077e48e073c54171c7d1ed303a Mon Sep 17 00:00:00 2001
+From 90d92904a79044512cf1e24613faee8e53f70de0 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 20:09:07 +0530
-Subject: [PATCH 19/32] econet-eth: take the RX hash from the PPE only when it
+Subject: [PATCH 19/55] econet-eth: take the RX hash from the PPE only when it
  hashed the flow
 
 With the PPE running, the RX descriptor's ppe_entry is the FOE slot of
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch b/package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch
 new file mode 100644
-index 0000000000..7f101b20f8
+index 00000000..7f101b20
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/104-qdma-rx-hash-from-ppe-lookups.patch
 @@ -0,0 +1,109 @@
@@ -147,5 +147,5 @@ index 0000000000..7f101b20f8
 + 	case EN75_PPE_CRSN_UN_HIT:
 + 	case EN75_PPE_CRSN_HIT_UNBIND:
 -- 
-2.56.1
+2.47.3
 

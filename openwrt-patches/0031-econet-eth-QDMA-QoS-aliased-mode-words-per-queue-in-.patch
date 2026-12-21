@@ -1,7 +1,7 @@
-From 5b66ce54c2619ab4506122d6148e59e9a31043c9 Mon Sep 17 00:00:00 2001
+From 206ce0b56024146af2b7687552038dd62a368179 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 22:49:58 +0530
-Subject: [PATCH 31/32] econet-eth: QDMA QoS: aliased mode words, per-queue
+Subject: [PATCH 31/55] econet-eth: QDMA QoS: aliased mode words, per-queue
  in-flight cap, leaf routing
 
 Review fixes for patch 110 (tc ETS / HTB offload), tested on the box with
@@ -34,7 +34,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 613 insertions(+), 170 deletions(-)
 
 diff --git a/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch b/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
-index 8de7d27bb0..401528c7b1 100644
+index 8de7d27b..401528c7 100644
 --- a/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
 +++ b/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
 @@ -2,24 +2,42 @@ From: Ankur Pandey <ankurpandeyvns@gmail.com>
@@ -1304,5 +1304,5 @@ index 8de7d27bb0..401528c7b1 100644
 ++
  +#endif
 -- 
-2.56.1
+2.47.3
 

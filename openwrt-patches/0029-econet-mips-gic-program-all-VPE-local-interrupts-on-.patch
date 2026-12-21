@@ -1,7 +1,7 @@
-From 4febf4cc9d051f5cdf52cecf87a31be7ad9fcad5 Mon Sep 17 00:00:00 2001
+From 36709e507862cb7bfd56d2b4470bd7d7099d6ad6 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 21:21:42 +0530
-Subject: [PATCH 29/32] econet: mips-gic: program all-VPE local interrupts on a
+Subject: [PATCH 29/55] econet: mips-gic: program all-VPE local interrupts on a
  single cluster
 
 Patch 130 alone does not deliver the 1004K perf counter interrupt. Since
@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch b/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
 new file mode 100644
-index 0000000000..1ece91dd4f
+index 00000000..1ece91dd
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/131-irqchip-mips-gic-program-all-VPE-local-interrupts-on-a-single-cluster.patch
 @@ -0,0 +1,146 @@
@@ -180,5 +180,5 @@ index 0000000000..1ece91dd4f
 + 	return 0;
 + }
 -- 
-2.56.1
+2.47.3
 

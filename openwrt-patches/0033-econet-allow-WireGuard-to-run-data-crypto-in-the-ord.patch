@@ -1,8 +1,8 @@
-From 115dc80999f88161e5e05500ae8d7f41c2deac75 Mon Sep 17 00:00:00 2001
+From 3e94e52abb0fbff101733c14fbefa90b2f282100 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Wed, 2 Dec 2026 12:01:23 +0530
-Subject: [PATCH] econet: allow WireGuard to run data crypto in the ordered
- peer consumer
+Subject: [PATCH 33/55] econet: allow WireGuard to run data crypto in the
+ ordered peer consumer
 
 Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
 ---
@@ -12,7 +12,7 @@ Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
 
 diff --git a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
 new file mode 100644
-index 0000000000..2edd0a9b9f
+index 00000000..2edd0a9b
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
 @@ -0,0 +1,187 @@
@@ -204,5 +204,5 @@ index 0000000000..2edd0a9b9f
 + 	rcu_read_unlock_bh();
 + 	if (likely(!ret || ret == -EPIPE))
 -- 
-2.56.1
+2.47.3
 

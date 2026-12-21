@@ -1,7 +1,7 @@
-From 237ac8d4def43bf1c7f9ce6ab75ae75e43469e90 Mon Sep 17 00:00:00 2001
+From 4c279d6842d431d95bb7c6e4c2b30ab51ed60cac Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Fri, 4 Dec 2026 23:57:11 +0530
-Subject: [PATCH] mt76: mt7663: drive the radio LED through the firmware
+Subject: [PATCH 47/55] mt76: mt7663: drive the radio LED through the firmware
 
 On MT7663 the LED registers mt7615 programs have no visible effect, so
 the G-2425G's WLAN 5G LED never lit. Add two mt76 patches:
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch b/package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch
 new file mode 100644
-index 0000000000..4aec2fbb0f
+index 00000000..4aec2fbb
 --- /dev/null
 +++ b/package/kernel/mt76/patches/106-wifi-mt76-mt7615-debugfs-knob-for-the-LED-pin.patch
 @@ -0,0 +1,67 @@
@@ -95,7 +95,7 @@ index 0000000000..4aec2fbb0f
 + 	debugfs_create_u32("rf_regidx", 0600, dir, &dev->debugfs_rf_reg);
 diff --git a/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch b/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
 new file mode 100644
-index 0000000000..b1ea39997c
+index 00000000..b1ea3999
 --- /dev/null
 +++ b/package/kernel/mt76/patches/107-wifi-mt76-mt7663-set-the-LED-through-the-firmware.patch
 @@ -0,0 +1,135 @@
@@ -235,5 +235,5 @@ index 0000000000..b1ea39997c
 + 		dev->mphy.leds.cdev.blink_set = mt7615_led_set_blink;
 + 	}
 -- 
-2.56.1
+2.47.3
 

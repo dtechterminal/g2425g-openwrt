@@ -1,8 +1,8 @@
-From f34f266e1c9d5b2a0849a672838a6e467bfd2fe4 Mon Sep 17 00:00:00 2001
+From b9f937fc65e74cab84577b646309b10189c31afc Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 06:56:10 +0530
-Subject: [PATCH] econet-eth: bind PPE flows without a table scan in the RX
- path
+Subject: [PATCH 42/55] econet-eth: bind PPE flows without a table scan in the
+ RX path
 
 When the descriptor candidate missed, the RX softirq scanned all 16384
 entries of the uncached FOE table, again every 100 ms for each pending
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch b/package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch
 new file mode 100644
-index 0000000000..a9fdc60b74
+index 00000000..a9fdc60b
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/111-ppe-rx-commit-without-table-scan.patch
 @@ -0,0 +1,473 @@
@@ -510,5 +510,5 @@ index 0000000000..a9fdc60b74
 + 
 + 	rhashtable_free_and_destroy(&ppe->flow_table, en75_flow_free_cb, NULL);
 -- 
-2.56.1
+2.47.3
 

@@ -1,7 +1,7 @@
-From c75bda01a097b3c9e7f1e023aeaceeef4c1ebeab Mon Sep 17 00:00:00 2001
+From 1c485766200cfb556216c4f5c7d612ddb3f97df6 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 20:04:18 +0530
-Subject: [PATCH 18/32] build: add CONFIG_PKG_NO_MIPS16, a per-image list of
+Subject: [PATCH 18/55] build: add CONFIG_PKG_NO_MIPS16, a per-image list of
  packages built without MIPS16
 
 MIPS16 halves the code size but costs a lot of speed in interpreters and
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 23 insertions(+)
 
 diff --git a/include/package.mk b/include/package.mk
-index 4e70baf076..2823bad2c1 100644
+index a73699cc..1d67fdc8 100644
 --- a/include/package.mk
 +++ b/include/package.mk
 @@ -42,6 +42,17 @@ ifeq ($(call pkg_build_flag,iremap,1),1)
@@ -46,7 +46,7 @@ index 4e70baf076..2823bad2c1 100644
    ifeq ($(call pkg_build_flag,mips16,1),1)
      TARGET_ASFLAGS_DEFAULT = $(filter-out -mips16 -minterlink-mips16,$(TARGET_CFLAGS))
 diff --git a/toolchain/Config.in b/toolchain/Config.in
-index 157d755f33..fb5fa34b92 100644
+index 8d7b2956..3f3fd5a6 100644
 --- a/toolchain/Config.in
 +++ b/toolchain/Config.in
 @@ -37,6 +37,18 @@ menuconfig TARGET_OPTIONS
@@ -69,5 +69,5 @@ index 157d755f33..fb5fa34b92 100644
  	choice BPF_TOOLCHAIN
  		prompt "BPF toolchain" if DEVEL
 -- 
-2.56.1
+2.47.3
 

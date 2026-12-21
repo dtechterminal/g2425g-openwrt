@@ -1,7 +1,8 @@
-From c19a324d37f04379bf2efb1720a618147266ef86 Mon Sep 17 00:00:00 2001
+From caed14b081ca333a05ec0f27862f8eb26a933759 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Fri, 4 Dec 2026 23:57:11 +0530
-Subject: [PATCH] econet: g-2425g: name the front-panel LEDs after their labels
+Subject: [PATCH 46/55] econet: g-2425g: name the front-panel LEDs after their
+ labels
 
 The LED nodes followed the stock LED table, which had the meaning of
 three GPIOs wrong. Each LED was lit alone on hardware to match pins to
@@ -26,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 35 insertions(+), 16 deletions(-)
 
 diff --git a/target/linux/econet/base-files/etc/board.d/01_leds b/target/linux/econet/base-files/etc/board.d/01_leds
-index fcdd325bc3..6df2b78c75 100644
+index fcdd325b..6df2b78c 100644
 --- a/target/linux/econet/base-files/etc/board.d/01_leds
 +++ b/target/linux/econet/base-files/etc/board.d/01_leds
 @@ -41,8 +41,10 @@ nokia,g-2425g)
@@ -43,7 +44,7 @@ index fcdd325bc3..6df2b78c75 100644
  esac
  
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index a49f2f301f..66b9e59134 100644
+index a49f2f30..66b9e591 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -115,27 +115,38 @@
@@ -139,5 +140,5 @@ index a49f2f301f..66b9e59134 100644
  };
  
 -- 
-2.56.1
+2.47.3
 

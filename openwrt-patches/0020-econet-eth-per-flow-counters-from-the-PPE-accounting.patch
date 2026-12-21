@@ -1,7 +1,7 @@
-From ce4b6d077ab3e5021254d16176ad52ccc89e4c92 Mon Sep 17 00:00:00 2001
+From 77b563ef54c9d10eb3392e271138aa3873513238 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 20:09:07 +0530
-Subject: [PATCH 20/32] econet-eth: per-flow counters from the PPE accounting
+Subject: [PATCH 20/55] econet-eth: per-flow counters from the PPE accounting
  groups
 
 FoE v1 entries have no byte or packet counters, so FLOW_CLS_STATS
@@ -50,7 +50,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch b/package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch
 new file mode 100644
-index 0000000000..b6f5436a72
+index 00000000..b6f5436a
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/105-ppe-flow-counters-accounting-groups.patch
 @@ -0,0 +1,574 @@
@@ -629,5 +629,5 @@ index 0000000000..b6f5436a72
 + 	rhashtable_free_and_destroy(&ppe->flow_table, en75_flow_free_cb, NULL);
 + }
 -- 
-2.56.1
+2.47.3
 

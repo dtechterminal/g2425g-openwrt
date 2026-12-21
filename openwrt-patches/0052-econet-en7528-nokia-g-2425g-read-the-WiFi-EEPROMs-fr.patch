@@ -1,8 +1,8 @@
-From 21ad3cd2d96c78ada11172a7fa695f95f20e94d8 Mon Sep 17 00:00:00 2001
+From 49b88ef0993a9eaa0aa64daa7011c5b92c7f841b Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Sun, 13 Dec 2026 00:27:40 +0530
-Subject: [PATCH] econet: en7528: nokia g-2425g: read the WiFi EEPROMs from
- "wifi-cal"
+Subject: [PATCH 52/55] econet: en7528: nokia g-2425g: read the WiFi EEPROMs
+ from "wifi-cal"
 
 Some G-2425G units (Airtel stock builds) leave the extfs copies of the
 factory WiFi EEPROMs empty. The radios then fall back to their driver
@@ -20,7 +20,7 @@ other partition keeps its mtd number. The unused extfs cells go.
  1 file changed, 35 insertions(+), 18 deletions(-)
 
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index 66b9e59134..bb239ba439 100644
+index 66b9e591..bb239ba4 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -243,7 +243,7 @@
@@ -109,5 +109,5 @@ index 66b9e59134..bb239ba439 100644
  };
  
 -- 
-2.56.1
+2.47.3
 

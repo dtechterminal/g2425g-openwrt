@@ -1,7 +1,8 @@
-From 508fda3386b991bf1eb2a624595ef31255e5acd4 Mon Sep 17 00:00:00 2001
+From 257d0fcfa2aed8d0215376b85a2e6828000428a2 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 06:18:41 +0530
-Subject: [PATCH] econet-eth: re-arm aged PPE flows with a backdated scan time
+Subject: [PATCH 40/55] econet-eth: re-arm aged PPE flows with a backdated scan
+ time
 
 When the engine aged a bound flow out, en75_flow_lastused_locked() set
 last_scan = 0. jiffies starts at INITIAL_JIFFIES (-300 s), so a zero reads
@@ -22,7 +23,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 55 insertions(+), 47 deletions(-)
 
 diff --git a/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch b/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
-index c52460df77..3aa872ed5f 100644
+index c52460df..3aa872ed 100644
 --- a/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
 +++ b/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
 @@ -16,7 +16,8 @@ MTK special tag for the DSA egress port) that is bound into the slot the
@@ -323,5 +324,5 @@ index c52460df77..3aa872ed5f 100644
   	}
   
 -- 
-2.56.1
+2.47.3
 

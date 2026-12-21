@@ -1,7 +1,7 @@
-From e2e1ad4b11a374f906cf0d3bcb8b6c42f24198f0 Mon Sep 17 00:00:00 2001
+From 6d6d455b529e6cd3c08df0520a7910abba1136b2 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 06:59:10 +0530
-Subject: [PATCH] econet: default WireGuard peer RX crypto on
+Subject: [PATCH 43/55] econet: default WireGuard peer RX crypto on
 
 The peer RX crypto path is a measured win on the EN7528 (perf-round4)
 and the G-2425G turned it on with an overlay modules.d file that shadows
@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
-index 2edd0a9b9f..b0935c0f9c 100644
+index 2edd0a9b..b0935c0f 100644
 --- a/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
 +++ b/target/linux/econet/patches-6.18/731-wireguard-optional-per-peer-crypto.patch
 @@ -10,7 +10,9 @@ reference. Replay, lifetime and allowed-IP checks use the existing path.
@@ -39,5 +39,5 @@ index 2edd0a9b9f..b0935c0f9c 100644
  +MODULE_PARM_DESC(peer_rx_crypt, "Process data in the ordered peer NAPI poll");
  +
 -- 
-2.56.1
+2.47.3
 

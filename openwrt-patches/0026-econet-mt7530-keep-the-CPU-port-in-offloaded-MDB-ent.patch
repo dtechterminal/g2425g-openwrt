@@ -1,7 +1,7 @@
-From a8289e52e1ab8e18dbb904597d1507b6dd747b64 Mon Sep 17 00:00:00 2001
+From b5caf27bf9fe685c9a8079c99f914134162db25c Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 20:19:09 +0530
-Subject: [PATCH 26/32] econet: mt7530: keep the CPU port in offloaded MDB
+Subject: [PATCH 26/55] econet: mt7530: keep the CPU port in offloaded MDB
  entries
 
 With IGMP/MLD snooping on, the mt7530 ATU entry for a group holds only
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch b/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
 new file mode 100644
-index 0000000000..239eafe001
+index 00000000..239eafe0
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/730-net-dsa-mt7530-keep-the-CPU-port-in-MDB-entries.patch
 @@ -0,0 +1,108 @@
@@ -135,5 +135,5 @@ index 0000000000..239eafe001
 + 	return ret;
 + }
 -- 
-2.56.1
+2.47.3
 

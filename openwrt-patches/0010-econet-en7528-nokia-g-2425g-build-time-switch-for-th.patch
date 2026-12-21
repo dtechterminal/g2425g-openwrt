@@ -1,7 +1,7 @@
-From e05f31767d6f04cb12b334e898f91caff67a3564 Mon Sep 17 00:00:00 2001
+From 4c45c3728b8753ab953f2f5a6f299cc962a7de41 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 13:28:49 +0530
-Subject: [PATCH 10/32] econet: en7528: nokia g-2425g: build-time switch for
+Subject: [PATCH 10/55] econet: en7528: nokia g-2425g: build-time switch for
  the FXS DT nodes
 
 The FXS nodes (pcm0, csi0 with the DXS, dxs_fxs) stay disabled by
@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 23 insertions(+), 6 deletions(-)
 
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi b/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
-index 270b2c6102..0416f8cd05 100644
+index 270b2c61..0416f8cd 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
 @@ -11,9 +11,12 @@
@@ -78,7 +78,7 @@ index 270b2c6102..0416f8cd05 100644
  	};
  };
 diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
-index dd11bcdb67..a07a80aace 100644
+index dd11bcdb..a07a80aa 100644
 --- a/target/linux/econet/image/en7528.mk
 +++ b/target/linux/econet/image/en7528.mk
 @@ -64,6 +64,13 @@ TARGET_DEVICES += jiofiber_jcow407
@@ -96,5 +96,5 @@ index dd11bcdb67..a07a80aace 100644
    DEVICE_VENDOR := Nokia
    DEVICE_MODEL := G-2425G
 -- 
-2.56.1
+2.47.3
 

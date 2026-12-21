@@ -1,7 +1,7 @@
-From 7c4fe6734533e554efaa2b5ea9eac6ac0bbf479f Mon Sep 17 00:00:00 2001
+From 6a556ee86809926c78156ab12b13cd5c7f8b3750 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 18:03:45 +0530
-Subject: [PATCH 15/32] econet: en7528: describe the EIP-93 crypto engine,
+Subject: [PATCH 15/55] econet: en7528: describe the EIP-93 crypto engine,
  disabled
 
 The EN7528 has the Inside Secure EIP-93 at 0x1fb70000 (GIC shared 28,
@@ -25,10 +25,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch
 
 diff --git a/package/kernel/linux/modules/crypto.mk b/package/kernel/linux/modules/crypto.mk
-index e50fdfbfd1..c55537f4e2 100644
+index 82715665..97f073b6 100644
 --- a/package/kernel/linux/modules/crypto.mk
 +++ b/package/kernel/linux/modules/crypto.mk
-@@ -552,7 +552,7 @@ $(eval $(call KernelPackage,crypto-hw-talitos))
+@@ -604,7 +604,7 @@ $(eval $(call KernelPackage,crypto-aes-ppc-spe))
  
  define KernelPackage/crypto-hw-eip93
    TITLE:=MTK EIP93 crypto module
@@ -37,7 +37,7 @@ index e50fdfbfd1..c55537f4e2 100644
  	+kmod-crypto-authenc \
  	+kmod-crypto-des \
  	+kmod-crypto-md5 \
-@@ -570,7 +570,7 @@ endef
+@@ -622,7 +622,7 @@ endef
  
  define KernelPackage/crypto-hw-eip93/description
  Kernel module to enable EIP-93 Crypto engine as found
@@ -47,7 +47,7 @@ index e50fdfbfd1..c55537f4e2 100644
  IPSEC offload with authenc(hmac(sha1/sha256), aes/cbc/rfc3686)
  endef
 diff --git a/target/linux/econet/dts/en7528.dtsi b/target/linux/econet/dts/en7528.dtsi
-index 9402c516fc..91ca7fc869 100644
+index 9402c516..91ca7fc8 100644
 --- a/target/linux/econet/dts/en7528.dtsi
 +++ b/target/linux/econet/dts/en7528.dtsi
 @@ -145,6 +145,27 @@
@@ -80,7 +80,7 @@ index 9402c516fc..91ca7fc869 100644
  		reg = <0x1fb90000 0x3e00>,
 diff --git a/target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch b/target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch
 new file mode 100644
-index 0000000000..1b903d620a
+index 00000000..1b903d62
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/321-crypto-eip93-enable-for-econet-en7528.patch
 @@ -0,0 +1,18 @@
@@ -103,5 +103,5 @@ index 0000000000..1b903d620a
 + 	select CRYPTO_LIB_DES
 + 	select CRYPTO_SKCIPHER
 -- 
-2.56.1
+2.47.3
 

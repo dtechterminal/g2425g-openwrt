@@ -1,7 +1,7 @@
-From 169d471dfb4b165762dbaa743e9f381477c3b7ca Mon Sep 17 00:00:00 2001
+From a2183ef6447b88fc392241a3aa1d5c6990374259 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 20:10:15 +0530
-Subject: [PATCH 24/32] econet: eip93: fix the crypto self-test failures on
+Subject: [PATCH 24/55] econet: eip93: fix the crypto self-test failures on
  EN7528
 
 With CONFIG_CRYPTO_SELFTESTS_FULL the EIP-93 driver failed ctr(aes),
@@ -42,7 +42,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch b/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
 new file mode 100644
-index 0000000000..b015b347df
+index 00000000..b015b347
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/047-v7.1-crypto-inside-secure-eip93-correct-ecb-des-eip93-typo.patch
 @@ -0,0 +1,24 @@
@@ -72,7 +72,7 @@ index 0000000000..b015b347df
 + 					CRYPTO_ALG_KERN_DRIVER_ONLY,
 diff --git a/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch b/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
 new file mode 100644
-index 0000000000..782040216b
+index 00000000..78204021
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/322-crypto-eip93-process-whole-blocks-for-an-unaligned-CTR-tail.patch
 @@ -0,0 +1,134 @@
@@ -212,7 +212,7 @@ index 0000000000..782040216b
 + 
 diff --git a/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch b/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
 new file mode 100644
-index 0000000000..d26720f05d
+index 00000000..d26720f0
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/323-crypto-eip93-fix-the-CTR-and-RFC-3686-output-IV.patch
 @@ -0,0 +1,68 @@
@@ -286,7 +286,7 @@ index 0000000000..d26720f05d
 + 	kfree(rctx->sa_state);
 diff --git a/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch b/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
 new file mode 100644
-index 0000000000..5b51f807e7
+index 00000000..5b51f807
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/324-crypto-eip93-use-separate-SA-records-for-encryption-and-decryption.patch
 @@ -0,0 +1,265 @@
@@ -557,7 +557,7 @@ index 0000000000..5b51f807e7
 + 				 sizeof(*rctx->sa_state_ctr),
 diff --git a/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch b/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
 new file mode 100644
-index 0000000000..eb4ed43bfc
+index 00000000..eb4ed43b
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/325-crypto-eip93-bounce-destinations-that-share-a-cache-line.patch
 @@ -0,0 +1,219 @@
@@ -782,7 +782,7 @@ index 0000000000..eb4ed43bfc
 + struct eip93_desc_ring {
 diff --git a/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch b/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
 new file mode 100644
-index 0000000000..13c78c144a
+index 00000000..13c78c14
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/326-crypto-eip93-do-not-sleep-in-allocations-for-atomic-requests.patch
 @@ -0,0 +1,154 @@
@@ -941,5 +941,5 @@ index 0000000000..13c78c144a
 + int eip93_put_descriptor(struct eip93_device *eip93, struct eip93_descriptor *desc);
 + 
 -- 
-2.56.1
+2.47.3
 

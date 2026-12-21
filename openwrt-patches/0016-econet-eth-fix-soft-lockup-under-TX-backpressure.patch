@@ -1,7 +1,7 @@
-From 1e9bbed331e6dc2c2f4e229b92c7c7f75cb4bd80 Mon Sep 17 00:00:00 2001
+From 6745056ae8fd9d1aa916eb893bf19de07eb5c9ad Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 18:18:59 +0530
-Subject: [PATCH 16/32] econet-eth: fix soft lockup under TX backpressure
+Subject: [PATCH 16/55] econet-eth: fix soft lockup under TX backpressure
 
 Add econet-eth patch 103. Routing 1400-byte frames into a flow-controlled
 100 Mbit/s port soft-locked CPU0 and panicked the box. Two causes:
@@ -25,7 +25,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch b/package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch
 new file mode 100644
-index 0000000000..ff849121e0
+index 00000000..ff849121
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/103-fix-tx-backpressure-lockup.patch
 @@ -0,0 +1,297 @@
@@ -327,5 +327,5 @@ index 0000000000..ff849121e0
 + 
 + 	err = en75_init(eth->dev, qdma, irqs, num_irqs);
 -- 
-2.56.1
+2.47.3
 

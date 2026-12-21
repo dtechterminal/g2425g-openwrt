@@ -1,7 +1,7 @@
-From 96a1f4e45348d0c89b8d04b65f6b663b458339b4 Mon Sep 17 00:00:00 2001
+From ce7ad98b384568e8a33cedef96520ed3827dd1e7 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 21:20:52 +0530
-Subject: [PATCH 28/32] econet-eth: leave the PPE and the GDM forwarding in a
+Subject: [PATCH 28/55] econet-eth: leave the PPE and the GDM forwarding in a
  known state
 
 Nothing reset the PPE at probe. en75_ppe_stop() cleared GLO_CFG and the
@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch b/package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch
 new file mode 100644
-index 0000000000..9b19df95d1
+index 00000000..9b19df95
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/109-ppe-gdm-reset-to-known-state.patch
 @@ -0,0 +1,141 @@
@@ -173,5 +173,5 @@ index 0000000000..9b19df95d1
 + void en75_ppe_debugfs_init(struct en75_ppe *ppe);
 + 
 -- 
-2.56.1
+2.47.3
 

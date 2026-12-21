@@ -1,7 +1,7 @@
-From f29c1c9228e0bd359e2ac83129207c648b453298 Mon Sep 17 00:00:00 2001
+From cbfc4aee33d84de03cc72d76bd6eb73809f829b6 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 03:20:16 +0530
-Subject: [PATCH 03/32] econet: en7528: G-2425G test image fits the stock
+Subject: [PATCH 03/55] econet: en7528: G-2425G test image fits the stock
  bootram
 
 The stock bootram copies the LZMA kernel to 0x80002000 + 4*len before
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 103 insertions(+), 17 deletions(-)
 
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index a32c33517e..273c3afe6c 100644
+index a32c3351..273c3afe 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -65,8 +65,9 @@
@@ -37,7 +37,7 @@ index a32c33517e..273c3afe6c 100644
  		 * Stock Linux only sees RAM below 0x0f000000; the top of RAM is
  		 * kept out of the usable range, as on the RAM-booted community
 diff --git a/target/linux/econet/image/Makefile b/target/linux/econet/image/Makefile
-index f92bd2b008..41f1927a21 100644
+index f92bd2b0..41f1927a 100644
 --- a/target/linux/econet/image/Makefile
 +++ b/target/linux/econet/image/Makefile
 @@ -1,7 +1,7 @@
@@ -66,7 +66,7 @@ index f92bd2b008..41f1927a21 100644
  
  # Kernel in a raw TRX partition, root squashfs in UBI. FACTORY_SIZE must be the
 diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
-index 50f85108ac..07cd08fa43 100644
+index 50f85108..07cd08fa 100644
 --- a/target/linux/econet/image/en7528.mk
 +++ b/target/linux/econet/image/en7528.mk
 @@ -58,22 +58,28 @@ define Device/jiofiber_jcow407
@@ -107,7 +107,7 @@ index 50f85108ac..07cd08fa43 100644
  endef
  TARGET_DEVICES += nokia_g-2425g
 diff --git a/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
-index a7243ad9e5..1c0e0d17b0 100644
+index a7243ad9..1c0e0d17 100644
 --- a/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
 +++ b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
 @@ -8,12 +8,72 @@ and if the watchdog is already running at probe (armed by boot code),
@@ -224,5 +224,5 @@ index a7243ad9e5..1c0e0d17b0 100644
  +++ b/drivers/watchdog/Kconfig	2026-12-01 02:49:52.457401775 +0530
  @@ -422,7 +422,7 @@
 -- 
-2.56.1
+2.47.3
 

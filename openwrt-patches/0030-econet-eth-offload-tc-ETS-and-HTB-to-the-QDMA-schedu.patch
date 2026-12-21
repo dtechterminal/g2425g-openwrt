@@ -1,7 +1,7 @@
-From 495d3389f94b3135efeb4ef8ccb92634281c3d50 Mon Sep 17 00:00:00 2001
+From ba2c3a409ebc8468ba183d6910f88d9122129913 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 22:13:32 +0530
-Subject: [PATCH 30/32] econet-eth: offload tc ETS and HTB to the QDMA
+Subject: [PATCH 30/55] econet-eth: offload tc ETS and HTB to the QDMA
  scheduler and rate limiters
 
 Patch 110 programs the per-channel QDMA scheduler (strict priority / WRR)
@@ -31,7 +31,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch b/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
 new file mode 100644
-index 0000000000..8de7d27bb0
+index 00000000..8de7d27b
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/110-qdma-hw-qos-ets-htb-offload.patch
 @@ -0,0 +1,1057 @@
@@ -1093,5 +1093,5 @@ index 0000000000..8de7d27bb0
 ++
 ++#endif
 -- 
-2.56.1
+2.47.3
 

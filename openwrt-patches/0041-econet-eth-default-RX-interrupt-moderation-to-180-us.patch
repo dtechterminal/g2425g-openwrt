@@ -1,8 +1,8 @@
-From 0dc1d77decaffa10ac13a72d9300ed9c19719f55 Mon Sep 17 00:00:00 2001
+From 6cf9af0feac187d1c70ccbd459014e94c1cf1ae6 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 06:18:41 +0530
-Subject: [PATCH] econet-eth: default RX interrupt moderation to 180 us / 64
- frames
+Subject: [PATCH 41/55] econet-eth: default RX interrupt moderation to 180 us /
+ 64 frames
 
 perf-round3 section 6 measured 180 us / 64 frames as the best setting
 (TCP receive CPU per 100 Mbit/s 143 -> 99 %, +5.3k small-frame pps,
@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 10 insertions(+), 7 deletions(-)
 
 diff --git a/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch b/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch
-index 49bf261b49..d85779105e 100644
+index 49bf261b..d8577910 100644
 --- a/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch
 +++ b/package/kernel/econet-eth/patches/108-qdma-rx-interrupt-moderation.patch
 @@ -19,7 +19,10 @@ Expose it as ethtool -C rx-usecs / rx-frames (0 / 1 turns it off). The
@@ -87,5 +87,5 @@ index 49bf261b49..d85779105e 100644
   	qdma->soc = cfg->soc;
   	qdma->eth = eth;
 -- 
-2.56.1
+2.47.3
 

@@ -1,7 +1,7 @@
-From 865642b3a653709f9bdd0ca9a0c0909c3e462c41 Mon Sep 17 00:00:00 2001
+From 9a7c7b156ef122620593ede8075e874e2ba09426 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 07:01:16 +0530
-Subject: [PATCH] econet-eth: name EN7528 in the package title
+Subject: [PATCH 44/55] econet-eth: name EN7528 in the package title
 
 The driver runs on EN7528 too (the G-2425G and the other en7528 boards).
 AUTOLOAD stays: every econet board gets kmod-econet-eth from the target's
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/package/kernel/econet-eth/Makefile b/package/kernel/econet-eth/Makefile
-index f3c7c37d7e..981df010a6 100644
+index f3c7c37d..981df010 100644
 --- a/package/kernel/econet-eth/Makefile
 +++ b/package/kernel/econet-eth/Makefile
 @@ -14,14 +14,14 @@ include $(INCLUDE_DIR)/package.mk
@@ -35,5 +35,5 @@ index f3c7c37d7e..981df010a6 100644
  
  define Build/Prepare
 -- 
-2.56.1
+2.47.3
 

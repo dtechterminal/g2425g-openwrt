@@ -1,7 +1,7 @@
-From 2e73baf3769f4d7a9baa633a3167935d45284086 Mon Sep 17 00:00:00 2001
+From b8522f2347c3830d69a335115048c0428d884887 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 02:55:22 +0530
-Subject: [PATCH 01/32] econet: en7528: enable the hardware watchdog
+Subject: [PATCH 01/55] econet: en7528: enable the hardware watchdog
 
 The EN7528 timer block has the same watchdog as the Airoha EN7581
 (timer 5, control bit 25, load value at 0x2c, reload at 0x38). Let
@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
 
 diff --git a/target/linux/econet/en7528/config-6.18 b/target/linux/econet/en7528/config-6.18
-index 8d5219ccc1..c4305592a4 100644
+index 8d5219cc..c4305592 100644
 --- a/target/linux/econet/en7528/config-6.18
 +++ b/target/linux/econet/en7528/config-6.18
 @@ -1,3 +1,4 @@
@@ -35,7 +35,7 @@ index 8d5219ccc1..c4305592a4 100644
  CONFIG_XXHASH=y
 diff --git a/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
 new file mode 100644
-index 0000000000..a7243ad9e5
+index 00000000..a7243ad9
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/920-watchdog-airoha-support-econet-en7528.patch
 @@ -0,0 +1,57 @@
@@ -97,5 +97,5 @@ index 0000000000..a7243ad9e5
 + 	help
 + 	  Watchdog timer embedded into Airoha SoC. This will reboot your
 -- 
-2.56.1
+2.47.3
 

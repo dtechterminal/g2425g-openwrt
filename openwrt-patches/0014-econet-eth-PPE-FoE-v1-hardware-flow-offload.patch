@@ -1,7 +1,7 @@
-From a38a70e9bbba34127e66859615aa05bd2d84ac19 Mon Sep 17 00:00:00 2001
+From 14154942058507299cbdea7ad188b7dbc88695e3 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 17:28:27 +0530
-Subject: [PATCH 14/32] econet-eth: PPE (FoE v1) hardware flow offload
+Subject: [PATCH 14/55] econet-eth: PPE (FoE v1) hardware flow offload
 
 Add the EN7528 PPE flowtable offload from econet_eth pull request #18
 (https://github.com/cjdelisle/econet_eth/pull/18, head 36ad1d6a00df,
@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch b/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
 new file mode 100644
-index 0000000000..c52460df77
+index 00000000..c52460df
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/102-ppe-flowtable-offload.patch
 @@ -0,0 +1,2992 @@
@@ -3018,5 +3018,5 @@ index 0000000000..c52460df77
 ++econet-eth-y := econet_eth.o econet_eth_debug.o econet_qdma.o econet_port.o econet_ppe.o econet_ppe_debug.o econet_foe.o econet_ppe_offload.o
 +\ No newline at end of file
 -- 
-2.56.1
+2.47.3
 

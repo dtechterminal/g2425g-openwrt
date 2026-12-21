@@ -1,7 +1,7 @@
-From 35bbf47fb1d468b17ed044b263a54115aa0a9fa9 Mon Sep 17 00:00:00 2001
+From b7d165af58ffded2de199f70c3bd2e6c6dd07ff0 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 08:48:17 +0530
-Subject: [PATCH 09/32] econet: en7528: nokia g-2425g: describe the FXS port,
+Subject: [PATCH 09/55] econet: en7528: nokia g-2425g: describe the FXS port,
  disabled
 
 Add the PCM1 TDM engine, the CSI serial wrapper with the PEF32001
@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi b/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
 new file mode 100644
-index 0000000000..270b2c6102
+index 00000000..270b2c61
 --- /dev/null
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g-fxs.dtsi
 @@ -0,0 +1,149 @@
@@ -175,7 +175,7 @@ index 0000000000..270b2c6102
 +	};
 +};
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index 0740770794..c7bead0be6 100644
+index 07407707..c7bead0b 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -508,3 +508,6 @@
@@ -186,5 +186,5 @@ index 0740770794..c7bead0be6 100644
 +/* FXS port: all nodes disabled; see en7528_nokia_g-2425g-fxs.dtsi */
 +#include "en7528_nokia_g-2425g-fxs.dtsi"
 -- 
-2.56.1
+2.47.3
 

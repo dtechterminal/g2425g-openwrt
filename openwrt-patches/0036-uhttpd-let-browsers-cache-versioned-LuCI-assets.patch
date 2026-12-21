@@ -1,7 +1,7 @@
-From bb4b1dcfb2ae2e034607731b9acb453eb9af5aa6 Mon Sep 17 00:00:00 2001
+From 3c84833af6a57d915f593176cdcacc08d6f51b0c Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Wed, 2 Dec 2026 12:32:22 +0530
-Subject: [PATCH 36/36] uhttpd: let browsers cache versioned LuCI assets
+Subject: [PATCH 36/55] uhttpd: let browsers cache versioned LuCI assets
 
 Send a bounded private immutable cache hint for GET and HEAD of versioned LuCI JS, CSS, icons and fonts. Retain the hint on 304 responses.
 
@@ -13,7 +13,7 @@ Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
 
 diff --git a/package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch b/package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch
 new file mode 100644
-index 0000000000..1f32e48598
+index 00000000..1f32e485
 --- /dev/null
 +++ b/package/network/services/uhttpd/patches/910-cache-versioned-luci-assets.patch
 @@ -0,0 +1,59 @@
@@ -77,5 +77,5 @@ index 0000000000..1f32e48598
 + 	ustream_printf(cl->us, "Content-Type: %s\r\n",
 + 			   uh_file_mime_lookup(pi->phys));
 -- 
-2.56.1
+2.47.3
 

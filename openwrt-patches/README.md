@@ -3,13 +3,13 @@
 The port's OpenWrt changes, exported from the local `nokia-g2425g` branch with
 `git format-patch`. They apply on top of upstream openwrt/openwrt `main` at:
 
-    43276866f7fd98951943de8110351b317e382f82  (2026-12-01 realtek: dgs-1210-10p: switch PoE to the realtek-pse-mcu driver)
+    14c17e05babac084495da65a52b1ba566288e623  (2026-12-21 cypress-firmware: update to v6.1.145-2026_0407)
 
 To rebuild the tree:
 
     git clone https://github.com/openwrt/openwrt.git openwrt
     cd openwrt
-    git checkout -b nokia-g2425g 43276866f7fd98951943de8110351b317e382f82
+    git checkout -b nokia-g2425g 14c17e05babac084495da65a52b1ba566288e623
     git am ../openwrt-patches/*.patch
     ln -s ../configs/files files          # test overlay: early SSH, bootcount
     cp ../configs/feeds.conf feeds.conf   # feeds pinned to the tested revisions

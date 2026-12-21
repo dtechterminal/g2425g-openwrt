@@ -1,7 +1,7 @@
-From 05417728e96ee8380289fcc5b4dd127b47de6dc2 Mon Sep 17 00:00:00 2001
+From dbc7b8d58350ab634578e1414d2f80f64f19f113 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Wed, 2 Dec 2026 15:21:29 +0530
-Subject: [PATCH] econet: prefer software for standalone AES-CBC
+Subject: [PATCH 39/55] econet: prefer software for standalone AES-CBC
 
 On the EN7528 an EIP-93 transform sends small standalone CBC requests back to software and adds a repeatable 7% at 16 bytes. Hide the standalone transform from generic allocation. Keep EIP-93 authenc registration and priority for accelerated IPsec.
 
@@ -13,7 +13,7 @@ Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
 
 diff --git a/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch b/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
 new file mode 100644
-index 0000000000..62f52faac7
+index 00000000..62f52faa
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/327-crypto-eip93-keep-standalone-AES-CBC-on-software.patch
 @@ -0,0 +1,23 @@
@@ -40,3 +40,6 @@ index 0000000000..62f52faac7
 + 					CRYPTO_ALG_NEED_FALLBACK |
 + 					CRYPTO_ALG_KERN_DRIVER_ONLY,
 + 			.cra_blocksize = AES_BLOCK_SIZE,
+-- 
+2.47.3
+

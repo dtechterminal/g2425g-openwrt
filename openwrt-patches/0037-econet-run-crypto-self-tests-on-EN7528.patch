@@ -1,7 +1,7 @@
-From e0434ecef918c43bca813c3ceeecb3f75e55052c Mon Sep 17 00:00:00 2001
+From efcb5a795c98437216ec1d4ec600230c9cffbc4c Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Wed, 2 Dec 2026 13:56:18 +0530
-Subject: [PATCH] econet: run crypto self-tests on EN7528
+Subject: [PATCH 37/55] econet: run crypto self-tests on EN7528
 
 Exercise the registered EIP-93 algorithms before the crypto API selects them. Keep the basic production self-tests enabled at registration.
 
@@ -11,7 +11,7 @@ Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
  1 file changed, 2 insertions(+)
 
 diff --git a/target/linux/econet/en7528/config-6.18 b/target/linux/econet/en7528/config-6.18
-index c4305592a4..aaa91faeb3 100644
+index c4305592..aaa91fae 100644
 --- a/target/linux/econet/en7528/config-6.18
 +++ b/target/linux/econet/en7528/config-6.18
 @@ -42,6 +42,8 @@ CONFIG_CRYPTO_LIB_GF128MUL=y
@@ -23,3 +23,6 @@ index c4305592a4..aaa91faeb3 100644
  CONFIG_CRYPTO_ZSTD=y
  CONFIG_DEBUG_INFO=y
  CONFIG_DEBUG_ZBOOT=y
+-- 
+2.47.3
+

@@ -1,7 +1,7 @@
-From 12b3262e908bd7dac8d40751a2f247a4e51b74e4 Mon Sep 17 00:00:00 2001
+From 7a8a7c0934c23c251ebe911eb14de905de4b9a59 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 02:55:22 +0530
-Subject: [PATCH 02/32] econet: en7528: add Nokia G-2425G slot-B test image
+Subject: [PATCH 02/55] econet: en7528: add Nokia G-2425G slot-B test image
 
 Add an initramfs-only test device for the Nokia G-2425G (EN7528,
 256 MiB SPI-NAND, MT7603E + MT7663E):
@@ -38,7 +38,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100755 target/linux/econet/image/tclinux-hdr2.py
 
 diff --git a/target/linux/econet/base-files/etc/board.d/01_leds b/target/linux/econet/base-files/etc/board.d/01_leds
-index 7b1a405171..82b0e1f493 100644
+index 7b1a4051..82b0e1f4 100644
 --- a/target/linux/econet/base-files/etc/board.d/01_leds
 +++ b/target/linux/econet/base-files/etc/board.d/01_leds
 @@ -35,6 +35,12 @@ jiofiber,jcow414)
@@ -55,7 +55,7 @@ index 7b1a405171..82b0e1f493 100644
  
  board_config_flush
 diff --git a/target/linux/econet/base-files/etc/board.d/02_network b/target/linux/econet/base-files/etc/board.d/02_network
-index 8bb6b25b0b..88fd335641 100644
+index 8bb6b25b..88fd3356 100644
 --- a/target/linux/econet/base-files/etc/board.d/02_network
 +++ b/target/linux/econet/base-files/etc/board.d/02_network
 @@ -11,7 +11,8 @@ econet_setup_interfaces()
@@ -70,7 +70,7 @@ index 8bb6b25b0b..88fd335641 100644
  	*)
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 new file mode 100644
-index 0000000000..a32c33517e
+index 00000000..a32c3351
 --- /dev/null
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -0,0 +1,473 @@
@@ -548,7 +548,7 @@ index 0000000000..a32c33517e
 +	};
 +};
 diff --git a/target/linux/econet/image/Makefile b/target/linux/econet/image/Makefile
-index b9762372ea..f92bd2b008 100644
+index b9762372..f92bd2b0 100644
 --- a/target/linux/econet/image/Makefile
 +++ b/target/linux/econet/image/Makefile
 @@ -1,7 +1,7 @@
@@ -609,7 +609,7 @@ index b9762372ea..f92bd2b008 100644
  # Kernel in a raw TRX partition, root squashfs in UBI. FACTORY_SIZE must be the
 diff --git a/target/linux/econet/image/econet-wdt-jump.py b/target/linux/econet/image/econet-wdt-jump.py
 new file mode 100755
-index 0000000000..d748a0b08e
+index 00000000..d748a0b0
 --- /dev/null
 +++ b/target/linux/econet/image/econet-wdt-jump.py
 @@ -0,0 +1,57 @@
@@ -671,7 +671,7 @@ index 0000000000..d748a0b08e
 +if __name__ == "__main__":
 +    main()
 diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
-index 7affa04316..50f85108ac 100644
+index 7affa043..50f85108 100644
 --- a/target/linux/econet/image/en7528.mk
 +++ b/target/linux/econet/image/en7528.mk
 @@ -57,3 +57,23 @@ define Device/jiofiber_jcow407
@@ -700,7 +700,7 @@ index 7affa04316..50f85108ac 100644
 +TARGET_DEVICES += nokia_g-2425g
 diff --git a/target/linux/econet/image/tclinux-hdr2.py b/target/linux/econet/image/tclinux-hdr2.py
 new file mode 100755
-index 0000000000..82cf33b61d
+index 00000000..82cf33b6
 --- /dev/null
 +++ b/target/linux/econet/image/tclinux-hdr2.py
 @@ -0,0 +1,85 @@
@@ -790,5 +790,5 @@ index 0000000000..82cf33b61d
 +if __name__ == "__main__":
 +    main()
 -- 
-2.56.1
+2.47.3
 

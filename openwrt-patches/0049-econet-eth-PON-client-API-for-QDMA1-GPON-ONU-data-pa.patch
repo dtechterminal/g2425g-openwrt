@@ -1,7 +1,8 @@
-From e96d405db583eb2dc1acd1b8734103092c2faed4 Mon Sep 17 00:00:00 2001
+From 42de10a3456d1d3ff29cf899fe1515e2fc9a4bd4 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Sat, 5 Dec 2026 22:10:53 +0530
-Subject: [PATCH] econet-eth: PON client API for QDMA1 (GPON ONU data path)
+Subject: [PATCH 49/55] econet-eth: PON client API for QDMA1 (GPON ONU data
+ path)
 
 QDMA1 serves GDM2, which on the Nokia G-2425G carries the GPON MAC.
 Patch 112 lets an ONU driver attach to the engine when the DT has no
@@ -19,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/112-pon-client-api.patch b/package/kernel/econet-eth/patches/112-pon-client-api.patch
 new file mode 100644
-index 0000000000..79575ffe6b
+index 00000000..79575ffe
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/112-pon-client-api.patch
 @@ -0,0 +1,280 @@
@@ -304,5 +305,5 @@ index 0000000000..79575ffe6b
 + static int en75_init_rx_queue(struct en75_q_rx *q,
 +Common subdirectories: a/.pkgdir and b/.pkgdir
 -- 
-2.56.1
+2.47.3
 

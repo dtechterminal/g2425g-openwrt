@@ -1,7 +1,7 @@
-From 1cece4e20e2a4c9bcd0d08600409c8faafb6c8ef Mon Sep 17 00:00:00 2001
+From a7b2849233cceabb319d504f93027116db6297af Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Wed, 2 Dec 2026 12:32:22 +0530
-Subject: [PATCH 35/36] build: add per-package target optimization overrides
+Subject: [PATCH 35/55] build: add per-package target optimization overrides
 
 Replace -Os with -O2 for listed source packages and invalidate their prepare stamps when the selection changes. Pass the selection to CMake projects that otherwise append their own -Os flag.
 
@@ -21,7 +21,7 @@ Co-Authored-By: Codex (gpt-6.2-sol) <noreply@openai.com>
  create mode 100644 package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch
 
 diff --git a/include/cmake.mk b/include/cmake.mk
-index 8c41022091..642d06ab63 100644
+index 8c410220..642d06ab 100644
 --- a/include/cmake.mk
 +++ b/include/cmake.mk
 @@ -102,6 +102,7 @@ define Build/Configure/Default
@@ -33,7 +33,7 @@ index 8c41022091..642d06ab63 100644
  			-DCMAKE_CXX_FLAGS_RELEASE="-DNDEBUG" \
  			-DCMAKE_C_COMPILER_LAUNCHER="$(CMAKE_C_COMPILER_LAUNCHER)" \
 diff --git a/include/package.mk b/include/package.mk
-index 2823bad2c1..7c7d4d9f63 100644
+index 1d67fdc8..103ef383 100644
 --- a/include/package.mk
 +++ b/include/package.mk
 @@ -42,6 +42,13 @@ ifeq ($(call pkg_build_flag,iremap,1),1)
@@ -52,7 +52,7 @@ index 2823bad2c1..7c7d4d9f63 100644
  # codecs, web/RPC servers), without patching each feed Makefile. Listing a
 diff --git a/package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch b/package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch
 new file mode 100644
-index 0000000000..fca3cafbf4
+index 00000000..fca3cafb
 --- /dev/null
 +++ b/package/libs/libubox/patches/900-honor-openwrt-package-optimization.patch
 @@ -0,0 +1,12 @@
@@ -70,7 +70,7 @@ index 0000000000..fca3cafbf4
 + OPTION(BUILD_EXAMPLES "build examples" ON)
 diff --git a/package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch b/package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch
 new file mode 100644
-index 0000000000..b4b0bd3fe7
+index 00000000..b4b0bd3f
 --- /dev/null
 +++ b/package/network/services/uhttpd/patches/900-honor-openwrt-package-optimization.patch
 @@ -0,0 +1,12 @@
@@ -88,7 +88,7 @@ index 0000000000..b4b0bd3fe7
 + OPTION(LUA_SUPPORT "Lua support" ON)
 diff --git a/package/system/uci/patches/900-honor-openwrt-package-optimization.patch b/package/system/uci/patches/900-honor-openwrt-package-optimization.patch
 new file mode 100644
-index 0000000000..6dc21cfe1f
+index 00000000..6dc21cfe
 --- /dev/null
 +++ b/package/system/uci/patches/900-honor-openwrt-package-optimization.patch
 @@ -0,0 +1,12 @@
@@ -106,7 +106,7 @@ index 0000000000..6dc21cfe1f
 + 
 diff --git a/package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch b/package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch
 new file mode 100644
-index 0000000000..1d8de27671
+index 00000000..1d8de276
 --- /dev/null
 +++ b/package/utils/ucode/patches/900-honor-openwrt-package-optimization.patch
 @@ -0,0 +1,13 @@
@@ -124,7 +124,7 @@ index 0000000000..1d8de27671
 + endif()
 + 
 diff --git a/toolchain/Config.in b/toolchain/Config.in
-index fb5fa34b92..22b00843aa 100644
+index 3f3fd5a6..dccbd228 100644
 --- a/toolchain/Config.in
 +++ b/toolchain/Config.in
 @@ -13,6 +13,15 @@ menuconfig TARGET_OPTIONS
@@ -144,5 +144,5 @@ index fb5fa34b92..22b00843aa 100644
  		bool "Use software floating point by default" if TARGET_OPTIONS
  		default y if !HAS_FPU
 -- 
-2.56.1
+2.47.3
 

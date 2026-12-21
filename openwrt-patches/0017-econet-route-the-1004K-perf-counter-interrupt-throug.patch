@@ -1,7 +1,7 @@
-From c83c67192e27be71d1e6650df1c8932b6690f2a3 Mon Sep 17 00:00:00 2001
+From 74eedeae0abe2b9746b2a43423680d131c8a03df Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 19:53:59 +0530
-Subject: [PATCH 17/32] econet: route the 1004K perf counter interrupt through
+Subject: [PATCH 17/55] econet: route the 1004K perf counter interrupt through
  the GIC
 
 The EN7528 runs the MIPS GIC in EIC mode and has no
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch b/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
 new file mode 100644
-index 0000000000..e5c58ed2d3
+index 00000000..e5c58ed2
 --- /dev/null
 +++ b/target/linux/econet/patches-6.18/130-mips-econet-route-the-perf-counter-interrupt-through-the-GIC.patch
 @@ -0,0 +1,50 @@
@@ -77,5 +77,5 @@ index 0000000000..e5c58ed2d3
 + void __init plat_time_init(void)
 + {
 -- 
-2.56.1
+2.47.3
 

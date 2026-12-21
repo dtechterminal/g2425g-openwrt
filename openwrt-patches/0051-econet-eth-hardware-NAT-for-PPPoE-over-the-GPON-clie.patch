@@ -1,8 +1,8 @@
-From 9e419091862acd811e8fec12722f6017e03cfc67 Mon Sep 17 00:00:00 2001
+From c280544cf238143aa6e16101e45f58c94212dc1c Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Mon, 7 Dec 2026 03:44:50 +0530
-Subject: [PATCH] econet-eth: hardware NAT for PPPoE over the GPON client (PON
- <-> LAN)
+Subject: [PATCH 51/55] econet-eth: hardware NAT for PPPoE over the GPON client
+ (PON <-> LAN)
 
 Flows between the LAN and pon0 (the gpon-onu client's netdev, PPPoE on a
 VLAN) bind in the PPE in both directions:
@@ -42,7 +42,7 @@ stay for diagnosis; the defaults are the tested setup.
 
 diff --git a/package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch b/package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch
 new file mode 100644
-index 0000000000..270a7a18bd
+index 00000000..270a7a18
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/113-ppe-gpon-upstream-offload.patch
 @@ -0,0 +1,462 @@
@@ -510,7 +510,7 @@ index 0000000000..270a7a18bd
 + static int en75_diag_show(struct seq_file *m, void *v)
 diff --git a/package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch b/package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch
 new file mode 100644
-index 0000000000..d50296cb2e
+index 00000000..d50296cb
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/114-ppe-gpon-test-knobs-and-page-pool-counters.patch
 @@ -0,0 +1,162 @@
@@ -678,7 +678,7 @@ index 0000000000..d50296cb2e
 + static int en75_init_rx_queue(struct en75_q_rx *q,
 diff --git a/package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch b/package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch
 new file mode 100644
-index 0000000000..7aa1290c0d
+index 00000000..7aa1290c
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/115-ppe-gpon-tpid-mode-and-hwf-knobs.patch
 @@ -0,0 +1,121 @@
@@ -805,7 +805,7 @@ index 0000000000..7aa1290c0d
 + 
 diff --git a/package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch b/package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch
 new file mode 100644
-index 0000000000..ffc56fbc48
+index 00000000..ffc56fbc
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/116-cdma2-fwd-cfg-knob.patch
 @@ -0,0 +1,44 @@
@@ -855,7 +855,7 @@ index 0000000000..ffc56fbc48
 + 		en75_wreg(EN75_PMCR_CONFIG, &regs->switch_regs[MT753X_PMCR_P(5) / 4]);
 diff --git a/package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch b/package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch
 new file mode 100644
-index 0000000000..2270add2a4
+index 00000000..2270add2
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/117-ppe-glo-flow-cfg-knobs.patch
 @@ -0,0 +1,68 @@
@@ -929,7 +929,7 @@ index 0000000000..2270add2a4
 + 	 * Default CPU port for punted (unbound / miss) traffic. Vendor writes
 diff --git a/package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch b/package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch
 new file mode 100644
-index 0000000000..a222ca3be4
+index 00000000..a222ca3b
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/118-ppe-gpon-downstream.patch
 @@ -0,0 +1,87 @@
@@ -1022,7 +1022,7 @@ index 0000000000..a222ca3be4
 + 		}
 diff --git a/package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch b/package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch
 new file mode 100644
-index 0000000000..2f7e289fe2
+index 00000000..2f7e289f
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/119-ppe-gpon-defaults-on.patch
 @@ -0,0 +1,47 @@
@@ -1074,5 +1074,5 @@ index 0000000000..2f7e289fe2
 + MODULE_PARM_DESC(en75_ppe_pon, "bind flows that leave through the GPON client's netdev (WAN QDMA, GEM port); default 1");
 + 
 -- 
-2.56.1
+2.47.3
 

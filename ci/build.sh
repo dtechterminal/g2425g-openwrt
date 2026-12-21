@@ -59,7 +59,7 @@ OPENWRT_URL=${OPENWRT_URL:-https://github.com/openwrt/openwrt.git}
 # OpenWrt's feeds.conf.default (check_openwrt_feeds), by name. Any other
 # feed in configs/feeds.conf is this build's own (own_feeds).
 OPENWRT_FEEDS="packages luci routing telephony video"
-OPENWRT_BASE=43276866f7fd98951943de8110351b317e382f82
+OPENWRT_BASE=14c17e05babac084495da65a52b1ba566288e623
 DEVICE=nokia_g-2425g
 TARGET=econet/en7528
 IMG_PREFIX=openwrt-econet-en7528-$DEVICE

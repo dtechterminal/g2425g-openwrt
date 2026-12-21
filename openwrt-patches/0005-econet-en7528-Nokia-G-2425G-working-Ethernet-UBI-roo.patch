@@ -1,7 +1,7 @@
-From 3e86a1b461448a0122998fb8d008b781c0164b5d Mon Sep 17 00:00:00 2001
+From 39821a5663e947cdf0afa0b3e6d75482b29d15cf Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 06:19:56 +0530
-Subject: [PATCH 05/32] econet: en7528: Nokia G-2425G: working Ethernet, UBI
+Subject: [PATCH 05/55] econet: en7528: Nokia G-2425G: working Ethernet, UBI
  rootfs, Wi-Fi, LEDs
 
 - econet-eth: link the RX descriptors through next_idx. Left at 0 the
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch b/package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch
 new file mode 100644
-index 0000000000..95fc051ed9
+index 00000000..95fc051e
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/100-qdma-link-rx-descriptors.patch
 @@ -0,0 +1,28 @@
@@ -63,7 +63,7 @@ index 0000000000..95fc051ed9
 + 			WRITE_ONCE(pdesc->msg.raw[i], 0);
 + 	}
 diff --git a/target/linux/econet/base-files/etc/board.d/01_leds b/target/linux/econet/base-files/etc/board.d/01_leds
-index 82b0e1f493..fcdd325bc3 100644
+index 82b0e1f4..fcdd325b 100644
 --- a/target/linux/econet/base-files/etc/board.d/01_leds
 +++ b/target/linux/econet/base-files/etc/board.d/01_leds
 @@ -40,6 +40,9 @@ nokia,g-2425g)
@@ -78,7 +78,7 @@ index 82b0e1f493..fcdd325bc3 100644
  
 diff --git a/target/linux/econet/base-files/etc/rc.button/lights_toggle b/target/linux/econet/base-files/etc/rc.button/lights_toggle
 new file mode 100755
-index 0000000000..e2d61835c9
+index 00000000..e2d61835
 --- /dev/null
 +++ b/target/linux/econet/base-files/etc/rc.button/lights_toggle
 @@ -0,0 +1,26 @@
@@ -109,7 +109,7 @@ index 0000000000..e2d61835c9
 +
 +return 0
 diff --git a/target/linux/econet/dts/en7528_nokia_g-2425g.dts b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
-index 7abbed151e..4390609712 100644
+index 7abbed15..43906097 100644
 --- a/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 +++ b/target/linux/econet/dts/en7528_nokia_g-2425g.dts
 @@ -58,22 +58,45 @@
@@ -186,7 +186,7 @@ index 7abbed151e..4390609712 100644
  			label = "image_oflt";
  			reg = <0x4480000 0xf00000>;
 diff --git a/target/linux/econet/image/en7528.mk b/target/linux/econet/image/en7528.mk
-index 07cd08fa43..acc2b7e393 100644
+index 07cd08fa..acc2b7e3 100644
 --- a/target/linux/econet/image/en7528.mk
 +++ b/target/linux/econet/image/en7528.mk
 @@ -58,28 +58,32 @@ define Device/jiofiber_jcow407
@@ -238,5 +238,5 @@ index 07cd08fa43..acc2b7e393 100644
  endef
  TARGET_DEVICES += nokia_g-2425g
 -- 
-2.56.1
+2.47.3
 

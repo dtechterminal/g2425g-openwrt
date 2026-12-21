@@ -1,7 +1,7 @@
-From 58d7bd4451ccc12f3e82c241fbb18a743332020e Mon Sep 17 00:00:00 2001
+From 21ec2f3c3df619a64f3dcdcda4db4d061f670582 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 23:36:04 +0530
-Subject: [PATCH 32/32] netifd: keep RPS off the SMT siblings of the interrupt
+Subject: [PATCH 32/55] netifd: keep RPS off the SMT siblings of the interrupt
  CPUs
 
 For a device whose NAPI runs as a softirq on the CPUs that take its
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 26 insertions(+), 2 deletions(-)
 
 diff --git a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
-index 0007ed8d2d..1fce50c838 100755
+index 0007ed8d..1fce50c8 100755
 --- a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
 +++ b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
 @@ -311,6 +311,21 @@ function dev_irqs(path)
@@ -82,5 +82,5 @@ index 0007ed8d2d..1fce50c838 100755
  			cpu_add_weight(cpu, napi_weight / length(irq_cpus));
  		for (let cpu in rps_cpus)
 -- 
-2.56.1
+2.47.3
 

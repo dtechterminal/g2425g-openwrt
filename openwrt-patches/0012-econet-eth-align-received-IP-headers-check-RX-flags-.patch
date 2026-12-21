@@ -1,7 +1,7 @@
-From 90aeffab1afa0624a7e4240fbfa143033d08e1e7 Mon Sep 17 00:00:00 2001
+From 403935e0d212d2099c981c3446992a966c53f88e Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 16:50:10 +0530
-Subject: [PATCH 12/32] econet-eth: align received IP headers, check RX flags,
+Subject: [PATCH 12/55] econet-eth: align received IP headers, check RX flags,
  drop the PPE hash
 
 The QDMA wrote received frames at offset 0 with no headroom, so the IP
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch b/package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch
 new file mode 100644
-index 0000000000..f46f7838ed
+index 00000000..f46f7838
 --- /dev/null
 +++ b/package/kernel/econet-eth/patches/101-qdma-rx-ip-align-csum-flags-hash.patch
 @@ -0,0 +1,162 @@
@@ -189,5 +189,5 @@ index 0000000000..f46f7838ed
 + 		page_pool_put_full_page(q->page_pool, page, false);
 + 	}
 -- 
-2.56.1
+2.47.3
 
