@@ -690,6 +690,16 @@ static void test_identity(struct omci_ctx *ctx, const char *tmp)
 		req(ctx, MT_MIB_UPLOAD_NEXT, true, 2, 0, (uint8_t[]){ (uint8_t)(s >> 8), (uint8_t)s }, 2);
 	req(ctx, MT_GET, true, 256, 0, (uint8_t[]){ 0xe0, 0 }, 2);
 	req(ctx, MT_GET, true, 134, 0, (uint8_t[]){ 0x40, 0 }, 2);
+	/* 65530 LOID authentication: answered from the identity (#129) */
+	uint8_t *r = req(ctx, MT_GET, true, 0xfffa, 0, (uint8_t[]){ 0x80, 0 }, 2);
+	OK(r && r[8] == RC_OK && be16(r + 9) == 0x8000 && !memcmp(r + 11, "CTC ", 4), "65530 operator ID");
+	r = req(ctx, MT_GET, true, 0xfffa, 0, (uint8_t[]){ 0x40, 0 }, 2);
+	OK(r && r[8] == RC_OK && be16(r + 9) == 0x4000 && !memcmp(r + 11, "lo id", 6) && r[11 + 23] == 0,
+	   "65530 LOID");
+	r = req(ctx, MT_GET, true, 0xfffa, 0, (uint8_t[]){ 0x20, 0 }, 2);
+	OK(r && r[8] == RC_OK && be16(r + 9) == 0x2000 && r[11] == 0, "65530 LOID password (empty)");
+	r = req(ctx, MT_SET, true, 0xfffa, 0, (uint8_t[]){ 0x10, 0, 1 }, 3);
+	OK(r && r[8] == RC_OK, "65530 authentication status set by the OLT");
 	omcid_debug = 0;
 	omcid_log_hook = NULL;
 	OK(loglen > 1000, "debug log captured (%zu bytes)", loglen);

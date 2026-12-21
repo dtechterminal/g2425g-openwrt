@@ -168,6 +168,13 @@ static const struct me_class classes[] = {
 	  { S(8, RO), S(1, RO), S(2, RO), S(1, RO) }, 1, { 0xf000 } },
 	{ 0xfff9, "vendor 0xFFF9", C_IDENTITY | C_VENDOR, 4,
 	  { S(8, RO), S(1, RO), S(1, RO), S(1, RO) }, 1, { 0xf000 } },
+	/* 0xFFFA (65530) "LOID authentication" (China Telecom CTC OMCI): operator
+	 * ID, LOID, LOID password, authentication status (the OLT Sets it).
+	 * OLTs that register by LOID Get attributes 2 and 3 right after
+	 * ranging and deactivate an ONU that has no such ME (#129). Not on the
+	 * stock unit's upload, so it stays out of ours. */
+	{ 0xfffa, "LOID authentication", C_IDENTITY | C_VENDOR | C_NOUPLOAD, 4,
+	  { S(4, RO), S(24, RO), S(12, RO), S(1, RW) } },
 };
 
 const struct me_class *me_class_find(uint16_t cls)

@@ -105,6 +105,7 @@ ports) are reproduced as-is.
 | 0xFF2C | ONT customized alarm | 0 | 0000 | alarms only, §7 |
 | 0xFF37 | ONU lock key data | 2 [guess] | not uploaded | written once by the OLT at the end; identity-bearing |
 | 0xFFF8 (65528) / 0xFFF9 (65529) | vendor | 4 | f000 | start with the ONU serial (vendor ID + VSSN); 0xFFF8 then `d0 00 2c` |
+| 0xFFFA (65530) | LOID authentication (China Telecom CTC OMCI) | 4 (4,24,12,1) | not uploaded | operator ID `CTC `, LOID, LOID password, authentication status (OLT Sets it). Not on the stock unit or the Nokia OLT. OLTs that register by LOID Get attributes 2 and 3 after ranging and deactivate the ONU ~11 s later when it has no such ME (#129, two OLTs). Sizes from the CTC layout as other open ONU stacks use it [W] |
 
 "guess" means only the masks or the total payload are known. Because of the per-mask echo, a wrong split does not change
 what the OLT reads back.

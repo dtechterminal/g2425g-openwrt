@@ -331,6 +331,10 @@ void mib_build_default(struct omci_ctx *ctx)
 	/* ---- exist on stock, not part of the upload ---- */
 	mk(ctx, 287, 0);					/* OMCI */
 	mk(ctx, 0xff37, 1);					/* ONU lock key data */
+	m = mk(ctx, 0xfffa, 0);					/* LOID authentication */
+	me_set(m, 0, "CTC ", 4);
+	me_set_str(m, 1, ctx->id.loid);
+	me_set_str(m, 2, ctx->id.loid_pw);
 }
 
 /* ------------------------------------------------------------- hooks */
