@@ -581,12 +581,21 @@ void onu_ctl_rx(struct onu_ctl *c, const u32 w[ONU_PLOAM_WORDS])
 			bad = "Upstream_Overhead preamble too long";
 		else if (uo.sn_mask)
 			bad = "Upstream_Overhead asks for SN masking (not supported)";
-		else if (uo.power_level)
-			bad = "Upstream_Overhead asks for power levelling (not supported)";
 		if (bad) {
 			c->uo_valid = false;
 			ctl_gate_note(c, bad);
 		} else {
+			/*
+			 * A non-zero power level mode (options bits 1:0) is
+			 * accepted, and TX stays at its normal level: the stock
+			 * firmware does the same on such OLTs (#151, stock TX
+			 * 2.5 dBm with a non-zero mode). Note the mode once.
+			 */
+			if (uo.power_level && (!c->uo_valid ||
+					       c->uo.power_level != uo.power_level))
+				ctl_eventf(c, false,
+					   "Upstream_Overhead power level mode %u: TX stays at the normal level",
+					   uo.power_level);
 			c->uo = uo;
 			c->uo_valid = true;
 		}

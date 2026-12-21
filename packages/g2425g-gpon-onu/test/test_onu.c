@@ -1047,7 +1047,9 @@ static void t_rogue(void)
 
 static void t_gates(void)
 {
-	const u8 bad_uo[10] = { 32, 0, 0, 0xaa, 0xab, 0x60, 0x73, 0x01, 0, 0 };
+	/* options 0x01: power level mode 1; 0x10: SN masking */
+	const u8 plm_uo[10] = { 32, 0, 0, 0xaa, 0xab, 0x60, 0x73, 0x01, 0, 0 };
+	const u8 bad_uo[10] = { 32, 0, 0, 0xaa, 0xab, 0x60, 0x73, 0x10, 0, 0 };
 
 	setup("dark check fails: never O3, halted", true);
 	F.dark_ret = -EIO;
@@ -1071,7 +1073,12 @@ static void t_gates(void)
 	rx_uo();
 	CHECK(!F.laser && F.laser_on_cmds == 0 && C.pp.state == ONU_O2);
 
-	setup("Upstream_Overhead asking for power levelling: refused", true);
+	setup("Upstream_Overhead with a power level mode: accepted, O3 (#151)", true);
+	CHECK(arm() == 0);
+	rx(ONU_ID_BCAST, PLOAMD_UPSTREAM_OVERHEAD, plm_uo);
+	CHECK(F.laser && C.pp.state == ONU_O3 && C.uo_valid && C.uo.power_level == 1);
+
+	setup("Upstream_Overhead asking for SN masking: refused", true);
 	CHECK(arm() == 0);
 	rx(ONU_ID_BCAST, PLOAMD_UPSTREAM_OVERHEAD, bad_uo);
 	CHECK(!F.laser && C.pp.state == ONU_O2 && !C.uo_valid);
