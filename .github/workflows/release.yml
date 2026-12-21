@@ -229,7 +229,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: g2425g-${{ github.ref_name }}
+          name: g2425g-${{ github.run_id }}
           path: dist/
           if-no-files-found: warn
           retention-days: 30
@@ -258,7 +258,7 @@ jobs:
       - name: Download the bundle
         uses: actions/download-artifact@v4
         with:
-          name: g2425g-${{ github.ref_name }}
+          name: g2425g-${{ github.run_id }}
           path: dist/
 
       - name: Publish the release
