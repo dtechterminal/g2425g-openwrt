@@ -169,15 +169,16 @@ ucode notes:
   (below). After a CI release the workflow opens a pull request (branch
   `readme/<tag>`) with the README one-liner; merge it after checking the
   release.
-- Signing (`tools/release/sign.sh`) and promoting (`promote=<tag>`) stay
-  with the owner: the keys never touch GitHub, so a tag only makes a
-  pre-release that no router is offered.
+- Signing (`tools/release/sign.sh`) and promoting (`promote=<tag>`) need
+  the owner's keys, which never touch GitHub, so a tag only makes a
+  pre-release that no router is offered. The owner signs and promotes, or
+  the repo monitor does it after a passed router test (below).
 
 ### The repo monitor
 
-A scheduled Claude task (owner's decision, 2026-12-16) runs every 3 hours.
-It watches OpenWrt releases, Linux 6.18 stable releases, and this repo's
-issues and pull requests. The owner gave it these powers, which override
+A Claude bot (owner's decisions, 2026-12-16 and 2026-12-21) runs on the
+owner's server and wakes on GitHub activity. It watches OpenWrt releases,
+Linux 6.18 stable releases, and this repo's issues and pull requests. The owner gave it these powers, which override
 the owner-only and router-test rules above for its own work:
 
 - open pull requests (kernel and OpenWrt base bumps, issue fixes);
@@ -185,10 +186,18 @@ the owner-only and router-test rules above for its own work:
   even for boot, flash, ONU identity, PPE or base changes it could not test
   on a router (it says so in the pull request);
 - push a `v*` tag, with `notes/releases/<tag>.md`, when fixes have landed
-  on `main` since the last tag.
+  on `main` since the last tag;
+- ship its own release (owner's decision, 2026-12-21): install the
+  published pre-release on the owner's router with sysupgrade (settings
+  kept, after a backup), check it comes back on that release with the fibre
+  in O5 and SIP registered as before, and only then sign it with the
+  owner's keys and promote it. A failed test stops the release and goes to
+  the owner. The bot never holds the keys or the router login itself:
+  root-owned tools on its server use them for these two steps only.
 
 It never merges other people's pull requests, never pushes to `main`
-directly, never force-pushes, and never signs or promotes a release.
+directly, never force-pushes, never changes boot flags, slots or the PPE on
+the router, and never signs a release that hasn't passed its router test.
 
 ## 6. Wording
 
