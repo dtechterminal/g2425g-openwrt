@@ -1,4 +1,4 @@
-From 18c23e8af2948c49cf355db4a07e64d6728b4838 Mon Sep 17 00:00:00 2001
+From 20c72c1326e85b2cf3fcc6a171f139635fa9a642 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 20:09:07 +0530
 Subject: [PATCH 21/55] econet-eth: give GDM2 its own register block

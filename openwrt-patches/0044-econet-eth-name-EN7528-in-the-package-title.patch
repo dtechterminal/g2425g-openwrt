@@ -1,4 +1,4 @@
-From 9a7c7b156ef122620593ede8075e874e2ba09426 Mon Sep 17 00:00:00 2001
+From 00f6a36333368cdfee8dc098ba2616c6d24835d5 Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Thu, 3 Dec 2026 07:01:16 +0530
 Subject: [PATCH 44/55] econet-eth: name EN7528 in the package title

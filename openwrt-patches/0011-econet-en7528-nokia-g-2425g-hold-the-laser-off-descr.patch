@@ -1,4 +1,4 @@
-From b118d14a80189d07a75fbf591732ea44580cdab9 Mon Sep 17 00:00:00 2001
+From 34e002d67d746f4dcc8cff9ccb32c58db452574e Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 14:03:13 +0530
 Subject: [PATCH 11/55] econet: en7528: nokia g-2425g: hold the laser off,

@@ -1,4 +1,4 @@
-From 3e94e52abb0fbff101733c14fbefa90b2f282100 Mon Sep 17 00:00:00 2001
+From 8774595c540e907e7b5c4a5fc0bec5da44ea52eb Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Wed, 2 Dec 2026 12:01:23 +0530
 Subject: [PATCH 33/55] econet: allow WireGuard to run data crypto in the

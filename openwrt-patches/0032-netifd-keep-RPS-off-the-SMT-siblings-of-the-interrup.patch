@@ -1,4 +1,4 @@
-From 21ec2f3c3df619a64f3dcdcda4db4d061f670582 Mon Sep 17 00:00:00 2001
+From e485681a45140540e9f1d498844f8084e27cb32d Mon Sep 17 00:00:00 2001
 From: Ankur Pandey <ankurpandeyvns@gmail.com>
 Date: Tue, 1 Dec 2026 23:36:04 +0530
 Subject: [PATCH 32/55] netifd: keep RPS off the SMT siblings of the interrupt
