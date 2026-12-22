@@ -523,6 +523,12 @@ static void test_protocol(struct omci_ctx *ctx)
 	OK(r && r[8] == RC_UNKNOWN_INST, "get of an absent instance -> 5");
 	r = req(ctx, MT_SET, true, 256, 0, (uint8_t[]){ 0x80, 0, 'X', 'X', 'X', 'X' }, 6);
 	OK(r && r[8] == RC_ATTR_FAILED && be16(r + 11) == 0x8000, "set of a read-only attribute -> 9, failed mask");
+	/* software image: no product code or hash, as in the stock upload (#129) */
+	r = req(ctx, MT_GET, true, 7, 2, (uint8_t[]){ 0x08, 0 }, 2);
+	OK(r && r[8] == RC_ATTR_FAILED && be16(r + 9) == 0 && be16(r + 36) == 0x0800 && be16(r + 38) == 0,
+	   "get of the image product code -> 9, unsupported mask");
+	r = req(ctx, MT_GET, true, 7, 0, (uint8_t[]){ 0xf0, 0 }, 2);
+	OK(r && r[8] == RC_OK && be16(r + 9) == 0xf000, "get of the image version and flags still answered");
 	r = req(ctx, MT_TEST, true, 263, 0x8001, NULL, 0);
 	OK(r && r[8] == RC_NOT_SUPP, "test -> not supported");
 	f[3] = OMCI_DEVID_EXTENDED;

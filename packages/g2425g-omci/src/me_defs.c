@@ -33,9 +33,10 @@ static const struct me_class classes[] = {
 	  { S(1, RO), S(1, RO), S(8, RO), S(14, RO), S(4, RO), S(1, RW), S(1, RO), S(1, RW),
 	    S(20, RO), S(1, RW), S(1, RO), S(1, RO), S(1, RO), S(4, RW) },
 	  4, { 0xf000, 0x0f00, 0x00f8, 0x0004 } },
-	{ 7, "Software image", 0, 6,
-	  { S(14, RO), S(1, RO), S(1, RO), S(1, RO), S(25, RO | NU), S(16, RO | NU) },
-	  1, { 0xf000 } },
+	/* the optional attributes 5 (product code) and 6 (image hash) are not in
+	 * the stock upload: a Get of them is answered "not supported", not with
+	 * an empty product code (#129) */
+	{ 7, "Software image", 0, 4, { S(14, RO), S(1, RO), S(1, RO), S(1, RO) }, 1, { 0xf000 } },
 	{ 11, "PPTP Ethernet UNI", 0, 15,
 	  { S(1, RW), S(1, RO), S(1, RW), S(1, RW), S(1, RW), S(1, RO), S(1, RO), S(2, RW),
 	    S(1, RW), S(2, RW), S(1, RW), S(1, RW), S(1, RW), S(1, RW), S(1, RW) },
