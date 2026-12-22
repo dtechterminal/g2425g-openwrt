@@ -182,11 +182,16 @@ ucode notes:
 ### The repo monitor
 
 A Claude bot (owner's decisions, 2026-12-16 and 2026-12-21) runs on the
-owner's server and wakes on GitHub activity. It watches OpenWrt releases,
+owner's server and wakes on GitHub activity. It watches OpenWrt's main branch,
 Linux 6.18 stable releases, and this repo's issues and pull requests. The owner gave it these powers, which override
 the owner-only and router-test rules above for its own work:
 
 - open pull requests (kernel and OpenWrt base bumps, issue fixes);
+- keep the OpenWrt base at current `main` (owner's decision, 2026-12-22): at
+  most one bump a day, together with the pins of OpenWrt's own feeds in
+  `configs/feeds.conf` and the patches in `configs/feed-patches`. Its tools
+  merge a bump only with a green full image build, and take a feed pin only
+  when the commit is on that feed's own default branch;
 - merge **its own** pull requests by rebase once the `test` check passes,
   even for boot, flash, ONU identity, PPE or base changes it could not test
   on a router (it says so in the pull request);
