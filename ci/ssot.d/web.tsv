@@ -1,4 +1,0 @@
-# topic web: the web interface's own settings in the image overlay.
-# The HTTP to HTTPS redirect default and its run-once marker are set in one
-# uci-defaults script; nothing else in the firmware writes them.
-redirect_https|g2425g_https_redirect	HTTP to HTTPS redirect default and its marker: configs/files/etc/uci-defaults/93-g2425g-https-redirect	etc/uci-defaults/93-g2425g-https-redirect	-	uci set uhttpd.main.redirect_https='1'

@@ -1,6 +1,0 @@
-# topic jio: JioFiber's TR-069 ACS (host, fixed address, path) and the box
-# the router stands in for there (Sercomm JCOW414: OUI) live in g2425g-voice's
-# voice.uc (JIO_ACS, JIO_ONT, jio_acs_url()); the TR-069 client's preset
-# (cwmp_preset) and g2425g-ims's provisioner read them from there.
-acs\.oss\.jio\.com|49\.40\.134\.113|ftacs-digest	Jio ACS host, address and path: voice.JIO_ACS, jio_acs_url()	g2425g-voice/files/voice.uc	-	"acs_host": "acs.oss.jio.com",
-001[Dd]68	JioFiber box OUI (Sercomm): voice.JIO_ONT	g2425g-voice/files/voice.uc	-	oui: '001D68',

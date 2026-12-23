@@ -200,7 +200,7 @@ works:
 - **Fibre (GPON)**: the box can be the ONT itself. With the WAN on the fibre port
   (`pon0`) and your provider's PPPoE login set, the fibre comes up at boot; tested
   on Tata Play Fiber (Nokia OLT, PPPoE) and reported working on Airtel, see
-  [GPON notes](research/gpon.md). Fibre traffic (IPv4 and IPv6) goes through the
+  [GPON notes](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/gpon.md). Fibre traffic (IPv4 and IPv6) goes through the
   hardware NAT engine when flow offloading is "Hardware" (the default).
 - **Replacing your provider's own ONT** with this box (for example a second G-2425G
   from another provider): under Settings → Internet → Fibre, set the identity
@@ -304,59 +304,24 @@ Tested on Arch-based Linux. You need the usual [OpenWrt build prerequisites](htt
 ```sh
 git clone https://github.com/dtechterminal/g2425g-openwrt.git
 cd g2425g-openwrt
-
-# Optional: your SSH public key makes a "dev" image (see the flavours below).
-# Without it you get the same image as a release. This file is gitignored.
-mkdir -p configs/files/etc/dropbear
-cat ~/.ssh/id_ed25519.pub > configs/files/etc/dropbear/authorized_keys
-
-# OpenWrt tree with the port's patches (exact commit in openwrt-patches/README.md)
-git clone https://github.com/openwrt/openwrt.git openwrt
-cd openwrt
-git checkout -b nokia-g2425g "$(sed -n 's/^    \([0-9a-f]\{40\}\).*/\1/p' ../openwrt-patches/README.md | head -1)"
-git am ../openwrt-patches/*.patch
-ln -s ../configs/files files
-cp ../configs/feeds.conf feeds.conf      # feeds pinned to the tested revisions
-./scripts/feeds update -a && ./scripts/feeds install -a
-for p in ../packages/*; do ln -s "../$p" package/; done
-cat ../configs/g2425g-test.diffconfig $(ls ../configs/local.diffconfig 2>/dev/null) > .config && make defconfig
-make -j"$(nproc)" toolchain/install      # the flash tools need the toolchain
-cd ..
-
-make -C tools/flash all files test         # cross-builds the tools, runs the host tests
-make -C openwrt -j"$(nproc)"
+./build.sh
 ```
 
-`configs/local.diffconfig` (gitignored, optional) is a local package list appended to the config; CI never reads it.
+This fetches the parent, [DTTOS-wrt-main](https://github.com/dtechterminal/DTTOS-wrt-main), at the
+commit in `parent.lock`, then OpenWrt and its feeds, builds the image and puts a whole release in
+`dist/`: the images, `install.sh` and the files it pins. To build a published release again, check out
+its tag first. To build your own changes, name your checkout: `PARENT_DIR=../DTTOS-wrt-main ./build.sh`.
 
-This gives you:
-- `openwrt/bin/targets/econet/en7528/openwrt-econet-en7528-nokia_g-2425g-squashfs-factory.bin`, for the first install;
-- `…-squashfs-sysupgrade.bin`, for later updates;
-- `tools/flash/build/mipsel/{slotcompose,slotwrite,bootflag}`, static binaries that run on the stock firmware.
+Copy `dist/` to the box (or serve it, see §4) and run `sh install.sh --bundle .` there.
 
-For a profiling (debug) image, layer `configs/debug.diffconfig` on the test config in the `openwrt`
-step above. It adds `perf` (about 3 MB more in the image), kernel perf events with the 1004K hardware
-counters, and module symbols. It changes the kernel config, so it is not for releases:
+- For an image with your SSH key (a "dev" image, see below), put the key in the parent's
+  `configs/files/etc/dropbear/authorized_keys` (gitignored) and run `FLAVOUR=dev ./build.sh`.
+- For a profiling image, see `configs/debug.diffconfig` in the parent. It is not for releases.
 
-```sh
-cat ../configs/g2425g-test.diffconfig ../configs/debug.diffconfig $(ls ../configs/local.diffconfig 2>/dev/null) > .config && make defconfig
-```
-
-**Or build a whole release bundle** the way CI does: OpenWrt tree, pinned feeds,
-config, image, then `dist/` with `install.sh` and the files it pins.
-
-```sh
-FLAVOUR=release ci/build.sh          # stages: prepare build bundle (see the script's header)
-cd dist && sh install.sh --help      # install.sh in dist/ pins this build's files
-```
-
-Copy `dist/` to the box (or serve it, see §4) and run `sh install.sh --bundle .`
-there. `ci/build.sh readme` puts a release's one-liners into this README.
-Tagging `v*` on GitHub runs the same script in Actions and publishes the release as a
-pre-release. The owner then signs it on his PC (`tools/release/sign.sh <tag>`) and promotes
-it (`gh workflow run release.yml -f promote=<tag>`, which checks the signature against the
-keys of the new firmware and of the boxes on the current release first); only then do boxes
-see it. Details: [release pipeline](release-pipeline.md).
+GitHub Actions runs the same script and publishes a pre-release. The owner then tests it on a router,
+signs it on his PC and promotes it, which checks the signature against the keys of the new firmware
+and of the boxes on the current release first. Only then do boxes see it. Details:
+[release pipeline](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/release-pipeline.md).
 
 ### Image flavours
 
@@ -459,7 +424,7 @@ run:
 
 The SIP account is set up as described in the next section. The handset test (dial tone, echo, ringing)
 and the bring-up log are in
-[notes/research/fxs.md §9.7](research/fxs.md#97-how-to-test-and-the-owners-handset-test).
+[notes/research/fxs.md §9.7](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/fxs.md#97-how-to-test-and-the-owners-handset-test).
 For debugging only, `/etc/init.d/g2425g-fxs load MODE` / `unload` runs single bring-up
 stages, and `fxs/asterisk-test/` has a hand-made LAN-only Asterisk setup
 (`g2425g-fxs-test`), which refuses to run while g2425g-voice is active.
@@ -470,7 +435,7 @@ The SIP account for the phone port lives in `/etc/config/g2425g-voice`;
 the `g2425g-voice` service turns it into Asterisk's config in tmpfs (it never
 touches `/etc/asterisk`) and, with `g2425g-voice.main.enabled=1`, loads the FXS
 drivers (once the boot is marked healthy) and runs Asterisk on the phone line. Owner
-steps: [notes/research/fxs.md §9.7](research/fxs.md). Many ISPs only hand the SIP password to their ACS,
+steps: [notes/research/fxs.md §9.7](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/fxs.md). Many ISPs only hand the SIP password to their ACS,
 so `g2425g-cwmp` (EasyCwmp with a G-2425G data model) can fetch it over TR-069.
 It has three modes in `g2425g-cwmp.main.mode`:
 
@@ -492,7 +457,7 @@ To turn it off, set `mode` back to `off` and restart; `/etc/init.d/g2425g-cwmp s
 confirms that nothing listens on 7547. For a SIP account you enter yourself, leave
 TR-069 off. The parameter mapping (InternetGatewayDevice and Device roots), the policy
 table, the web UI API and the test procedure are in
-[notes/research/voice-tr069.md](research/voice-tr069.md).
+[notes/research/voice-tr069.md](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/voice-tr069.md).
 
 **A SIP account you enter yourself:** Settings → Phone → SIP Accounts → Add Account, with
 the registrar, user, auth user and password from your provider, then Save & Apply.
@@ -528,19 +493,15 @@ match and matches the outbound proxy's address instead (a warning says so).
 - **UART (last resort):** the second-stage bootloader (`bootram>`) can load an initramfs into
   RAM over xmodem and `jump` to it. Its TFTP/`httpd` upgrade paths flash partitions **by file
   name, including the bootloader** (`tcboot.bin`). Don't use them unless you know exactly
-  what they will write. See [notes/PORT_PLAN.md](PORT_PLAN.md) (S2/S3) and
-  [notes/research/bootloader-slot-logic.md](research/bootloader-slot-logic.md).
+  what they will write. See [notes/PORT_PLAN.md](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/PORT_PLAN.md) (S2/S3) and
+  [notes/research/bootloader-slot-logic.md](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/bootloader-slot-logic.md).
 
 ## Repository layout
 
 | Path | What |
 |---|---|
-| `openwrt-patches/` | The OpenWrt tree changes (`git format-patch`), plus build instructions in its README |
-| `packages/` | Extra OpenWrt packages: `luci-theme-cortex`, `luci-app-cortex` (UniFi-style UI), the FXS stack, the voice config and TR-069 client (`g2425g-voice`, `g2425g-cwmp`, `easycwmp`), client naming (`cortex-clientid`), the speed test (`cortex-speedtest`) and internet latency (`cortex-latency`) |
-| `configs/` | Build config (`g2425g-test.diffconfig`, pinned `feeds.conf`) and the files overlay (first-boot defaults, early SSH, boot-count/commit logic, the slot backend for the web UI) |
-| `tools/flash/` | `slotcompose`, `slotwrite`, `bootflag`, `kernelwrite`: small static C tools that build and write slot B and the boot flag, with a host test suite |
-| `tools/compose-slot.py` | The PC-side twin of `slotcompose`: slot-B image = OpenWrt factory image + the bootram trailer from *your* slot A |
-| `installer/` | `install.sh` (runs on the stock firmware), `install-from-pc.sh` (offline helper) and their tests |
-| `ci/`, `.github/workflows/` | `ci/build.sh` builds a release (in GitHub Actions on a `v*` tag, or locally) |
-| `notes/` | Port plan and research notes: bootloader slot logic, image format, hardware, GPON, FXS, UI |
-| `gpon/`, `fxs/` | Offline research tools and prototypes for the fibre and phone ports |
+| `device/` | The router's name for the build |
+| `parent.lock` | The parent commit the firmware is built from |
+| `build.sh` | Builds a release on a PC |
+| `notes/` | This guide and the release notes |
+| [DTTOS-wrt-main](https://github.com/dtechterminal/DTTOS-wrt-main) | Everything else: OpenWrt patches, packages, configuration, flash tools, installer, build, research notes |

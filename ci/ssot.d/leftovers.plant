@@ -1,2 +1,0 @@
-case "$url" in *[[:space:]\"\<\>]*) exit 0 ;; esac
-want=$(uci -q get g2425g-cwmp.main.interface || echo wan)

@@ -1,16 +1,16 @@
-# OpenWrt for the Nokia G-2425G
+# DTTOS for the Nokia G-2425G
 
 [![Latest release](https://img.shields.io/github/v/release/dtechterminal/g2425g-openwrt?include_prereleases&sort=semver)](https://github.com/dtechterminal/g2425g-openwrt/releases/latest)
 [![release build](https://github.com/dtechterminal/g2425g-openwrt/actions/workflows/release.yml/badge.svg)](https://github.com/dtechterminal/g2425g-openwrt/actions/workflows/release.yml)
 
-OpenWrt (Linux 6.18) for the Nokia G-2425G-A, with Cortex, a UniFi-style web UI. It installs into
+DTTOS is firmware for the Nokia G-2425G-A based on OpenWrt (Linux 6.18), with Cortex, a UniFi-style web UI. It installs into
 the box's second firmware slot. Stock stays in slot A, and the box goes back to it by itself if
 OpenWrt fails to boot.
 
 > **Experimental.** It works as a router or access point, and since v2026.12.9 it can run the
 > Internet over GPON fibre itself, without the ONT. Fibre works on Tata Play Fiber (Nokia OLT, PPPoE),
 > tested by us, and on Airtel and JioFiber (IPoE, VLAN 1015), reported by users. Since v2026.12.19 fibre traffic runs through the
-> hardware NAT engine in both directions ([details](notes/research/gpon.md#133-o5-omci-data-path-and-pppoe-gpon-works-end-to-end-2026-12-05-1900-2230)).
+> hardware NAT engine in both directions ([details](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/gpon.md#133-o5-omci-data-path-and-pppoe-gpon-works-end-to-end-2026-12-05-1900-2230)).
 
 ## Why this firmware
 
@@ -29,7 +29,7 @@ OpenWrt fails to boot.
 | Phone port (FXS) | ✅ ISP-provisioned | ❌ | 🧪 SIP (IPv4 and IPv6); voice firmware copied from your own stock slot, Asterisk as a one-click add-on |
 | GPON fibre | ✅ | ❌ | 🧪 PPPoE (Tata Play Fiber, Airtel) and IPoE (JioFiber) over GPON; hardware NAT both ways; laser calibration restored after a power cut |
 
-Details: [the community port](notes/research/community-port.md), [upstream OpenWrt](notes/research/upstream-openwrt.md).
+Details: [the community port](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/community-port.md), [upstream OpenWrt](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/upstream-openwrt.md).
 
 ## Screenshots
 
@@ -89,7 +89,7 @@ Demo data. [How these are made](https://github.com/dtechterminal/luci-cortex/blo
 | Ports | 4× Gigabit LAN, GPON fibre, 1 phone port (FXS), 1 USB |
 | WiFi | 2.4 GHz MediaTek MT7603E (802.11n), 5 GHz MediaTek MT7663 (802.11ac, up to 80 MHz) |
 
-More in [notes/research/board-hardware.md](notes/research/board-hardware.md).
+More in [notes/research/board-hardware.md](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/board-hardware.md).
 
 ## What works
 
@@ -100,7 +100,7 @@ More in [notes/research/board-hardware.md](notes/research/board-hardware.md).
 | Cortex UI, speed test, latency monitor, update notifications | ✅ |
 | SQM, WireGuard, adblock-fast, UPnP, DDNS, bandwidth monitor | ✅ |
 | Phone port (FXS) and SIP | 🧪 two buttons in Settings › Phone, then your SIP account, see [Phone port](#phone-port-fxs) |
-| GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, hardware NAT, [notes](notes/research/gpon.md) |
+| GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, hardware NAT, [notes](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/gpon.md) |
 
 ## Install
 
@@ -149,7 +149,7 @@ boot is a one-shot trial, and after 9 failed boots in a row the box returns to s
 
 Updates come through Settings › System › Firmware. **Return to stock** is on the same page.
 New releases also carry `SHA256SUMS.sig`: the owner's signature of `SHA256SUMS`, made off GitHub
-with two keys, Ed25519 and the post-quantum ML-DSA-65 ([release pipeline](notes/release-pipeline.md)).
+with two keys, Ed25519 and the post-quantum ML-DSA-65 ([release pipeline](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/release-pipeline.md)).
 
 **On fibre, unplug it before you go back to stock.** While the stock firmware runs with the fibre
 connected, your provider can push its own firmware into slot B and wipe OpenWrt. Plug it back in
@@ -159,9 +159,10 @@ once you are on OpenWrt again.
 
 - [Install guide](notes/install-guide.md): manual install, updating, going back to stock, building
   from source, recovery, repository layout.
-- [Notes](notes/): bootloader, hardware, GPON, FXS.
+- The source is in the parent, [DTTOS-wrt-main](https://github.com/dtechterminal/DTTOS-wrt-main), shared with other routers;
+  its [notes](https://github.com/dtechterminal/DTTOS-wrt-main/tree/main/notes) cover the bootloader, hardware, GPON and FXS. This repository has the releases and issues.
 - The Cortex web UI and its services live in [dtechterminal/luci-cortex](https://github.com/dtechterminal/luci-cortex), an OpenWrt feed
-  pinned in `configs/feeds.conf`; UI changes go there, then bump the pin.
+  pinned in the parent's `configs/feeds.conf`; UI changes go there, then bump the pin.
 - Something not working? Settings › Management › **Report an issue** makes a report of the router's
   status and logs (fibre, internet, Wi-Fi, SSH, phone, hardware NAT, TR-069, system and kernel logs),
   hides addresses, phone numbers, user names, passwords and Wi-Fi names on the router, and opens a
@@ -237,7 +238,7 @@ If DHCPv4 receives `DHCP NAK` or stops replying right after swapping from the st
 trying without Option 60/61), keep the GPON laser off for ~5 minutes so Jio's BNG clears the old
 session, then start `g2425g-fibre` again.
 
-[GPON notes](notes/research/gpon.md).
+[GPON notes](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/gpon.md).
 
 ### Phone port (FXS)
 
@@ -298,6 +299,9 @@ runs on. The file is
 from Wikimedia Commons: <https://commons.wikimedia.org/wiki/File:Nokia_2023.svg> (listed
 there as public-domain text, but trademarked). A logo uploaded under Settings › System ›
 Appearance replaces it on that router.
+
+DTTOS is based on OpenWrt. OpenWrt is a registered trademark of Software Freedom Conservancy. DTTOS is
+not affiliated with or endorsed by OpenWrt or Software Freedom Conservancy.
 
 OpenWrt logo © OpenWrt project, CC BY-SA 4.0, source:
 <https://commons.wikimedia.org/wiki/File:OpenWrt_Logo.svg>. The login page shows it
