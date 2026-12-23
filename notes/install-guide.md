@@ -509,7 +509,9 @@ IPv6 (Settings → Internet).
 **A separate voice connection.** Some providers carry voice on its own VLAN, apart from the
 internet (on stock this is a second WAN connection, often called VoIP). Add that VLAN as an
 interface (for an IPv6 voice network, a static IPv6 address and gateway, or DHCPv6, on the
-VLAN device), then choose it in Settings → Phone → Phone service controls → **SIP
+VLAN device). In Settings → Internet, open that connection and tick **Phone Only** (DHCP and
+static connections), so your devices never go online through it. Then choose it in
+Settings → Phone → Phone service controls → **SIP
 Interface** (`uci set g2425g-voice.main.wan_interface=<interface>`). Accounts then bind to
 that interface's address, so their packets leave through the voice VLAN. When the provider's
 SIP domain only resolves on the voice network, the router leaves it out of the incoming-call
