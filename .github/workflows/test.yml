@@ -1,7 +1,8 @@
 name: test
 
-# This repository's pages against the values in the parent they quote. The
-# firmware's own tests run in the parent, DTTOS-wrt-main.
+# This repository against the parent: facts that are written in more than one
+# place, and the values its pages quote. The steps are in the parent,
+# DTTOS-wrt-main (.github/actions/child-test); so are the firmware's own tests.
 
 on:
   push:
@@ -15,18 +16,4 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: child
-
-      - id: lock
-        run: |
-          grep -Eqx '[0-9a-f]{40}' child/parent.lock || { echo "::error::parent.lock is not a commit id"; exit 1; }
-          echo "parent=$(cat child/parent.lock)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: dtechterminal/DTTOS-wrt-main
-          path: parent
-          ref: ${{ steps.lock.outputs.parent }}
-
-      - run: DEVICE_DIR=$PWD/child/device parent/ci/build.sh lint
+      - uses: dtechterminal/DTTOS-wrt-main/.github/actions/child-test@main
