@@ -125,9 +125,9 @@ the command on the clipboard to paste into the stock shell instead.
   confirm. Pulling the power does the same.
 - **You confirm in the web UI.** Open `https://192.168.1.254/` (self-signed
   certificate), log in as `root` with an empty password, and set a password. Then
-  click **Keep OpenWrt** in the dashboard banner, or under Settings → System →
-  Firmware. Only then does slot B become the default. **More time** pushes the
-  dead-man timer back, and **Return to stock** goes back right away.
+  click **Keep OpenWrt** in the dashboard banner, or under Settings → Management →
+  Backup and Restart. Only then does slot B become the default. **More time** pushes
+  the dead-man timer back, and **Return to stock** goes back right away.
 - Before an install or a Keep changes the boot flag, the old block is saved.
 
 After **Keep OpenWrt**, the bootloader still falls back to stock by itself after 9
@@ -283,9 +283,9 @@ already runs OpenWrt. It refuses to.
 
 ## 6. Going back to stock
 
-In the web UI: Settings → System → Firmware → **Return to stock**. It sets the boot
-flags to slot A (after a dry run and a confirmation) and reboots. From the OpenWrt
-shell:
+In the web UI: Settings → Management → Backup and Restart → **Return to stock**. It
+sets the boot flags to slot A (after a dry run and a confirmation) and reboots. From
+the OpenWrt shell:
 
 ```sh
 g2425g-bootflag commit-slot0 --write --save-dir /root/flag-save && reboot

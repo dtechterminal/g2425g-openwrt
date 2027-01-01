@@ -147,7 +147,8 @@ irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/ins
 **Safety:** slot A (stock), the bootloader and the per-unit partitions are never written. The first
 boot is a one-shot trial, and after 9 failed boots in a row the box returns to stock.
 
-Updates come through Settings › System › Firmware. **Return to stock** is on the same page.
+Updates come through Settings › Updates. **Return to stock** is under Settings › Management ›
+Backup and Restart.
 New releases also carry `SHA256SUMS.sig`: the owner's signature of `SHA256SUMS`, made off GitHub
 with two keys, Ed25519 and the post-quantum ML-DSA-65 ([release pipeline](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/release-pipeline.md)).
 
@@ -297,8 +298,8 @@ affiliated with or endorsed by Nokia; the logo is used only to identify the hard
 runs on. The file is
 [`luci-theme-cortex/htdocs/luci-static/cortex/brand-logo.svg`](https://github.com/dtechterminal/luci-cortex/blob/main/packages/luci-theme-cortex/htdocs/luci-static/cortex/brand-logo.svg) in luci-cortex, the 2023 wordmark
 from Wikimedia Commons: <https://commons.wikimedia.org/wiki/File:Nokia_2023.svg> (listed
-there as public-domain text, but trademarked). A logo uploaded under Settings › System ›
-Appearance replaces it on that router.
+there as public-domain text, but trademarked). A logo uploaded under Settings › Management ›
+Advanced replaces it on that router.
 
 DTTOS is based on OpenWrt. OpenWrt is a registered trademark of Software Freedom Conservancy. DTTOS is
 not affiliated with or endorsed by OpenWrt or Software Freedom Conservancy.
