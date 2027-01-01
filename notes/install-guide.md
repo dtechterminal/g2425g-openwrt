@@ -117,7 +117,7 @@ Allow PowerShell through Windows Firewall when asked. If SSH can't be used, it p
 the command on the clipboard to paste into the stock shell instead.
 
 **Why this is safe:**
-- **Slot A (stock) is never written**, and neither are the bootloader or the per-unit
+- **The installer never writes slot A (stock)**, nor the bootloader or the per-unit
   partitions (`ri`, `bosa`, `romfile`).
 - **The first OpenWrt boot is a one-shot trial.** The bootloader consumes it, so the
   next restart, for any reason, starts stock again.
@@ -278,7 +278,34 @@ The platform upgrade code runs these steps:
 4. Reboots.
 
 The first healthy boot commits slot B again by itself. If the new image doesn't come
-up, the bootloader falls back to stock (slot A). Don't run `install.sh` on a box that
+up, the bootloader falls back to stock (slot A).
+
+**From the third update on, the version before can stay as the way back.** The router
+counts the updates it has confirmed. After two of them, Settings → Updates asks whether the
+next one may go into slot A, where the Nokia firmware is. **That erases the Nokia
+firmware, and the router keeps no copy of it. After that you can't go back to the Nokia
+firmware any more, unless you have your own copy.** So make [your own
+copy](#your-own-copy-of-the-stock-firmware) first. If you agree:
+
+- the update is written into the slot that doesn't run, and the version that runs stays
+  whole, with its settings. If the new one fails its check, the router goes back to it;
+- later updates take turns between the two slots;
+- "Return to stock" is replaced by "Start the previous version".
+
+You don't have to wait for the question: **Settings → Management → Backup and Restart →
+Stock firmware** has the two choices, and you can change yours until the Nokia firmware is
+really erased. **Keep it**: updates go over slot B as above, for good. **Use its place for
+updates**: the third update doesn't ask again. It is the update you start yourself that erases
+it. A factory reset forgets the choice. Updates from the shell and the
+automatic ones at night never erase the Nokia firmware. Routers with a bad block at the
+start of slot A stay with the old way, and so do, until somebody has tested it on one, those with
+41.5 MiB firmware slots and those with the boot flag format of issue #67.
+
+While an update is written into slot A there is a moment of a few milliseconds in which a
+power cut leaves a router that only a serial cable can start again. Don't unplug the router
+during an update.
+
+Don't run `install.sh` on a box that
 already runs OpenWrt. It refuses to.
 
 ## 6. Going back to stock
@@ -291,11 +318,54 @@ the OpenWrt shell:
 g2425g-bootflag commit-slot0 --write --save-dir /root/flag-save && reboot
 ```
 
-Stock in slot A was never modified. To put the original flag block back exactly, run
+This works as long as the Nokia firmware is still in slot A. **Once an update has gone into
+slot A, going back to the Nokia firmware is no longer possible without [your own
+copy](#your-own-copy-of-the-stock-firmware) of it**: the router keeps none. To put the
+original flag block back exactly, run
 `bootflag restore flag.blk0.bin --write` on stock. That is the block `install.sh`
 printed, or the one from `--save-dir`. On OpenWrt, use `g2425g-bootflag restore …`.
 To decode the printed block, paste it into `uudecode` on stock or macOS, or into
 `sed '1d;$d' | base64 -d | gunzip > flag.blk0.bin` on Linux.
+
+### Your own copy of the stock firmware
+
+Make it before an update erases slot A. On a PC, with OpenWrt running on the router (on
+Windows use the Command Prompt, PowerShell damages the file):
+
+```sh
+ssh root@192.168.1.254 "cat /dev/mtd2ro" > nokia-slot-a.bin
+ssh root@192.168.1.254 "grep linux /proc/mtd; sha256sum /dev/mtd2ro"
+```
+
+The second line must say `mtd2: ... "linux"`, and the SHA-256 must be that of the file on your PC
+(`sha256sum nokia-slot-a.bin`, on Windows `certutil -hashfile nokia-slot-a.bin SHA256`). The
+file has 35651584 bytes. Keep it somewhere safe; it is Nokia's firmware, so don't
+publish it. If you made the backup of [step 2](#2-back-up-everything-first) before you
+installed, its `mtd2.bin` holds the same firmware.
+
+**To go back with it.** These steps have not been tried on a router yet. Unplug the fibre
+first. OpenWrt must run from slot B: Settings → Management → Backup and Restart shows the slot.
+If it runs from slot A, click **Start the previous version** first.
+
+```sh
+ssh root@192.168.1.254 "cat /sys/class/mtd/mtd2/bad_blocks"      # must be 0, else stop here
+ssh root@192.168.1.254 "cat > /tmp/nokia.bin" < nokia-slot-a.bin
+```
+
+Then on the router, with `slotcompose` from the release you run:
+
+```sh
+cd /tmp
+wget https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/slotcompose
+chmod +x slotcompose
+./slotcompose --check-stock nokia.bin        # must accept the file
+mtd write nokia.bin linux                    # do not unplug the router now
+cmp nokia.bin /dev/mtd2ro && echo same       # must say "same", else write it again
+g2425g-bootflag commit-slot0                 # shows what would change
+g2425g-bootflag commit-slot0 --write --save-dir /root/flag-save && reboot
+```
+
+If `cmp` does not say "same", don't restart: write it again or ask for help.
 
 ## 7. Build from source
 
@@ -375,7 +445,11 @@ same thing is:
 g2425g-dxs-extract              # tries mtd "linux" (slot A), then "image1"; -n = check only
 ```
 
-It fails with a clear message when slot A no longer holds the stock firmware (exit 2) or
+The router also keeps its own copy of the two files (17 KB) on the stock firmware's `log` partition,
+which no update and no factory reset touches. When slot A no longer holds the Nokia firmware, the
+button takes them from there. Without a good copy, slot A is never overwritten.
+
+It fails with a clear message when there is no stock firmware and no copy (exit 2) or the router
 holds a different stock version (exit 3, nothing written).
 
 **Fallback: from a Linux PC.** If the button cannot find the files (slot A overwritten),

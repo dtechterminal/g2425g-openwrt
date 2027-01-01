@@ -5,7 +5,8 @@
 
 DTTOS is firmware for the Nokia G-2425G-A based on OpenWrt (Linux 6.18), with Cortex, a UniFi-style web UI. It installs into
 the box's second firmware slot. Stock stays in slot A, and the box goes back to it by itself if
-OpenWrt fails to boot.
+OpenWrt fails to boot. After two updates you can let the next one take slot A instead, so that the
+version before is the way back.
 
 > **Experimental.** It works as a router or access point, and since v2026.12.9 it can run the
 > Internet over GPON fibre itself, without the ONT. Fibre works on Tata Play Fiber (Nokia OLT, PPPoE),
@@ -144,11 +145,14 @@ irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/ins
 3. **Keep it.** Open `https://192.168.1.254/`, log in as `root` (no password), set a password and
    click **Keep OpenWrt** within 15 minutes. Otherwise the box returns to stock by itself.
 
-**Safety:** slot A (stock), the bootloader and the per-unit partitions are never written. The first
+**Safety:** the bootloader and the per-unit partitions are never written, and slot A (stock) only by an
+update you have agreed to, from the third one on ([install guide](notes/install-guide.md#5-updating)).
+That erases the Nokia firmware for good: without [your own
+copy](notes/install-guide.md#your-own-copy-of-the-stock-firmware) there is no way back to it. The first
 boot is a one-shot trial, and after 9 failed boots in a row the box returns to stock.
 
-Updates come through Settings › Updates. **Return to stock** is under Settings › Management ›
-Backup and Restart.
+Updates come through Settings › Updates. **Return to stock** (or **Start the previous version**) is
+under Settings › Management › Backup and Restart.
 New releases also carry `SHA256SUMS.sig`: the owner's signature of `SHA256SUMS`, made off GitHub
 with two keys, Ed25519 and the post-quantum ML-DSA-65 ([release pipeline](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/release-pipeline.md)).
 
