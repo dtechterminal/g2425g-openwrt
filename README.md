@@ -100,6 +100,7 @@ More in [notes/research/board-hardware.md](https://github.com/dtechterminal/DTTO
 | Safe install to slot B, automatic fallback to stock, sysupgrade | ✅ |
 | Cortex UI, speed test, latency monitor, update notifications | ✅ |
 | SQM, WireGuard, adblock-fast, UPnP, DDNS, bandwidth monitor | ✅ |
+| IKEv2 VPN for phones and computers, site-to-site tunnels, encrypted USB drives | 🧪 after v2027.1.6, not tested on this router yet, [VPN](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/ikev2-vpn.md), [drives](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/encrypted-usb-drives.md) |
 | Phone port (FXS) and SIP | 🧪 two buttons in Settings › Phone, then your SIP account, see [Phone port](#phone-port-fxs) |
 | GPON / fibre | 🧪 Internet over fibre (PPPoE), starts at boot, hardware NAT, [notes](https://github.com/dtechterminal/DTTOS-wrt-main/blob/main/notes/research/gpon.md) |
 
