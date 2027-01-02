@@ -73,11 +73,12 @@ on. The tools refuse to run on any other layout.
 
    Some G-2425G-A units (hardware version 3TN00562DBAA) have no `image_oflt`
    partition and two 41.5 MiB firmware slots (`02980000` in `/proc/mtd`)
-   instead of 34 MiB ones (issue #72). They are not supported yet either.
-   On such a unit the installer downloads only `slotcompose` and `bootflag`,
-   prints `/proc/mtd`, `bootflag show`, the check of the stock firmware in
-   slot A and the dry run of the flag change it would make, and stops.
-   Nothing is written. Please post that output in issue #72.
+   instead of 34 MiB ones (issue #72). The installer recognises them and
+   installs the image made for that layout. **Fibre internet does not work on
+   them yet**: their optics chip isn't supported (issue #224). If this router
+   is your fibre connection, stay on the stock firmware. Going back to stock
+   after **Keep OpenWrt**, and updating from one release to the next, have not
+   been tried on these units.
 3. It downloads `slotcompose`, `slotwrite`, `bootflag` and the factory image, each
    checked against a SHA-256 pinned inside `install.sh`.
 4. `slotcompose` checks slot A and builds the slot-B image in `/tmp`. The Nokia

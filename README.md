@@ -108,6 +108,10 @@ More in [notes/research/board-hardware.md](https://github.com/dtechterminal/DTTO
 You need a root shell on the stock firmware, but no UART
 ([how to get one](notes/install-guide.md#1-get-a-root-shell-on-the-stock-firmware)).
 
+**No fibre internet yet on hardware version 3TN00562DBAA** (41.5 MiB firmware slots, `02980000` in
+`/proc/mtd`): OpenWrt runs there, but the optics chip isn't supported (issue #224). If this router is
+your fibre connection, stay on the stock firmware.
+
 1. **Back up** every flash partition to your PC ([commands](notes/install-guide.md#2-back-up-everything-first)).
    They hold your box's serials and calibration data. Don't share them.
 2. **Run the installer** on the stock shell. It checks the box and refuses anything unexpected. It writes
@@ -189,7 +193,8 @@ drops.
 - After a power cut the router reloads the optics' laser calibration from the box's own
   factory data; nothing is written to flash.
 - It works with the box's usual optics: UX3320S0, and UX3320B1 (optics whose chip ID reads
-  blank). With other optics Settings › Internet says so and the laser stays off.
+  blank). With other optics, such as those in the units with 41.5 MiB firmware slots (issue #224),
+  the laser stays off and there is no fibre internet.
 
 #### JioFiber (IPoE on VLAN 1015)
 
