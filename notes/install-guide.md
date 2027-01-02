@@ -47,6 +47,26 @@ ssh <stock-ssh-opts> <user>@192.168.1.254 "cat /proc/mtd" > backup/proc_mtd.txt
 Check that `backup/proc_mtd.txt` lists `mtd2: "linux"` and `mtd4: "image1"` before you go
 on. The tools refuse to run on any other layout.
 
+### Does fibre work on your unit?
+
+Only needed if the fibre goes into this router. On the stock firmware's root shell, with the
+fibre connected as usual (both commands only read):
+
+```sh
+lsmod | grep -i bosa
+grep 02980000 /proc/mtd
+```
+
+| You see | Optics chip | Fibre in OpenWrt |
+|---|---|---|
+| `bosa_ux3320` and nothing from the second command | UX3320 | works |
+| `bosa_gn25l98`, or lines with `02980000` (41.5 MiB firmware slots) | GN25L98 | **not yet** (issue #224) |
+| another `bosa_...` name | another one | not yet; please open an issue with the name |
+
+The first command decides. The many `bosa_*.ko` files in `/lib/driver` say nothing: Nokia
+ships the drivers of several chips in every firmware. If fibre doesn't work on your unit, stay
+on the stock firmware, or use OpenWrt as a router behind another fibre box.
+
 ## 3. What the one-line install does
 
 **What the first line does:**
@@ -75,7 +95,7 @@ on. The tools refuse to run on any other layout.
    partition and two 41.5 MiB firmware slots (`02980000` in `/proc/mtd`)
    instead of 34 MiB ones (issue #72). The installer recognises them and
    installs the image made for that layout. **Fibre internet does not work on
-   them yet**: their optics chip isn't supported (issue #224). If this router
+   them yet**: their optics chip, a GN25L98, isn't supported (issue #224). If this router
    is your fibre connection, stay on the stock firmware. Going back to stock
    after **Keep OpenWrt**, and updating from one release to the next, have not
    been tried on these units.
