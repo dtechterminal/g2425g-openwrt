@@ -301,6 +301,11 @@ The platform upgrade code runs these steps:
 The first healthy boot commits slot B again by itself. If the new image doesn't come
 up, the bootloader falls back to stock (slot A).
 
+**Updates into slot A are switched off in the releases for now**, until their tests on a
+router are finished. Every update goes over slot B as above, the Nokia firmware stays in
+slot A, and the web UI has no setting for it. The rest of this section, and what the next one
+says about an update that has gone into slot A, is how it will work once it is switched on.
+
 **From the third update on, the version before can stay as the way back.** The router
 counts the updates it has confirmed. After two of them, Settings → Updates asks whether the
 next one may go into slot A, where the Nokia firmware is. **That erases the Nokia

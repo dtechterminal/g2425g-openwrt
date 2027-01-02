@@ -5,8 +5,8 @@
 
 DTTOS is firmware for the Nokia G-2425G-A based on OpenWrt (Linux 6.18), with Cortex, a UniFi-style web UI. It installs into
 the box's second firmware slot. Stock stays in slot A, and the box goes back to it by itself if
-OpenWrt fails to boot. After two updates you can let the next one take slot A instead, so that the
-version before is the way back.
+OpenWrt fails to boot. Updates go over slot B too. Updates into slot A, with the version before as the
+way back, are built in but switched off in the releases until their tests on a router are finished.
 
 > **Experimental.** It works as a router or access point, and since v2026.12.9 it can run the
 > Internet over GPON fibre itself, without the ONT. Fibre works on Tata Play Fiber (Nokia OLT, PPPoE),
@@ -151,10 +151,10 @@ irm https://github.com/dtechterminal/g2425g-openwrt/releases/latest/download/ins
 3. **Keep it.** Open `https://192.168.1.254/`, log in as `root` (no password), set a password and
    click **Keep OpenWrt** within 15 minutes. Otherwise the box returns to stock by itself.
 
-**Safety:** the bootloader and the per-unit partitions are never written, and slot A (stock) only by an
-update you have agreed to, from the third one on ([install guide](notes/install-guide.md#5-updating)).
-That erases the Nokia firmware for good: without [your own
-copy](notes/install-guide.md#your-own-copy-of-the-stock-firmware) there is no way back to it. The first
+**Safety:** the bootloader and the per-unit partitions are never written, and neither is slot A
+(stock): updates into it are switched off in the releases for now ([install
+guide](notes/install-guide.md#5-updating)). [Your own copy of the stock
+firmware](notes/install-guide.md#your-own-copy-of-the-stock-firmware) is a good thing to have anyway. The first
 boot is a one-shot trial, and after 9 failed boots in a row the box returns to stock.
 
 Updates come through Settings › Updates. **Return to stock** (or **Start the previous version**) is
